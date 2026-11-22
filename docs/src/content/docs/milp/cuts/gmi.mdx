@@ -39,7 +39,7 @@ filter and the tail-off rule keep that in check.
 
 ## Options
 
-### `cut_gmi` <B k="carry">true</B> · `mip.cuts.gmi.enabled=true|false`
+### `gmi_cuts` <B k="carry">true</B> · `mip.cuts.gmi.enabled=true|false`
 
 Run the GMI separator. On the command line, leave `gmi` out of the separator list to turn it off.
 The constants above are not options.
@@ -60,7 +60,7 @@ The constants above are not options.
 
     let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
     let mut opts = Options::default();
-    opts.mip.cut_gmi = false;
+    opts.mip.gmi_cuts = false;
     let sol = einheit::solve_with(&lp, &opts);
     ```
   </TabItem>

@@ -50,7 +50,7 @@ fn opts(closed_root: bool, heuristics: bool) -> mip::Options {
         } else {
             vec![]
         },
-        heur_queue: false,
+        heuristic_queue: false,
         // The phase runs where the shipped loop left the root bound unmoved; without that loop
         // the bound is the root LP's.
         root_cuts: false,

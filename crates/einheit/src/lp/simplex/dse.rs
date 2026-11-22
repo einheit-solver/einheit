@@ -372,7 +372,7 @@ impl<'a> Solver<'a> {
         // `m` and tested `alpha_i == 0.0` — skipping the body but not the scan, which is the whole
         // 2.8-40x gap against HiGHS's own per-pivot weight update. Measured: 80bau3b touches
         // 2021 entries for 33 updates. Falls back to the scan whenever no support is armed.
-        let use_support = self.core.opts.dse_sweep_sparse && self.core.col_support_valid;
+        let use_support = self.core.opts.steepest_sweep_sparse && self.core.col_support_valid;
         // the sweep walks the entering column: its support when one is armed, every row else.
         let swept = if use_support {
             self.core.col_support.len()

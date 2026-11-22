@@ -32,9 +32,9 @@ Each round runs the selected separators in this order, then the [plugin separato
 
 | Separator | Field | Default | Cuts |
 | --- | --- | --- | --- |
-| [`cmir`](/milp/cuts/cmir/) | `cut_cmir` | <B k="carry">on</B> | c-MIR cuts from single rows. |
-| [`aggregation`](/milp/cuts/aggregation/) | `cut_aggregation` | <B k="carry">on</B> | c-MIR cuts from aggregations of rows. |
-| [`gmi`](/milp/cuts/gmi/) | `cut_gmi` | <B k="carry">on</B> | Gomory mixed-integer cuts from the optimal tableau. |
+| [`cmir`](/milp/cuts/cmir/) | `cmir_cuts` | <B k="carry">on</B> | c-MIR cuts from single rows. |
+| [`aggregation`](/milp/cuts/aggregation/) | `aggregation_cuts` | <B k="carry">on</B> | c-MIR cuts from aggregations of rows. |
+| [`gmi`](/milp/cuts/gmi/) | `gmi_cuts` | <B k="carry">on</B> | Gomory mixed-integer cuts from the optimal tableau. |
 | [`indicator`](/milp/cuts/indicator/) | `indicator_cuts` | <B k="off">off</B> | Hull cuts for indicator constraints. |
 | [`clique`](/milp/cuts/clique/) | `clique_cuts` | <B k="off">off</B> | Clique cuts over the model's clique table. |
 | [`zero_half`](/milp/cuts/zero-half/) | `zero_half_cuts` | <B k="off">off</B> | Zero-half cuts. |
@@ -101,16 +101,16 @@ The loop ends at the first of:
 | `resolve` | A re-solve did not end optimal; that round is dropped. |
 
 The **tail-off** rule is the one meant to end the loop; the others are safety bounds. The time
-budget is `effort_lps` root-LP solve times, at least `effort_floor_secs`, at most `time_share` of
+budget is `effort_factor` root-LP solve times, at least `floor_secs`, at most `time_share` of
 the time limit, and never more than the time left. The stop rules were fitted together.
 
 | Field | CLI | Default | What it does |
 | --- | --- | --- | --- |
 | `root_cut_stops.tailoff` | `mip.cuts.root.tailoff=F` | <B k="carry">1e-3</B> | The least relative bound gain per round. |
 | `root_cut_stops.max_rounds` | `mip.cuts.root.rounds=N` | <B k="carry">100</B> | The most rounds. |
-| `root_cut_stops.pool_nnz_share` | `mip.cuts.root.pool_share=S` | <B k="carry">inf</B> | The pool's nonzero budget as a share of the model's nonzeros. |
-| `root_cut_stops.effort_lps` | `mip.cuts.root.effort_factor=LPS` | <B k="carry">1000.0</B> | The time budget in root-LP solve times. |
-| `root_cut_stops.effort_floor_secs` | `mip.cuts.root.floor_secs=SECS` | <B k="carry">10.0</B> | The least time budget, in seconds. |
+| `root_cut_stops.pool_share` | `mip.cuts.root.pool_share=S` | <B k="carry">inf</B> | The pool's nonzero budget as a share of the model's nonzeros. |
+| `root_cut_stops.effort_factor` | `mip.cuts.root.effort_factor=LPS` | <B k="carry">1000.0</B> | The time budget in root-LP solve times. |
+| `root_cut_stops.floor_secs` | `mip.cuts.root.floor_secs=SECS` | <B k="carry">10.0</B> | The least time budget, in seconds. |
 | `root_cut_stops.time_share` | `mip.cuts.root.time_share=F` | <B k="carry">1.0</B> | The most of the time limit the loop may spend. |
 
 `stats.root_lp_bound` and `stats.root_cut_bound` report the bound before and after the loop, and

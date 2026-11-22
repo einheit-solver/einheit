@@ -158,7 +158,7 @@ fn dual_solve_large_alpha(lp: &Model, tau: f64) -> Solution {
                     small_pivot_rel: DualRatioConfig::default().small_pivot_rel,
                     unresolved_pivot: DualRatioConfig::default().unresolved_pivot,
                     crossing_cap: false,
-                    g1_absorb_skip: false,
+                    absorb_first_group_before_sort: false,
                 },
                 ..DualConfig::default()
             },

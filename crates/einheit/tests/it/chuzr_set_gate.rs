@@ -1,4 +1,4 @@
-//! **Index-driven dual CHUZR — correctness gate.** With [`Options::chuzr_set`] on, the
+//! **Index-driven dual CHUZR — correctness gate.** With [`Options::slipstream_candidate_set`] on, the
 //! dual leaving-row choice scans a maintained candidate set (superset of the infeasible rows,
 //! ascending, compacted in place) instead of sweeping all `m` rows. The lever's whole claim is
 //! **byte-identity**: members re-check the sweep's exact predicate on the same floats in the same
@@ -22,17 +22,17 @@ use einheit::model::mps::parse_mps;
 
 /// Solve with the CHUZR set on/off (presolve off so the roster models are solved as-is).
 ///
-/// **`slipstream_route: false` is belt-and-braces now, and stays.** It matches the compiled default
+/// **`slipstream_by_size: false` is belt-and-braces now, and stays.** It matches the compiled default
 /// since ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried), so this no longer changes
 /// anything — but when the route WAS armed it was load-bearing: the solve entry *overwrites* both
-/// members with the route's decision, so an arm setting `chuzr_set: true` under an armed route got
+/// members with the route's decision, so an arm setting `slipstream_candidate_set: true` under an armed route got
 /// silently routed back to `false` below the crossing and the gate compared two carries. Spelling
 /// it keeps the arm honest if the route is ever re-armed by default.
 fn solve_arm(lp: &Model, set: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
-        chuzr_set: set,
-        slipstream_route: false,
+        slipstream_candidate_set: set,
+        slipstream_by_size: false,
         ..Options::default()
     };
     solve(lp, &opts)

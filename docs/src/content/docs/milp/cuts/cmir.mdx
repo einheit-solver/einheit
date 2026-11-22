@@ -47,7 +47,7 @@ Rows that only give strong cuts in combination with others are the
 
 ## Options
 
-### `cut_cmir` <B k="carry">true</B> · `mip.cuts.cmir.enabled=true|false`
+### `cmir_cuts` <B k="carry">true</B> · `mip.cuts.cmir.enabled=true|false`
 
 Run the single-row c-MIR separator. On the command line, leave `cmir` out of the separator list to
 turn it off.
@@ -79,7 +79,7 @@ mixed-integer cuts keep their own window, `[0.01, 0.99]`.
 
     let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
     let mut opts = Options::default();
-    opts.mip.cut_aggregation = false;
+    opts.mip.aggregation_cuts = false;
     opts.mip.cmir_f0_max = 0.95;
     let sol = einheit::solve_with(&lp, &opts);
     ```

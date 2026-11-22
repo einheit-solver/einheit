@@ -269,7 +269,7 @@ fn a_heuristic_proposal_is_verified_before_it_counts() {
         // The pump off, as below: only the plugin's proposal may count.
         pumps: vec![],
         root_cuts: false,
-        heur_queue: false,
+        heuristic_queue: false,
         coefficient_strengthening: false,
         ..defaults()
     };
@@ -292,7 +292,7 @@ fn a_heuristic_proposal_is_verified_before_it_counts() {
         // The pump off: it would crack the knapsack, and only the plugin's proposal may count.
         pumps: vec![],
         // The queue off, as above: only the plugin's proposal may count.
-        heur_queue: false,
+        heuristic_queue: false,
         // The model as written, as above.
         coefficient_strengthening: false,
         ..defaults()
@@ -387,9 +387,9 @@ fn a_plugin_heuristic_at_nodes_is_held_to_the_time_budget() {
             &mip::Options {
                 racers: 1,
                 heuristics: vec![plugin::heuristic(&registry, "count").unwrap()],
-                heur_budget: budget,
+                heuristic_budget_share: budget,
                 root_cuts: false,
-                heur_queue: false,
+                heuristic_queue: false,
                 fix_propagate: false,
                 pumps: vec![],
                 ..mip::Options::default()

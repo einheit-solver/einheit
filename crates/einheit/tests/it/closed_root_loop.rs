@@ -53,9 +53,9 @@ fn opts(closed_root_loop: bool, shipped_cuts: bool) -> mip::Options {
         // Only c-MIR of the shipped families: it finds nothing on these two-column rows, so the
         // shipped loop leaves the bound where the root LP has it. With no shipped separator at
         // all the closed-root loop does not run.
-        cut_cmir: true,
-        cut_gmi: shipped_cuts,
-        cut_aggregation: shipped_cuts,
+        cmir_cuts: true,
+        gmi_cuts: shipped_cuts,
+        aggregation_cuts: shipped_cuts,
         closed_root_loop,
         ..mip::Options::default()
     }

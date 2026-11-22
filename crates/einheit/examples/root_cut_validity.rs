@@ -98,7 +98,7 @@ fn main() -> ExitCode {
                     eprintln!("--pool-nnz-share needs a number");
                     return ExitCode::FAILURE;
                 };
-                params.pool_nnz_share = v;
+                params.pool_share = v;
             }
             "--clique" => clique = true,
             "--zero-half" => params.zero_half = true,

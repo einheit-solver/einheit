@@ -1,4 +1,4 @@
-//! **The adaptive periodic resync cadence** (`Options::xb_periodic_adaptive`) — the every-64
+//! **The adaptive periodic resync cadence** (`Options::resync_period_adaptive`) — the every-64
 //! `x_B` refresh firing on the drift its last firing replaced, instead of unconditionally.
 //!
 //! The long-chain guard already fires on measured drift (ADR 0091 (the long-chain x_B guard fires on measured drift), `xb_adaptive_resync_gate`); the
@@ -14,7 +14,7 @@
 //!   fires a small fraction of the carry's periodic count and reaches the same optimum.
 //! * **PPA-3** ([`a_drifting_model_keeps_the_periodic_refresh_on`]): on `greenbea` and `25fv47` it
 //!   does **not** back off — the complement without which PPA-2 would also pass on a cadence that
-//!   simply stops firing, which is the `xb_resync_period = 0` arm the 2026-09-09 revert refused.
+//!   simply stops firing, which is the `resync_period_pivots = 0` arm the 2026-09-09 revert refused.
 //! * **PPA-4** ([`the_two_cadences_are_independent`]): each flag moves only its own counter, so
 //!   the periodic cadence can be measured against the shipped carry on its own and the long-chain
 //!   one is not re-decided by an every-64 trigger.
@@ -34,7 +34,7 @@ use einheit::model::mps::parse_mps;
 fn opts(periodic: bool) -> Options {
     Options {
         presolve: PresolveMode::Off,
-        xb_periodic_adaptive: periodic,
+        resync_period_adaptive: periodic,
         ..Options::default()
     }
 }
@@ -93,7 +93,7 @@ fn a_quiet_model_backs_the_periodic_refresh_off() {
 /// **PPA-3.** Two fixtures, because the claim is about a population and one cell is an anecdote:
 /// `greenbea` is the ill-conditioned family the 2026-09-09 revert was taken on, `25fv47` the
 /// long-chain gate's own loud model. Half the carry's count is a wide bar; the mechanism-off arm
-/// (`xb_resync_period = 0`) sits at zero.
+/// (`resync_period_pivots = 0`) sits at zero.
 #[test]
 fn a_drifting_model_keeps_the_periodic_refresh_on() {
     for name in ["greenbea.mps", "25fv47.mps"] {
@@ -126,7 +126,7 @@ fn the_two_cadences_are_independent() {
     let periodic_only = solve(
         &lp,
         &Options {
-            xb_resync_adaptive: false,
+            resync_margin_adaptive: false,
             ..opts(true)
         },
     );
@@ -143,7 +143,7 @@ fn the_two_cadences_are_independent() {
     let long_chain_only = solve(
         &lp,
         &Options {
-            xb_resync_adaptive: true,
+            resync_margin_adaptive: true,
             ..opts(false)
         },
     );
@@ -175,7 +175,7 @@ fn the_shared_overrides_reach_the_periodic_cadence() {
     let never_quiet = solve(
         &lp,
         &Options {
-            xb_adaptive_quiet_fraction: Some(1e-30),
+            resync_quiet_share: Some(1e-30),
             ..opts(true)
         },
     );
@@ -191,7 +191,7 @@ fn the_shared_overrides_reach_the_periodic_cadence() {
     let cap_one = solve(
         &lp,
         &Options {
-            xb_adaptive_skip_cap: Some(1),
+            resync_skip_cap: Some(1),
             ..opts(true)
         },
     );

@@ -11,7 +11,7 @@
 //! 3. **The mechanism runs.** On knapsacks the root fixing restarts the search, and the answer is
 //!    the one the search without restarts proves.
 //! 4. **The two shares are apart.** The racing probe restarts at its own share
-//!    ([`mip::Options::probing_restart_share`]); the root restart's share does not move it.
+//!    ([`mip::Options::probing_restart_min_fixed_share`]); the root restart's share does not move it.
 //! 5. **The rules for when it fires, and the carried incumbent, change no answer.** The search
 //!    proves the enumerated optimum under every rule ([`mip::Options::restart_late`],
 //!    [`mip::Options::restart_min_reduction`]) with the restarted search centring its
@@ -206,8 +206,8 @@ fn run(lp: &Model, racers: usize, presolve: bool, restart: bool) -> mip::Solutio
             restart,
             // Any root fixing restarts, and so does any fixing of the probe that races the root:
             // the gate reaches the restart path on every model it can.
-            restart_share: 1e-9,
-            probing_restart_share: 1e-9,
+            restart_min_fixed_share: 1e-9,
+            probing_restart_min_fixed_share: 1e-9,
             // Far above any model here: a restart that loses a point makes the search run away,
             // and this turns that into a failed status instead of a hung test.
             node_limit: Some(50_000),
@@ -285,7 +285,7 @@ fn the_search_proves_the_enumerated_optimum_under_every_restart_rule() {
                         racers,
                         restart: true,
                         // Any root fixing restarts.
-                        restart_share: 1e-9,
+                        restart_min_fixed_share: 1e-9,
                         restart_late: late,
                         restart_min_reduction: min_reduction,
                         restart_reference: true,
@@ -359,7 +359,7 @@ fn a_chain_of_restarts_ends_on_a_small_one() {
                     // One racer: the comparison does not depend on a race's timing.
                     racers: 1,
                     restart: true,
-                    restart_share: 1e-9,
+                    restart_min_fixed_share: 1e-9,
                     restart_min_reduction: min_reduction,
                     restart_reference: true,
                     node_limit: Some(50_000),
@@ -411,7 +411,7 @@ fn a_restarted_search_is_handed_its_incumbent_as_a_point() {
                     racers: 1,
                     sub_mip: true,
                     restart: true,
-                    restart_share: 1e-9,
+                    restart_min_fixed_share: 1e-9,
                     restart_reference: reference,
                     node_limit: Some(50_000),
                     ..mip::Options::default()
@@ -466,7 +466,7 @@ fn the_search_with_probing_racing_the_root_proves_the_enumerated_optimum() {
                     probing_race: true,
                     // Any probe that fixes a column restarts: the restart path runs wherever
                     // probing finishes in time.
-                    probing_restart_share: 1e-9,
+                    probing_restart_min_fixed_share: 1e-9,
                     node_limit: Some(50_000),
                     ..mip::Options::default()
                 }
@@ -506,15 +506,15 @@ fn the_worker_pool_proves_the_enumerated_optimum() {
             &lp,
             &mip::Options {
                 racers: 4,
-                heur_queue: true,
-                heur_queue_capacity: 8,
-                heur_pool: true,
+                heuristic_queue: true,
+                heuristic_queue_capacity: 8,
+                heuristic_pool: true,
                 // Check at every node and jump at any queue length, so the pool is used on models
                 // this small.
-                heur_pool_poll: 0.0,
+                heuristic_pool_poll_secs: 0.0,
                 // Two jumpers (off by default) so the jumping path is exercised too.
-                heur_jumpers: 2,
-                heur_jump_high: 0.0,
+                heuristic_pool_jumpers: 2,
+                heuristic_pool_jump_high: 0.0,
                 node_limit: Some(50_000),
                 ..mip::Options::default()
             },
@@ -535,7 +535,7 @@ fn the_worker_pool_proves_the_enumerated_optimum() {
     assert!(joins > 0, "no racer joined the pool");
 }
 
-/// One racer running the heuristics worker's jobs itself ([`mip::Options::heur_one_racer`])
+/// One racer running the heuristics worker's jobs itself ([`mip::Options::heuristic_queue_one_racer`])
 /// proves the enumerated optimum (or infeasibility) on 200 random pure-integer models, with
 /// presolve and restarts on and off and with the queue's capacity at one and above: its
 /// sub-MIPs and crossover may not change an answer.
@@ -563,11 +563,11 @@ fn one_racer_running_the_workers_heuristics_proves_the_enumerated_optimum() {
                     racers: 1,
                     presolve,
                     restart,
-                    heur_queue: true,
-                    heur_one_racer: true,
-                    heur_queue_capacity: capacity,
-                    restart_share: 1e-9,
-                    probing_restart_share: 1e-9,
+                    heuristic_queue: true,
+                    heuristic_queue_one_racer: true,
+                    heuristic_queue_capacity: capacity,
+                    restart_min_fixed_share: 1e-9,
+                    probing_restart_min_fixed_share: 1e-9,
                     node_limit: Some(50_000),
                     ..mip::Options::default()
                 },
@@ -589,22 +589,22 @@ fn one_racer_running_the_workers_heuristics_proves_the_enumerated_optimum() {
             jobs += got.heur_jobs;
         }
     }
-    // Non-vacuity: the racer ran the worker's jobs itself; without `heur_one_racer` it runs none.
+    // Non-vacuity: the racer ran the worker's jobs itself; without `heuristic_queue_one_racer` it runs none.
     assert!(jobs > 0, "no job ran");
     let lp = integer_mip(&mut Lcg(2811), 6, 4);
     let off = mip::solve(
         &lp,
         &mip::Options {
             racers: 1,
-            heur_queue: true,
-            heur_one_racer: false,
+            heuristic_queue: true,
+            heuristic_queue_one_racer: false,
             ..mip::Options::default()
         },
     );
     assert_eq!(off.heur_jobs, 0);
 }
 
-/// The heuristics queue ([`mip::Options::heur_queue`]) proves the enumerated optimum (or
+/// The heuristics queue ([`mip::Options::heuristic_queue`]) proves the enumerated optimum (or
 /// infeasibility) on 200 random pure-integer models, with two racers and four, with presolve and
 /// restarts on and off, on a worker's thread (with two racers, one searches and one works the
 /// queue) and on the racers' idle time ([`HeurTime::Idle`]): deferring the root heuristics and
@@ -632,10 +632,10 @@ fn the_queue_proves_the_enumerated_optimum(time: HeurTime) {
                     racers,
                     presolve,
                     restart,
-                    heur_queue: true,
-                    heur_time: time,
-                    restart_share: 1e-9,
-                    probing_restart_share: 1e-9,
+                    heuristic_queue: true,
+                    heuristic_queue_time: time,
+                    restart_min_fixed_share: 1e-9,
+                    probing_restart_min_fixed_share: 1e-9,
                     node_limit: Some(50_000),
                     ..mip::Options::default()
                 }
@@ -744,8 +744,8 @@ fn a_restart_from_the_optimum_answers_with_the_optimum() {
                 pumps: vec![],
                 heuristics: vec![propose(x)],
                 restart: true,
-                restart_share: 1e-9,
-                probing_restart_share: 1e-9,
+                restart_min_fixed_share: 1e-9,
+                probing_restart_min_fixed_share: 1e-9,
                 ..mip::Options::default()
             }
             .with_brancher(
@@ -858,14 +858,14 @@ fn the_racing_probe_restarts_at_its_own_share() {
                     closed_root: false,
                     // The root restart is off, and its share is not the probe's.
                     restart: false,
-                    restart_share: 1e-9,
-                    probing_restart_share: probe_share,
+                    restart_min_fixed_share: 1e-9,
+                    probing_restart_min_fixed_share: probe_share,
                     node_limit: Some(50_000),
                     ..mip::Options::default()
                 },
             )
         };
-        let unmoved = run(mip::Options::default().probing_restart_share);
+        let unmoved = run(mip::Options::default().probing_restart_min_fixed_share);
         let forced = run(1e-9);
         assert_eq!(unmoved.status, mip::Status::Optimal, "model {model}");
         assert_eq!(forced.status, mip::Status::Optimal, "model {model}");
@@ -905,8 +905,8 @@ fn the_search_with_local_mip_proves_the_enumerated_optimum() {
                 &lp,
                 &mip::Options {
                     racers,
-                    heur_queue: true,
-                    heur_time: HeurTime::Thread,
+                    heuristic_queue: true,
+                    heuristic_queue_time: HeurTime::Thread,
                     local_mip: true,
                     node_limit: Some(50_000),
                     ..mip::Options::default()
@@ -969,8 +969,8 @@ fn local_mip_runs_while_the_worker_idles() {
         &lp,
         &mip::Options {
             racers: 2,
-            heur_queue: true,
-            heur_time: HeurTime::Thread,
+            heuristic_queue: true,
+            heuristic_queue_time: HeurTime::Thread,
             local_mip: true,
             time_limit: Some(1.0),
             ..mip::Options::default()
@@ -994,7 +994,7 @@ fn local_mip_runs_while_the_worker_idles() {
 }
 
 /// The queue sorted by value takes a node job only when it is likely enough to find
-/// ([`mip::Options::heur_min_value`]): with the floor at a chance no node job reaches, the
+/// ([`mip::Options::heuristic_queue_post_min_value`]): with the floor at a chance no node job reaches, the
 /// racers post none and the searches run far fewer heuristic jobs than with no floor, and both
 /// prove the same optimum.
 #[test]
@@ -1010,9 +1010,9 @@ fn the_value_floor_keeps_unlikely_node_jobs_out_of_the_queue() {
                 &lp,
                 &mip::Options {
                     racers: 2,
-                    heur_queue: true,
-                    heur_queue_capacity: 64,
-                    heur_min_value: floor,
+                    heuristic_queue: true,
+                    heuristic_queue_capacity: 64,
+                    heuristic_queue_post_min_value: floor,
                     node_limit: Some(200_000),
                     ..mip::Options::default()
                 },
@@ -1040,7 +1040,7 @@ fn the_value_floor_keeps_unlikely_node_jobs_out_of_the_queue() {
     );
 }
 
-/// Probing again after a restart ([`mip::Options::probing_after_restart`]) may not change an
+/// Probing again after a restart ([`mip::Options::restart_probe_again`]) may not change an
 /// answer: with any probe fixing restarting the search, and each restarted search racing the
 /// probes again, 200 random pure-integer models prove the enumerated optimum (or infeasibility)
 /// at three racers, with presolve on and off.
@@ -1059,9 +1059,9 @@ fn probing_again_after_a_restart_proves_the_enumerated_optimum() {
                     racers: 3,
                     presolve,
                     probing_race: true,
-                    probing_after_restart: true,
-                    restart_share: 1e-9,
-                    probing_restart_share: 1e-9,
+                    restart_probe_again: true,
+                    restart_min_fixed_share: 1e-9,
+                    probing_restart_min_fixed_share: 1e-9,
                     node_limit: Some(50_000),
                     ..mip::Options::default()
                 }
@@ -1150,8 +1150,8 @@ fn a_restarted_search_probes_again_and_restarts_on_what_it_finds() {
                 // One probe, most rows first: a second probe in the other order would probe `x`
                 // before `y` and find both in one sweep.
                 probing_both_orders: false,
-                probing_after_restart: again,
-                probing_restart_share: 1e-9,
+                restart_probe_again: again,
+                probing_restart_min_fixed_share: 1e-9,
                 node_limit: Some(2_000_000),
                 ..mip::Options::default()
             },

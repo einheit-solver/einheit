@@ -216,9 +216,9 @@ fn main() {
     let shipped = simplex::Options::default();
     lu.set_ft_scheme_append(shipped.ft_scheme_append);
     lu.set_ft_scheme_packed(shipped.ft_scheme_packed);
-    lu.set_ft_update_column_u(shipped.ft_update_column_u);
-    lu.set_adj_guard_consumption(shipped.adj_guard_consumption);
-    lu.set_u_anchor(shipped.u_anchor);
+    lu.set_ft_update_column_u(shipped.column_driven_update);
+    lu.set_adj_guard_consumption(shipped.column_driven_consumption_guard);
+    lu.set_u_anchor(shipped.column_driven_anchor);
     if !lu.refactorize(&store) {
         eprintln!("solve_bench: SINGULAR under our factorization (m={m})");
         std::process::exit(1);

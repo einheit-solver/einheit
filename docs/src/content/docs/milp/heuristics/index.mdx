@@ -51,7 +51,7 @@ least on models where the root LP or the first dive is already integral.
 
 ## The heuristics queue
 
-### `heur_queue` <B k="carry">true</B> · `mip.heuristics.queue.mode=beside|before`
+### `heuristic_queue` <B k="carry">true</B> · `mip.heuristics.queue.mode=beside|before`
 
 The queue is on by default. Without it, every root heuristic runs before the tree starts. With it, fix-and-propagate and
 inline plugin heuristics still run on the lead, but the pump, the dive, deferred plugin heuristics
@@ -61,18 +61,18 @@ runs from each posted point. Points found reach the racers as incumbents. With o
 queue: `mip.heuristics.queue.one_racer` (on by default) runs the heuristics worker's work on the racer
 between nodes instead.
 
-### `heur_time` <B k="carry">thread</B> · `mip.heuristics.queue.time=thread|idle`
+### `heuristic_queue_time` <B k="carry">thread</B> · `mip.heuristics.queue.time=thread|idle`
 
 Where the queue's work gets its time:
 
-- **`thread`** <B k="carry">default</B>: with the [pool](#heur_pool-on--mipheuristic_queuepooltruefalse)
+- **`thread`** <B k="carry">default</B>: with the [pool](#heuristic_pool-on--mipheuristicsqueuepoolenabledtruefalse)
   off, a worker on a thread of its own, taken from the racers. The search runs one racer fewer.
 - **`idle`**: every racer searches, and a racer waiting for a node runs a queued point instead. The
   root's point is run by the first racer that waits.
 
 `stats.heur_jobs` counts the queue's work and `stats.heur_incumbents` the points it found.
 
-### `heur_pool` <B k="carry">on</B> · `mip.heuristics.queue.pool.enabled=true|false`
+### `heuristic_pool` <B k="carry">on</B> · `mip.heuristics.queue.pool.enabled=true|false`
 
 On by default. A worker pool in place of a dedicated worker, with a queue capacity above 1. Every thread searches
 the tree, and none is set aside. The pool's size follows the queue's trend: it grows by one racer
@@ -105,7 +105,7 @@ many threads are on the tree, on heuristics and idle; `stats.heur_pool_joins` co
     let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
     let mut opts = Options::default();
     opts.mip.sub_mip = true;
-    opts.mip.heur_time = HeurTime::Thread;
+    opts.mip.heuristic_queue_time = HeurTime::Thread;
     let sol = einheit::solve_with(&lp, &opts);
     ```
   </TabItem>

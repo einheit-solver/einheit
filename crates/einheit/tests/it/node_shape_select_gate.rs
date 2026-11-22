@@ -1,5 +1,5 @@
 //! **The node-shape selector — correctness + carry-tax gate.** With
-//! [`Options::node_shape_select`] on, the [`solve`] entry classifies the model with
+//! [`Options::method_by_shape`] on, the [`solve`] entry classifies the model with
 //! [`node_shape_route`] (2-entry-column share ≥ 0.70 AND max constraint-row degree ≤ 10, on the RAW
 //! pre-presolve model) and routes a network-like model to **primal + start-crash**, everything else to
 //! the **dual carry**. A pure *routing* choice — the same optimum whichever side runs it — so the gate
@@ -30,7 +30,7 @@ fn selected(lp: &Model) -> einheit::lp::solution::Solution {
         lp,
         &Options {
             presolve: PresolveMode::Off,
-            node_shape_select: true,
+            method_by_shape: true,
             ..Options::default()
         },
     )
@@ -228,7 +228,7 @@ fn carry_tax_guard_netlib_cross_section_all_route_to_carry() {
     }
 }
 
-/// **The disarmed selector.** With `node_shape_select` off, `solve` stamps route `Off` and never
+/// **The disarmed selector.** With `method_by_shape` off, `solve` stamps route `Off` and never
 /// runs the crash — even on a network LP the armed selector would route to it.
 #[test]
 fn a_disarmed_selector_stamps_off_and_never_crashes() {
@@ -237,7 +237,7 @@ fn a_disarmed_selector_stamps_off_and_never_crashes() {
         &lp,
         &Options {
             presolve: PresolveMode::Off,
-            node_shape_select: false,
+            method_by_shape: false,
             ..Options::default()
         },
     );

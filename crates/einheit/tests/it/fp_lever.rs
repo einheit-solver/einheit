@@ -50,7 +50,7 @@ fn on() -> mip::Options {
         root_cuts: false,
         // The heuristics queue off: on it the pump runs beside the racers, and the tree closes
         // the knapsack before a racer takes the root's point; these tests count the pump's work.
-        heur_queue: false,
+        heuristic_queue: false,
         // Coefficient strengthening off: it rewrites the knapsack's row to `x + y ≤ 1`, whose
         // root LP is integral, and the pump needs a fractional one.
         coefficient_strengthening: false,

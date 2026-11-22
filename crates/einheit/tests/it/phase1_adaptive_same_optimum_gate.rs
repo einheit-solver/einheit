@@ -204,18 +204,18 @@ const SHIPPED_SCALE: bool = true;
 const SHIPPED_FT_PACKED: bool = true;
 
 /// Build the gate's `Options`: the **dual + DSE carry**, presolve **off** (the node-LP engine measures
-/// the presolve-off relaxation — `root_lp_convergence_gate`), generous caps; `phase1_strategy` selects the
+/// the presolve-off relaxation — `root_lp_convergence_gate`), generous caps; `boundflip_pace` selects the
 /// policy, `abandon_floor` optionally overrides the window via the seam, and `scale` pins whether the
 /// geometric-mean scaler may run in front of the carry (see the module doc — it is pinned in every arm
 /// rather than inherited, because inheriting it is how the gate's composition changed silently on
 /// 2026-08-26). Every other knob is the compiled default (`Options::default()` — dual + DSE + BFRT +
 /// positive-edge).
-fn gate_opts(phase1_strategy: Phase1Strategy, abandon_floor: Option<u64>, scale: bool) -> Options {
+fn gate_opts(boundflip_pace: Phase1Strategy, abandon_floor: Option<u64>, scale: bool) -> Options {
     Options {
         driver: Driver::Dual,
         edge_weight: EdgeWeightMode::DualSteepestEdge,
         dual_phase1: DualPhase1Mode::BoundFlip,
-        phase1_strategy,
+        boundflip_pace,
         debug: DebugSeams {
             bound_flip_abandon_floor: abandon_floor,
             ..DebugSeams::default()

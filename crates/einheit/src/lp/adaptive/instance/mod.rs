@@ -462,7 +462,7 @@ pub fn refactor_clock(features: &ModelDims) -> RefactorClockRoute {
 /// members cost more than they save.
 ///
 /// Routing out restores the compiled member defaults, so a routed-out solve is a default solve —
-/// see [`crate::lp::simplex::Options::slipstream_route`].
+/// see [`crate::lp::simplex::Options::slipstream_by_size`].
 // The mechanism the route keys on is a size crossover, not a family: both members replace a
 // declared-dense `0..m` pass with work proportional to a sparse support, and both pay a fixed
 // per-pivot maintenance cost for the privilege (the CHUZR infeasibility set's insert/erase, the
@@ -473,7 +473,7 @@ pub fn refactor_clock(features: &ModelDims) -> RefactorClockRoute {
 // `true` runs the sparse CHUZR and the sparse `x_B` fold, `false` runs the carry.
 //
 // Routing OUT restores the compiled member defaults, so a routed-out solve *is* the carry — see
-// [`crate::lp::simplex::Options::slipstream_route`].
+// [`crate::lp::simplex::Options::slipstream_by_size`].
 #[must_use]
 pub fn slipstream(features: &ModelDims) -> bool {
     slipstream_tree::route(features)

@@ -238,9 +238,9 @@ fn an_invalid_row_a_verified_point_violates_withdraws_the_proof() {
     let forbid = separator("forbid", 0, || Box::new(Forbid));
     // einheit's own separators off: the plugin's rows are the only cuts.
     let base = || mip::Options {
-        cut_cmir: false,
-        cut_aggregation: false,
-        cut_gmi: false,
+        cmir_cuts: false,
+        aggregation_cuts: false,
+        gmi_cuts: false,
         ..base()
     };
 

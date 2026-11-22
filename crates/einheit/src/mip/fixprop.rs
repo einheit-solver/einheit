@@ -49,7 +49,7 @@ use crate::mip::propagate::{NodeBox, Propagator, RowView, Tolerances, activity};
 use crate::mip::repair::{self, Repair, Repaired};
 
 /// Contradictions one walk may undo, by trying a column's other value or by backtracking, before it
-/// gives up: the default of [`Options::fixprop_flips`](crate::mip::Options::fixprop_flips).
+/// gives up: the default of [`Options::fix_propagate_flips`](crate::mip::Options::fix_propagate_flips).
 /// Provisional, not fitted: each undo restores the box from the trail and propagates the other
 /// value, so the cap bounds that cost.
 pub const MAX_FLIPS: usize = 64;

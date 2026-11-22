@@ -959,9 +959,9 @@ pub(crate) fn resolve(
         .map(|n| plugin::heuristic(registry, n).map_err(|e| e.to_string()))
         .collect::<Result<_, _>>()?;
     let on = |name: &str| separator_items.iter().any(|n| n == name);
-    opts.cut_cmir = on("cmir");
-    opts.cut_aggregation = on("aggregation");
-    opts.cut_gmi = on("gmi");
+    opts.cmir_cuts = on("cmir");
+    opts.aggregation_cuts = on("aggregation");
+    opts.gmi_cuts = on("gmi");
     opts.indicator_cuts = on("indicator");
     opts.clique_cuts = on("clique");
     opts.zero_half_cuts = on("zero_half");
@@ -1043,9 +1043,9 @@ fn switched_heuristics(opts: &Options) -> Vec<String> {
 /// The built-in separators whose switches `opts` turns on (`mip.cuts.<name>.enabled`).
 fn switched_separators(opts: &Options) -> Vec<String> {
     [
-        ("cmir", opts.cut_cmir),
-        ("aggregation", opts.cut_aggregation),
-        ("gmi", opts.cut_gmi),
+        ("cmir", opts.cmir_cuts),
+        ("aggregation", opts.aggregation_cuts),
+        ("gmi", opts.gmi_cuts),
         ("indicator", opts.indicator_cuts),
         ("clique", opts.clique_cuts),
         ("zero_half", opts.zero_half_cuts),
@@ -1112,9 +1112,9 @@ pub fn configure(
         tree.selections.insert(HEURISTICS, names.clone());
     }
     if let Some(names) = &components.separators {
-        opts.cut_cmir = false;
-        opts.cut_aggregation = false;
-        opts.cut_gmi = false;
+        opts.cmir_cuts = false;
+        opts.aggregation_cuts = false;
+        opts.gmi_cuts = false;
         opts.indicator_cuts = false;
         opts.clique_cuts = false;
         opts.zero_half_cuts = false;
@@ -1874,17 +1874,17 @@ mod tests {
         );
         assert_eq!(
             (
-                opts.cut_cmir,
-                opts.cut_aggregation,
-                opts.cut_gmi,
+                opts.cmir_cuts,
+                opts.aggregation_cuts,
+                opts.gmi_cuts,
                 opts.indicator_cuts,
                 opts.clique_cuts,
                 opts.zero_half_cuts
             ),
             (
-                d.cut_cmir,
-                d.cut_aggregation,
-                d.cut_gmi,
+                d.cmir_cuts,
+                d.aggregation_cuts,
+                d.gmi_cuts,
                 d.indicator_cuts,
                 d.clique_cuts,
                 d.zero_half_cuts

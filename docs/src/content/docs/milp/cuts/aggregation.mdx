@@ -44,11 +44,11 @@ row and length limits.
 
 ## Options
 
-### `cut_aggregation` <B k="carry">true</B> · `mip.cuts.aggregation.enabled=true|false`
+### `aggregation_cuts` <B k="carry">true</B> · `mip.cuts.aggregation.enabled=true|false`
 
 Run the aggregation separator.
 
-### `cut_aggregation_rules` <B k="carry">Signed</B> · `mip.cuts.aggregation.rules=nearest|signed`
+### `aggregation_rules` <B k="carry">Signed</B> · `mip.cuts.aggregation.rules=nearest|signed`
 
 | Value | Complementing | Elimination |
 | --- | --- | --- |
@@ -80,7 +80,7 @@ Shared with single-row c-MIR; see [c-MIR cuts](/milp/cuts/cmir/#options).
 
     let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
     let mut opts = Options::default();
-    opts.mip.cut_aggregation_rules = AggregationRules::Nearest;
+    opts.mip.aggregation_rules = AggregationRules::Nearest;
     let sol = einheit::solve_with(&lp, &opts);
     ```
   </TabItem>
@@ -93,7 +93,7 @@ Shared with single-row c-MIR; see [c-MIR cuts](/milp/cuts/cmir/#options).
     sol = einheit.solve(lp, separators=["cmir", "gmi"])
     ```
 
-    `cut_aggregation_rules` is not available from Python; it runs the default.
+    `aggregation_rules` is not available from Python; it runs the default.
   </TabItem>
 </Tabs>
 

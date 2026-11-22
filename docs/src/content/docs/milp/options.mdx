@@ -35,7 +35,7 @@ default rule.
 | `sb_allowance_free` | `mip.branching.reliability.sb_allowance_free` | <B k="carry">100000</B> | With `sb_allowance`, the strong-branching iterations that are free. |
 | `chain` | `mip.branching.reliability.chain` | <B k="off">false</B> | Start each strong-branching LP from the previous one's basis. |
 | `cutoff_history` | `mip.branching.reliability.cutoff_history` | <B k="carry">true</B> | Add to a column's score, at a small weight, how often earlier branchings on it were cut off. |
-| `sb_parallel_root` | `mip.branching.reliability.parallel_root` | <B k="off">false</B> | Solve the root's strong-branching LPs on waiting racers. |
+| `strong_branching_parallel_root` | `mip.branching.reliability.parallel_root` | <B k="off">false</B> | Solve the root's strong-branching LPs on waiting racers. |
 
 [Full detail →](/milp/branching/)
 
@@ -48,9 +48,9 @@ default rule.
 | `memory_limit` | `--memory-limit MIB` | <B k="off">None</B> | Resident memory, in bytes (MiB on the command line). Lowers the system's limit; never raises it. |
 | `spill` | `mip.memory.spill.enabled=true\|false` | <B k="carry">true</B> | When memory runs short, give the worst open nodes to the shared pool in batches instead of stopping at the limit. The pool keeps a few in memory and writes the rest to disk on a thread of its own, so the search never waits for a file. The search still stops once memory reaches 110 % of the limit, since spilling has then not held it. |
 | `spill_dir` | `mip.memory.spill.dir=DIR` | <B k="off">None</B> | Where spilled nodes are written; `None` is the user's cache directory. A memory-backed file system is refused. |
-| `node_exchange_secs` | `mip.exchange.interval_secs=S` | <B k="off">0</B> | While a racer waits for work, a racer with at least four batches of open nodes gives the shared pool a batch drawn at random from the middle of its frontier (between its best quarter and its worst third), at most once per this many seconds; the waiting racer takes it whole. 0 gives the most promising node instead. |
-| `node_exchange_batch` | `mip.exchange.batch=N` | <B k="carry">16</B> | The open nodes in one exchange batch. |
-| `spill_disk_limit` | `mip.memory.spill.disk_limit_mib=MIB` | <B k="off">None</B> | The most disk spilled nodes may take, in bytes (MiB in the setting). Once it is spent the pool keeps its batches in memory. |
+| `exchange_interval_secs` | `mip.exchange.interval_secs=S` | <B k="off">0</B> | While a racer waits for work, a racer with at least four batches of open nodes gives the shared pool a batch drawn at random from the middle of its frontier (between its best quarter and its worst third), at most once per this many seconds; the waiting racer takes it whole. 0 gives the most promising node instead. |
+| `exchange_batch` | `mip.exchange.batch=N` | <B k="carry">16</B> | The open nodes in one exchange batch. |
+| `spill_disk_limit_mib` | `mip.memory.spill.disk_limit_mib=MIB` | <B k="off">None</B> | The most disk spilled nodes may take, in bytes (MiB in the setting). Once it is spent the pool keeps its batches in memory. |
 | `mip_gap` | `--mip-gap FRAC` | <B k="carry">0.0</B> | Stop at this relative gap. `0.0` solves to a proven optimum. |
 | `int_tol` | — | <B k="carry">1e-6</B> | A value within this of an integer counts as integral. |
 | `feas_tol` | — | <B k="carry">1e-6</B> | The feasibility tolerance every point is checked with on the original model. |
@@ -64,7 +64,7 @@ default rule.
 | `presolve` | `mip.presolve.enabled=on\|off\|default` | <B k="carry">true</B> | Search on the model reduced by presolve's MIP mode. |
 | `presolve_dominated_pairs` | `mip.presolve.dominated_pairs=true\|false` | <B k="carry">true</B> | Also run the pairwise dominated-column rule. |
 | `parity` | `mip.presolve.parity=true\|false` | <B k="carry">true</B> | Prove infeasibility from the integer equations modulo 2. |
-| `cutoff_probing` | `mip.probing.cutoff=true\|false` | <B k="carry">true</B> | Each time the incumbent improves, probe the binaries with the objective cutoff as a row; probes that leave no better point prove the incumbent optimal. |
+| `probing_cutoff` | `mip.probing.cutoff=true\|false` | <B k="carry">true</B> | Each time the incumbent improves, probe the binaries with the objective cutoff as a row; probes that leave no better point prove the incumbent optimal. |
 | `dual_aggregation` | `mip.presolve.dual_aggregation=true\|false` | <B k="carry">true</B> | After presolve, set binaries that a dual argument lets follow a switch equal to it. |
 | `coefficient_strengthening` | `mip.presolve.coefficient_strengthening=true\|false` | <B k="carry">true</B> | Shrink integer columns' coefficients in one-sided rows to the row's excess. |
 | `implied_strengthening` | `mip.presolve.implied_strengthening=off\|probe\|aggregate\|full\|lift` | <B k="off">Off</B> | In a search the root restart starts on the racing probe's bounds, rounds on what probing's two sides derive: `probe` probes every binary before that search, `aggregate` also substitutes out the binaries both sides fix to opposite values, `full` also tightens one-sided rows' coefficients by the bounds probing established and implied, `lift` also adds a probed binary to the one-sided rows its side leaves slack. The racing probe counts those binaries toward the restart share. |
@@ -90,9 +90,9 @@ default rule.
 | `probing_budget.fewest_rows_first` | `mip.probing.order=most-rows\|fewest-rows` | <B k="off">false</B> | Probe the binaries in fewer rows first. |
 | `probing_budget.partition_rows` | `mip.probing.partitions=true\|false` | <B k="carry">true</B> | The second racing probe probes each set-partitioning row first, one branch per member. |
 | `probing_both_orders` | `mip.probing.both_orders=true\|false` | <B k="carry">true</B> | When probing races the root, probe in both orders; the first result that restarts the search decides it. |
-| `probing_after_restart` | `mip.restart.probe_again=true\|false` | <B k="off">false</B> | A search restarted on a racing probe's result races the probes again at its own root, and may restart again on what they find. |
+| `restart_probe_again` | `mip.restart.probe_again=true\|false` | <B k="off">false</B> | A search restarted on a racing probe's result races the probes again at its own root, and may restart again on what they find. |
 | `root_lp_yields` | `mip.probing.root_lp_yields=true\|false` | <B k="carry">true</B> | Stop the root LP once racing probing has a result that restarts the search. |
-| `probing_restart_share` | `mip.restart.min_fixed_share=F` | <B k="carry">0.2</B> | The share of free integer columns racing probing must fix for the search to restart on its bounds. |
+| `probing_restart_min_fixed_share` | `mip.restart.min_fixed_share=F` | <B k="carry">0.2</B> | The share of free integer columns racing probing must fix for the search to restart on its bounds. |
 
 [Domain propagation →](/milp/propagation/) · [Probing →](/milp/propagation/probing/)
 
@@ -101,29 +101,29 @@ default rule.
 | Field | CLI | Default | What it does |
 | --- | --- | --- | --- |
 | `root_lp` | `mip.lp.root.use=dual\|ipm\|race` | <B k="carry">Race</B> | Solve the root LP by the dual simplex, by the [interior-point method](/lp/interior-point/) crossed over to a basis, or by both raced. |
-| `root_ipm_head_start` | `mip.lp.root.ipm_head_start_secs=SECS` | <B k="carry">1</B> | In the raced root LP, start the interior-point method only once the root LP has run this many seconds. |
+| `root_ipm_head_start_secs` | `mip.lp.root.ipm_head_start_secs=SECS` | <B k="carry">1</B> | In the raced root LP, start the interior-point method only once the root LP has run this many seconds. |
 | `root_cuts` | `mip.cuts.root.enabled=true\|false` | <B k="carry">true</B> | Run the root cut loop. |
-| `cut_cmir` | `mip.cuts.cmir.enabled=true|false` | <B k="carry">true</B> | Single-row c-MIR cuts. |
-| `cut_aggregation` | `mip.cuts.aggregation.enabled` | <B k="carry">true</B> | c-MIR cuts from aggregated rows. |
+| `cmir_cuts` | `mip.cuts.cmir.enabled=true\|false` | <B k="carry">true</B> | Single-row c-MIR cuts. |
+| `aggregation_cuts` | `mip.cuts.aggregation.enabled` | <B k="carry">true</B> | c-MIR cuts from aggregated rows. |
 | `cover_cuts` | `mip.cuts.cmir.cover.enabled=true\|false` | <B k="carry">true</B> | Lifted knapsack and flow cover cuts as candidates beside c-MIR. |
 | `cmir_flips` | `mip.cuts.cmir.flips=true\|false` | <B k="carry">false</B> | Single-row c-MIR moves an integer column to its other bound when that raises the cut's efficacy. |
 | `cover_compete` | `mip.cuts.cmir.cover.compete=true\|false` | <B k="carry">false</B> | One cut per base row: the more efficacious of its cover and its c-MIR cut. |
 | `cover_choice` | `mip.cuts.cmir.cover.choice=value\|knapsack` | <B k="carry">Value</B> | How a cover is chosen: by the items' contribution to the row, or as the most violated cover of the knapsack relaxation. |
-| `cut_gmi` | `mip.cuts.gmi.enabled=true|false` | <B k="carry">true</B> | Gomory mixed-integer cuts. |
+| `gmi_cuts` | `mip.cuts.gmi.enabled=true\|false` | <B k="carry">true</B> | Gomory mixed-integer cuts. |
 | `gmi_rounds` | `mip.cuts.gmi.rounds=N\|all` | <B k="off">None</B> | Separate GMI cuts in the root cut loop's first N rounds only; `all` (`None`) separates them in every round. |
 | `node_cut_every` | `mip.cuts.node.every=N\|off` | <B k="off">0</B> | Run the cut loop below the root as well, at every N-th node a racer takes from its frontier, with c-MIR, cover, aggregated c-MIR and zero-half cuts. The cuts are valid at every node. `off` separates at the root only. |
 | `node_cut_rounds` | `mip.cuts.node.rounds=N` | <B k="off">3</B> | With `mip.cuts.node.every`, the most rounds of the cut loop at one node. |
-| `node_cut_rows` | `mip.cuts.node.rows_share=S` | <B k="off">1.0</B> | With `mip.cuts.node.every`, the rows that separation below the root may add in total, as a share of the model's rows. `inf` sets no budget. |
+| `node_cut_rows_share` | `mip.cuts.node.rows_share=S` | <B k="off">1.0</B> | With `mip.cuts.node.every`, the rows that separation below the root may add in total, as a share of the model's rows. `inf` sets no budget. |
 | `node_cut_age` | `mip.cuts.node.age=N\|off` | <B k="off">0</B> | With `mip.cuts.node.every`, a row added below the root leaves the relaxation once no node LP has had it binding for this many nodes. `off` keeps every row. |
 | `root_cut_age` | `mip.cuts.root.age=N\|off` | <B k="off">0</B> | A row of the root's cut pool leaves the relaxation once no node LP has had it binding for this many nodes, when the pool holds at least a fifth of the model's rows; node propagation keeps reading every pool row. `off` keeps the pool. |
 | `root_cut_path_age` | `mip.cuts.root.path_age=N\|off` | <B k="off">0</B> | A row of the root's cut pool leaves the node LPs below a node once `N` node LPs in a row on its search path had it slack, and comes back where a node's point violates it; each set of pool rows is its own version of the relaxation. Only when the pool holds at least a fifth of the model's rows, with no lazy check and no separation below the root. `off` keeps the pool in every node LP. |
 | `node_cut_backoff` | `mip.cuts.node.backoff=true\|false` | <B k="off">false</B> | With `mip.cuts.node.every`, a racer whose cut loop at a node adds no row lets twice as many frontier nodes pass before its next one, and returns to the set frequency when a loop adds a row. |
 | `clique_cuts` | `mip.cuts.clique.enabled` | <B k="off">false</B> | Clique cuts over a clique table. |
 | `zero_half_cuts` | `mip.cuts.zero_half.enabled` | <B k="off">false</B> | Zero-half cuts. |
-| `indicator_cuts` | `mip.cuts.indicator.enabled=true|false` | <B k="off">false</B> | Hull cuts for indicator constraints. |
+| `indicator_cuts` | `mip.cuts.indicator.enabled=true\|false` | <B k="off">false</B> | Hull cuts for indicator constraints. |
 | `indicator_coupling` | — | <B k="off">false</B> | Couple each indicator side's slack to its binary with a bound row. |
 | `indicator_big_m_rows` | — | <B k="off">false</B> | With coupling, write each bounded indicator side as its big-M row. |
-| `cut_aggregation_rules` | `mip.cuts.aggregation.rules` | <B k="carry">Signed</B> | How aggregation complements and eliminates continuous columns. |
+| `aggregation_rules` | `mip.cuts.aggregation.rules` | <B k="carry">Signed</B> | How aggregation complements and eliminates continuous columns. |
 | `cut_selection` | `mip.cuts.selection=efficacy\|hybrid` | <B k="carry">Efficacy</B> | How a round ranks its cuts: by efficacy, or by efficacy, objective parallelism and integral support. |
 | `cmir_f0_max` | `mip.cuts.cmir.f0_max=F` | <B k="carry">0.999</B> | The largest fractional right-hand side a c-MIR cut may have. |
 | `root_cut_per_round` | `mip.cuts.root.per_round=N` | <B k="carry">1000</B> | The most cuts one round adds, and the most each exact separator derives. |
@@ -136,10 +136,10 @@ default rule.
 | `root_cut_stops.run_on` | `mip.cuts.root.run_on.enabled=on\|off` | <B k="off">false</B> | Where the stall rule would end the loop, run on without GMI cuts. The loop enters when its bound rose by the gain over the window, and stays while it rises at that rate from the stall on and its re-solves stay within the work budget. The cuts that carried the bound at the stall stay in the pool. |
 | `root_cut_stops.run_on_window` | `mip.cuts.root.run_on.window=N` | <B k="carry">5</B> | The rounds the run-on rule reads the bound's rise over: all of them to enter, those since the stall to stay. |
 | `root_cut_stops.run_on_gain` | `mip.cuts.root.run_on.gain=F` | <B k="carry">1e-3</B> | The least rise of the bound over a full window for the loop to run on, as a share of the gap between the bound and the incumbent (of the bound's size while the search holds none); fewer rounds since the stall need the same share of it. |
-| `root_cut_stops.run_on_work` | `mip.cuts.root.run_on.work_factor=F` | <B k="carry">20</B> | The most pivots the loop's re-solves may have taken for it to run on, in root-LP solves. |
-| `root_cut_stops.pool_nnz_share` | `mip.cuts.root.pool_share=S` | <B k="carry">inf</B> | The pool's nonzero budget as a share of the model's nonzeros. |
-| `root_cut_stops.effort_lps` | `mip.cuts.root.effort_factor=LPS` | <B k="carry">1000.0</B> | The time budget, in root-LP solve times. |
-| `root_cut_stops.effort_floor_secs` | `mip.cuts.root.floor_secs=SECS` | <B k="carry">10.0</B> | The least time budget, in seconds. |
+| `root_cut_stops.run_on_work_factor` | `mip.cuts.root.run_on.work_factor=F` | <B k="carry">20</B> | The most pivots the loop's re-solves may have taken for it to run on, in root-LP solves. |
+| `root_cut_stops.pool_share` | `mip.cuts.root.pool_share=S` | <B k="carry">inf</B> | The pool's nonzero budget as a share of the model's nonzeros. |
+| `root_cut_stops.effort_factor` | `mip.cuts.root.effort_factor=LPS` | <B k="carry">1000.0</B> | The time budget, in root-LP solve times. |
+| `root_cut_stops.floor_secs` | `mip.cuts.root.floor_secs=SECS` | <B k="carry">10.0</B> | The least time budget, in seconds. |
 | `root_cut_stops.time_share` | `mip.cuts.root.time_share=F` | <B k="carry">1.0</B> | The most of the time limit the loop may spend. |
 | `separators` | `mip.cuts."<plugin>.<item>".enabled` | <B k="off">[]</B> | Plugin separators. |
 
@@ -150,11 +150,11 @@ default rule.
 | Field | CLI | Default | What it does |
 | --- | --- | --- | --- |
 | `fix_propagate` | `mip.heuristics.fix_propagate.enabled` | <B k="carry">true</B> | Fix-and-propagate at the root. |
-| `fixprop_flips` | `mip.heuristics.fix_propagate.flips=N` | <B k="carry">64</B> | Undone fixings, retries and backtracks per walk. |
-| `fixprop_backtrack` | `mip.heuristics.fix_propagate.backtrack=true\|false` | <B k="carry">true</B> | Backtrack when a column contradicts at both values. |
-| `fixprop_repair` | `mip.heuristics.fix_propagate.repair=true\|false` | <B k="off">false</B> | Repair a contradicting fixing by shifting the columns already fixed before undoing it. |
-| `fixprop_before_cuts` | `mip.heuristics.fix_propagate.before_cuts=true\|false` | <B k="off">false</B> | Walk from the root LP's point, before the root cut loop, and again after it when that walk finds nothing. |
-| `pumps` | `mip.heuristics.pump.enabled`, `mip.heuristics.pump_dp2.enabled`, … | <B k="carry">`[PumpConfig { variant: Dp4, rounding: Nearest, rounds: 60 }]`</B> | The root feasibility pumps, in order; each pump item takes `rounding` and `rounds` settings. |
+| `fix_propagate_flips` | `mip.heuristics.fix_propagate.flips=N` | <B k="carry">64</B> | Undone fixings, retries and backtracks per walk. |
+| `fix_propagate_backtrack` | `mip.heuristics.fix_propagate.backtrack=true\|false` | <B k="carry">true</B> | Backtrack when a column contradicts at both values. |
+| `fix_propagate_repair` | `mip.heuristics.fix_propagate.repair=true\|false` | <B k="off">false</B> | Repair a contradicting fixing by shifting the columns already fixed before undoing it. |
+| `fix_propagate_before_cuts` | `mip.heuristics.fix_propagate.before_cuts=true\|false` | <B k="off">false</B> | Walk from the root LP's point, before the root cut loop, and again after it when that walk finds nothing. |
+| `pumps` | `mip.heuristics.pump.enabled`, `mip.heuristics.pump_dp2.enabled`, `mip.heuristics.pump_dp3.enabled`, `mip.heuristics.pump_dp4.enabled`, `mip.heuristics.pump_exp.enabled`, `mip.heuristics.pump_penalty_add.enabled`, `mip.heuristics.pump_penalty_mul.enabled` | <B k="carry">`[PumpConfig { variant: Dp4, rounding: Nearest, rounds: 60 }]`</B> | The root feasibility pumps, in order; each pump item takes `rounding` and `rounds` settings. |
 | `dive` | `mip.heuristics.dive.enabled` | <B k="off">false</B> | A rounding dive. |
 | `sub_mip` | `mip.heuristics.sub_mip.enabled` | <B k="off">false</B> | A sub-MIP (RINS or RENS) around the root LP point. |
 | `sub_mip_adaptive` | `mip.heuristics.sub_mip.rate=adaptive` | <B k="off">false</B> | Adapt the sub-MIP's fixing rate. |
@@ -162,29 +162,29 @@ default rule.
 | `closed_root_ladder` | `mip.closed_root.ladder=true\|false` | <B k="carry">true</B> | In the closed-root phase, cut 1, 2, 4, ... rounds at a time and solve RENS after each stretch until it finds a point. |
 | `closed_root_loop` | `mip.closed_root.loop=true\|false` | <B k="carry">true</B> | When the root cut loop's first round leaves the bound unmoved, run it again with clique and zero-half cuts and keep that relaxation if it moves the bound. |
 | `closed_root_trigger` | `mip.closed_root.trigger=first-round\|stalled\|capped` | <B k="carry">FirstRound</B> | What lets the closed-root loop and phase run: the root cut loop's first round leaving the bound unmoved; the loop ending on its stall rounds wherever its bound stands; or, for the loop alone, a closed round that accepts its full cap of cuts after a loop that moved the bound and stalled. |
-| `closed_root_stall_rounds` | `mip.closed_root.capped.stall_rounds=N` | <B k="carry">10</B> | Under `mip.closed_root.trigger=capped`, end the closed-root loop it let in once this many rounds in a row are stalled. |
+| `closed_root_capped_stall_rounds` | `mip.closed_root.capped.stall_rounds=N` | <B k="carry">10</B> | Under `mip.closed_root.trigger=capped`, end the closed-root loop it let in once this many rounds in a row are stalled. |
 | `closed_root_unmoved_stall_rounds` | `mip.closed_root.unmoved_stall_rounds=N` | <B k="carry">10</B> | End the closed-root loop an unmoved first round let in once this many rounds in a row are stalled; `0` keeps the shipped loop's count. |
 | `closed_root_floor_secs` | `mip.closed_root.floor_secs=S` | <B k="carry">10</B> | The least time budget, in seconds, of the closed-root loop an unmoved first round let in, within its share of the time left. |
-| `closed_root_restart` | `mip.closed_root.restart_stop=open\|shipped` | <B k="carry">Shipped</B> | How the restarted root's cut loop stops after a closed-root loop that `mip.closed_root.trigger=stalled` or `capped` let in is adopted: with no bound tail-off, or as the shipped loop stops. |
+| `closed_root_restart_stop` | `mip.closed_root.restart_stop=open\|shipped` | <B k="carry">Shipped</B> | How the restarted root's cut loop stops after a closed-root loop that `mip.closed_root.trigger=stalled` or `capped` let in is adopted: with no bound tail-off, or as the shipped loop stops. |
 | `closed_root` | `mip.closed_root.enabled=true\|false` | <B k="carry">true</B> | When the root heuristics find no point, cut on past the closed root bound and solve RENS around that point. |
-| `heur_queue` | `mip.heuristics.queue.mode=beside\|before` | <B k="carry">true</B> | Run the costly heuristics beside the racers. |
-| `heur_one_racer` | `mip.heuristics.queue.one_racer=true\|false` | <B k="carry">true</B> | With one racer, run the heuristics worker's work (feasibility jump, sub-MIPs, crossover) on the racer between nodes. |
-| `heur_queue_post_below` | `mip.heuristics.queue.post.below=N\|auto` | <B k="carry">0</B> | A racer posts its node's point only while the queue holds fewer than N jobs, checked before the point is copied. 0 is 1, posting into an empty queue only, or with the worker pool the workers waiting for work. |
-| `heur_queue_yield` | `mip.heuristics.queue.post.yield=N\|off` | <B k="carry">0</B> | Gate the node jobs by their yield: racers post node points while fewer than N node jobs per incumbent they installed, plus N, have run. 0 gates nothing; the root's job is never gated. |
-| `heur_queue_novelty` | `mip.heuristics.queue.post.novelty=true\|false` | <B k="off">false</B> | Post no node job while the last one found nothing against the current incumbent; a new incumbent, or a job that paid, lets the next through. Without an incumbent every node job is posted. |
-| `heur_queue_promise` | `mip.heuristics.queue.post.promise=true\|false` | <B k="off">false</B> | Post a node job only from a node whose bound lies in the better half of the gap between the racer's best open bound and the incumbent. Without an incumbent every node job is posted. |
-| `heur_queue_capacity` | `mip.heuristics.queue.capacity=N` | <B k="carry">64</B> | How many node jobs the heuristics queue holds: 1 is a single slot; above 1 a lock-free set sorted by value that a racer never waits on. Every branching posts its point with a value, and a full queue drops its least valuable job. |
-| `heur_pool` | `mip.heuristics.queue.pool.enabled=true\|false` | <B k="carry">true</B> | With a job queue, no thread is a dedicated worker: `workers` racers work the queue for good, and up to `jumpers` more move between tree and queue by its bands. A racer waiting for a node takes the root's job (and node jobs with `pool_waiting`). |
-| `heur_pool_poll` | `mip.heuristics.queue.pool.poll_secs=S` | <B k="carry">0.5</B> | Seconds between a racer's checks of the pool. |
-| `heur_workers` | `mip.heuristics.queue.pool.workers=N` | <B k="carry">1</B> | The heuristics pool's workers, racers that work the queue for good: a count, or below 1 a share of the racers, rounded; never every racer. |
-| `heur_jumpers` | `mip.heuristics.queue.pool.jumpers.count=N` | <B k="carry">0</B> | Racers beside the workers that leave the tree for the queue while it holds its high band and come back once it falls to its low band. |
-| `heur_jump_high` | `mip.heuristics.queue.pool.jumpers.high=F` | <B k="carry">0.5</B> | The queue's length, as a share of its capacity, at which a jumper leaves its tree. |
-| `heur_jump_low` | `mip.heuristics.queue.pool.jumpers.low=F` | <B k="carry">0.125</B> | The queue's length, as a share of its capacity, at which a jumper goes back to the tree. |
-| `heur_min_value` | `mip.heuristics.queue.post.min_value=P` | <B k="carry">0</B> | The least chance of finding a better point, by the queue's value, at which a racer posts a node job; a job below it is not built. |
-| `heur_budget` | `mip.heuristics.budget_share=F\|off` | <B k="off">0</B> | The heuristics' time budget: the share of the racers' time on the tree that each heuristic beside it may spend, scaled by its success: `budget · tree time · (1 + 10 · (found + 1) / (calls + 1))`, so a heuristic that never finds keeps about the share and one that finds at every call up to eleven times it. It covers the node jobs' sub-MIP and every plugin heuristic run at nodes; work at the root is not charged. `off` budgets nothing. |
-| `heur_pool_waiting` | `mip.heuristics.queue.pool.waiting=true\|false` | <B k="carry">true</B> | In the pool, a worker without a node takes the queue's node jobs, checking the node pool between jobs; off, it takes only the root's job and the start work. |
-| `heur_pool_take` | `mip.heuristics.queue.pool.take=N` | <B k="carry">16</B> | The most open nodes a racer leaving the pool takes from the node pool at once, the best bounds first. |
-| `heur_time` | `mip.heuristics.queue.time=thread\|idle` | <B k="carry">Thread</B> | Where the queue's work gets its time. |
+| `heuristic_queue` | `mip.heuristics.queue.mode=beside\|before` | <B k="carry">true</B> | Run the costly heuristics beside the racers. |
+| `heuristic_queue_one_racer` | `mip.heuristics.queue.one_racer=true\|false` | <B k="carry">true</B> | With one racer, run the heuristics worker's work (feasibility jump, sub-MIPs, crossover) on the racer between nodes. |
+| `heuristic_queue_post_below` | `mip.heuristics.queue.post.below=N\|auto` | <B k="carry">0</B> | A racer posts its node's point only while the queue holds fewer than N jobs, checked before the point is copied. 0 is 1, posting into an empty queue only, or with the worker pool the workers waiting for work. |
+| `heuristic_queue_post_yield` | `mip.heuristics.queue.post.yield=N\|off` | <B k="carry">0</B> | Gate the node jobs by their yield: racers post node points while fewer than N node jobs per incumbent they installed, plus N, have run. 0 gates nothing; the root's job is never gated. |
+| `heuristic_queue_post_novelty` | `mip.heuristics.queue.post.novelty=true\|false` | <B k="off">false</B> | Post no node job while the last one found nothing against the current incumbent; a new incumbent, or a job that paid, lets the next through. Without an incumbent every node job is posted. |
+| `heuristic_queue_post_promise` | `mip.heuristics.queue.post.promise=true\|false` | <B k="off">false</B> | Post a node job only from a node whose bound lies in the better half of the gap between the racer's best open bound and the incumbent. Without an incumbent every node job is posted. |
+| `heuristic_queue_capacity` | `mip.heuristics.queue.capacity=N` | <B k="carry">64</B> | How many node jobs the heuristics queue holds: 1 is a single slot; above 1 a lock-free set sorted by value that a racer never waits on. Every branching posts its point with a value, and a full queue drops its least valuable job. |
+| `heuristic_pool` | `mip.heuristics.queue.pool.enabled=true\|false` | <B k="carry">true</B> | With a job queue, no thread is a dedicated worker: `workers` racers work the queue for good, and up to `jumpers` more move between tree and queue by its bands. A racer waiting for a node takes the root's job (and node jobs with `pool_waiting`). |
+| `heuristic_pool_poll_secs` | `mip.heuristics.queue.pool.poll_secs=S` | <B k="carry">0.5</B> | Seconds between a racer's checks of the pool. |
+| `heuristic_pool_workers` | `mip.heuristics.queue.pool.workers=N` | <B k="carry">1</B> | The heuristics pool's workers, racers that work the queue for good: a count, or below 1 a share of the racers, rounded; never every racer. |
+| `heuristic_pool_jumpers` | `mip.heuristics.queue.pool.jumpers.count=N` | <B k="carry">0</B> | Racers beside the workers that leave the tree for the queue while it holds its high band and come back once it falls to its low band. |
+| `heuristic_pool_jump_high` | `mip.heuristics.queue.pool.jumpers.high=F` | <B k="carry">0.5</B> | The queue's length, as a share of its capacity, at which a jumper leaves its tree. |
+| `heuristic_pool_jump_low` | `mip.heuristics.queue.pool.jumpers.low=F` | <B k="carry">0.125</B> | The queue's length, as a share of its capacity, at which a jumper goes back to the tree. |
+| `heuristic_queue_post_min_value` | `mip.heuristics.queue.post.min_value=P` | <B k="carry">0</B> | The least chance of finding a better point, by the queue's value, at which a racer posts a node job; a job below it is not built. |
+| `heuristic_budget_share` | `mip.heuristics.budget_share=F\|off` | <B k="off">0</B> | The heuristics' time budget: the share of the racers' time on the tree that each heuristic beside it may spend, scaled by its success: `budget · tree time · (1 + 10 · (found + 1) / (calls + 1))`, so a heuristic that never finds keeps about the share and one that finds at every call up to eleven times it. It covers the node jobs' sub-MIP and every plugin heuristic run at nodes; work at the root is not charged. `off` budgets nothing. |
+| `heuristic_pool_waiting` | `mip.heuristics.queue.pool.waiting=true\|false` | <B k="carry">true</B> | In the pool, a worker without a node takes the queue's node jobs, checking the node pool between jobs; off, it takes only the root's job and the start work. |
+| `heuristic_pool_take` | `mip.heuristics.queue.pool.take=N` | <B k="carry">16</B> | The most open nodes a racer leaving the pool takes from the node pool at once, the best bounds first. |
+| `heuristic_queue_time` | `mip.heuristics.queue.time=thread\|idle` | <B k="carry">Thread</B> | Where the queue's work gets its time. |
 | `feasibility_jump` | `mip.heuristics.feasibility_jump.enabled=true\|false` | <B k="carry">true</B> | Search for a first point by feasibility jump on the heuristics worker, beside the root LP. |
 | `tempering` | `mip.heuristics.tempering.enabled` | <B k="off">false</B> | On a pure-binary model, after feasibility jump on the heuristics worker, sample points by parallel tempering over a ladder of constraint penalties. |
 | `crossover` | `mip.heuristics.crossover.enabled=true\|false` | <B k="carry">true</B> | Cross the incumbent with earlier incumbents by a sub-MIP on the heuristics worker. |
@@ -205,7 +205,7 @@ default rule.
 | `conflict_analysis` | `mip.search.conflict.enabled=true\|false` | <B k="off">false</B> | Learn a row from each node LP that is infeasible or reaches the cutoff, and a clause from each node proved empty, and propagate them at every node. Needs `mip.presolve.propagation`. |
 | `conflict_shorten` | `mip.search.conflict.shorten=true\|false` | <B k="off">false</B> | With conflict analysis, shorten a learned row that is too long to the columns whose bounds its node changed, and refuse it only when still too long. |
 | `restart` | `mip.restart.enabled=true\|false` | <B k="off">false</B> | Restart the search after the root when enough integer columns are fixed. |
-| `restart_share` | `mip.restart.min_fixed_share=F` | <B k="carry">0.2</B> | The share of free integer columns the root fixings must fix for a restart. |
+| `restart_min_fixed_share` | `mip.restart.min_fixed_share=F` | <B k="carry">0.2</B> | The share of free integer columns the root fixings must fix for a restart. |
 | `restart_late` | `mip.restart.late=always\|flat\|never` | <B k="carry">Always</B> | When the restart may fire once the tree has run longer than its root took. |
 | `restart_min_reduction` | `mip.restart.min_reduction=F` | <B k="carry">0</B> | The share of free integer columns a restart must remove for the search to restart again. |
 | `restart_reference` | `mip.restart.reference=true\|false` | <B k="off">false</B> | A restarted search keeps the incumbent as a point of its own model, for its neighbourhood heuristics. |

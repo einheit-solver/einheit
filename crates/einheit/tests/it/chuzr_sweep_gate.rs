@@ -1,4 +1,4 @@
-//! **maintained dual CHUZR sweep — correctness gate.** With [`Options::chuzr_sweep`] at
+//! **maintained dual CHUZR sweep — correctness gate.** With [`Options::row_choice_sweep`] at
 //! [`ChuzrSweep::Maintained`], the dual leaving-row choice's full `0..m` scan reads a maintained
 //! per-row violation array beside the edge weight (one pass over two sequential arrays, the taboo
 //! masks hoisted onto the winner) instead of gathering `basis → x, lo, hi` per row. The lever's
@@ -30,16 +30,16 @@ use einheit::model::mps::parse_mps;
 
 /// Solve with the sweep shape pinned (presolve off so the roster models are solved as-is).
 ///
-/// **`slipstream_route: false` is load-bearing**: since
+/// **`slipstream_by_size: false` is load-bearing**: since
 /// ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried)
 /// the route may engage the candidate set on a large model, and a solve on the set arm never
 /// runs the sweep at all — the gate would then compare two identical set-arm solves. Pinning the
-/// route off (with `chuzr_set` at its `false` default) puts every cell on the sweep path.
+/// route off (with `slipstream_candidate_set` at its `false` default) puts every cell on the sweep path.
 fn solve_arm(lp: &Model, sweep: ChuzrSweep, edge_weight: EdgeWeightMode) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
-        slipstream_route: false,
-        chuzr_sweep: sweep,
+        slipstream_by_size: false,
+        row_choice_sweep: sweep,
         edge_weight,
         ..Options::default()
     };
@@ -182,8 +182,8 @@ fn maintained_sweep_holds_bit_identity_on_the_probe_pool() {
             solve(
                 &lp,
                 &Options {
-                    slipstream_route: false,
-                    chuzr_sweep: sweep,
+                    slipstream_by_size: false,
+                    row_choice_sweep: sweep,
                     ..Options::default()
                 },
             )

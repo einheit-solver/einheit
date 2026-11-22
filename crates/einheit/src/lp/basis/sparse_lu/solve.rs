@@ -217,7 +217,7 @@ impl SparseLu {
         let u_t0 = std::time::Instant::now();
         let mut work = self.work.borrow_mut();
         self.work_clean.set(false);
-        if self.u_back_colscatter {
+        if self.u_back_column_scatter {
             // COLUMN-SCATTER form (the same shape HiGHS's own FTRAN U-solve uses). The shipped loop below is a row
             // DOT-PRODUCT (`acc = out[k] - Σ val·out[step]`) whose `acc` reduction is a serial
             // loop-carried dependency (no ILP). This form instead processes column `k` descending,
@@ -292,7 +292,7 @@ impl SparseLu {
                     // to distinct rows, so intra-list order never reaches the arithmetic — this stays
                     // bit-identical whichever frame is live. Branch outside the loop.
                     let (ix, vx) = (adj.row(b), adj.row_vals(b));
-                    if self.u_anchor {
+                    if self.column_driven_anchor {
                         for (&row, &uik) in ix.iter().zip(vx) {
                             out[row as usize] -= uik * xk;
                         }
@@ -1411,7 +1411,7 @@ impl SparseLu {
         // lookup on the same edge (`u_pivot_lookup`). Order within a list is irrelevant either way:
         // `reach.topo` is sorted before the numeric pass, so only the reachable SET is observable.
         // Two closures, one branch outside the DFS — never one inside its edge loop.
-        let u_ok = if self.u_anchor {
+        let u_ok = if self.column_driven_anchor {
             Self::reach_dfs_budget(
                 &mut reach,
                 l_support.iter().map(|&b| self.u_perm_inv[b]),

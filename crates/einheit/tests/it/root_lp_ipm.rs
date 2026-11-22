@@ -110,7 +110,7 @@ fn the_raced_root_reaches_the_dual_roots_optimum() {
             &mip::Options {
                 racers,
                 // No head start: the interior-point method races from the start and can win.
-                root_ipm_head_start: 0.0,
+                root_ipm_head_start_secs: 0.0,
                 ..opts(mip::RootLp::Race)
             },
         );
@@ -130,7 +130,7 @@ fn the_raced_root_reaches_the_dual_roots_optimum() {
     }
 }
 
-/// An infinite head start (`root_ipm_head_start`) never starts the interior-point method: the
+/// An infinite head start (`root_ipm_head_start_secs`) never starts the interior-point method: the
 /// dual simplex finishes first every time, its thread wakes the waiting one, and the root is the
 /// dual simplex's.
 #[test]
@@ -141,7 +141,7 @@ fn an_infinite_head_start_keeps_the_dual_roots_basis() {
         let race = mip::solve(
             &lp,
             &mip::Options {
-                root_ipm_head_start: f64::INFINITY,
+                root_ipm_head_start_secs: f64::INFINITY,
                 ..opts(mip::RootLp::Race)
             },
         );

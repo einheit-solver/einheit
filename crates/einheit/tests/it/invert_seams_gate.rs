@@ -45,7 +45,7 @@ const FIXTURES: &[&str] = &[
 fn base() -> Options {
     Options {
         presolve: PresolveMode::Off,
-        slipstream_route: false,
+        slipstream_by_size: false,
         ..Options::default()
     }
 }

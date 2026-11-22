@@ -3,7 +3,7 @@
 //!
 //! The cost-shift phase 1 optimizes a shifted, perturbed problem; at its end everything that is
 //! not the true cost (the phase-1 shift, the perturbation, the in-loop shifts) has to be removed.
-//! The strip (`Options::costshift_dual_strip`, default on) does it on the dual's own terms, in
+//! The strip (`Options::costshift_strip`, default on) does it on the dual's own terms, in
 //! bounded rounds: strip, re-price at the true costs, flip each boxed wrong-signed column to its
 //! other bound, re-shift each one-sided or free one by `−d̄`, and re-solve warm. Only what survives
 //! the rounds falls to the primal cleanup. `lp.simplex.method.dual.phase1.costshift.strip = false`

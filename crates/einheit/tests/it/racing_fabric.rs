@@ -269,7 +269,7 @@ fn a_racing_gap_stop_reads_the_gap_when_the_incumbent_moves() {
                 fix_propagate: false,
                 // The pump off too: on by default, it would supply a root point.
                 pumps: vec![],
-                heur_queue: false,
+                heuristic_queue: false,
                 root_cuts: false,
                 ..opts(2)
             }

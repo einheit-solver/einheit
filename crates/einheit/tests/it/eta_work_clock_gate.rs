@@ -1,4 +1,4 @@
-//! The eta-walk work clock (`Options::eta_work_clock`, default off): a solve with the clock armed
+//! The eta-walk work clock (`Options::rebuild_work_clock`, default off): a solve with the clock armed
 //! reaches the shipped optimum, the clock fires where a small `RHO` says the walk has outgrown the
 //! factor, and never fires where a huge one says it has not.
 
@@ -12,14 +12,14 @@ fn shipped() -> Options {
     Options {
         driver: Driver::Dual,
         presolve: PresolveMode::Off,
-        eta_work_clock: None,
+        rebuild_work_clock: None,
         ..Options::default()
     }
 }
 
 fn armed(rho: f64) -> Options {
     Options {
-        eta_work_clock: Some(rho),
+        rebuild_work_clock: Some(rho),
         ..shipped()
     }
 }

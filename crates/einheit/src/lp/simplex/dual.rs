@@ -10,13 +10,13 @@ use crate::lp::unchecked::IndexUnchecked;
 /// A maintained-sweep argmax: the winning `(row, score)`, or `None` when no row scored.
 type ScanBest = Option<(usize, f64)>;
 
-/// **The merit-cutoff CHUZR list's thresholds** ([`Options::chuzr_cutoff_list`]) — published
+/// **The merit-cutoff CHUZR list's thresholds** ([`Options::row_choice_cutoff_list`]) — published
 /// values, carried as constants until fitted. The list goes sparse only when at least
 /// `max(CHUZR_LIST_MIN_INFEAS, m/100)` rows are infeasible — below that the exact infeasible set is
 /// short enough to scan whole — and then keeps the top `max(CHUZR_LIST_MIN_KEEP, infeasible/1000)`
 /// rows by merit. A list longer than `CHUZR_LIST_DENSE_FRACTION · m` is not worth maintaining: the
 /// sweep runs until the next rebuild.
-// **The merit-cutoff CHUZR list's thresholds** ([`Options::chuzr_cutoff_list`]) — the same values
+// **The merit-cutoff CHUZR list's thresholds** ([`Options::row_choice_cutoff_list`]) — the same values
 // as HiGHS's leaving-row list, carried as constants until a forge fit says otherwise (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)).
 // The list goes sparse only when at least `max(CHUZR_LIST_MIN_INFEAS, m/100)` rows are
 // infeasible — below that the exact infeasible set is short enough to scan whole — and then keeps
@@ -180,16 +180,16 @@ impl<'a> Solver<'a> {
         self.dual.phase1_coldstart_shiftable = shiftable;
     }
 
-    /// **`Options::phase1_route_shift_share`** — route this solve to the cost-shift phase 1 iff the
+    /// **`Options::phase1_auto_shift_share`** — route this solve to the cost-shift phase 1 iff the
     /// census's shiftable share `shiftable / (flippable + shiftable)` is at most the bar (an empty
     /// census routes too: nothing to shift, the cost-shift path is the plain dual). `None` (the
     /// default) never routes.
-    // **`Options::phase1_route_shift_share`** — route this solve to the cost-shift phase 1 iff the
+    // **`Options::phase1_auto_shift_share`** — route this solve to the cost-shift phase 1 iff the
     // census's shiftable share `shiftable / (flippable + shiftable)` is at most the bar (an empty
     // census routes too: nothing to shift, the cost-shift path is the plain dual). `None` = the
     // carry, never routes.
     pub(super) fn phase1_route_costshift(&self) -> bool {
-        let Some(bar) = self.core.opts.phase1_route_shift_share else {
+        let Some(bar) = self.core.opts.phase1_auto_shift_share else {
             return false;
         };
         let f = self.dual.phase1_coldstart_flippable;
@@ -817,18 +817,18 @@ impl<'a> Solver<'a> {
     /// The bound-flip phase 1's strip, where the dual loop re-enters afterwards (the next round, or
     /// the true-bounds phase 2 after the handoff). A strip that changes a cost while the maintained
     /// reduced costs are marked valid leaves them describing the costs before the strip. Under
-    /// [`Options::phase1_strip_recompute`] they are marked stale, so the next loop recomputes them
+    /// [`Options::costshift_strip_recompute`] they are marked stale, so the next loop recomputes them
     /// from scratch; by default they are kept, with a record that they predate the strip.
     // The bound-flip phase 1's strip, where the dual loop re-enters afterwards (the next round,
     // or the true-bounds phase 2 after the handoff). A strip that changes a cost while the
     // maintained reduced costs are marked valid leaves them describing the costs before the
-    // strip. Under [`Options::phase1_strip_recompute`] they are marked stale, so the next loop
+    // strip. Under [`Options::costshift_strip_recompute`] they are marked stale, so the next loop
     // recomputes them from scratch; the carry keeps them and records that they predate the strip.
     fn dual_strip_perturbation_in_phase1(&mut self) {
         let changes_a_cost = self.dual.perturb.iter().any(|&p| p != 0.0);
         self.dual_strip_perturbation();
         if changes_a_cost && self.dual.dual_d_valid {
-            if self.core.opts.phase1_strip_recompute {
+            if self.core.opts.costshift_strip_recompute {
                 self.dual.dual_d_valid = false;
                 self.dual.phase1_strip_recomputes += 1;
             } else {
@@ -951,7 +951,7 @@ impl<'a> Solver<'a> {
         // With all nonbasics at 0 the RHS is 0, so this establishes `x_B = 0` — exactly the premise
         // the comment below states and the loop was always written against. It costs one O(m + nnz)
         // build plus a solve, once per phase-1 entry (NOT per round).
-        if self.core.opts.phase1_seat_resync {
+        if self.core.opts.boundflip_seat_resync {
             self.core.recompute_basic_values();
         }
         // every seat moved to its synthetic side under whatever `d̄` is maintained
@@ -1302,11 +1302,7 @@ impl<'a> Solver<'a> {
         // so production is unchanged.
         let abandon_window = match self.core.opts.debug.bound_flip_abandon_floor {
             Some(n) => n,
-            None => self
-                .core
-                .opts
-                .phase1_strategy
-                .abandon_window(self.core.ntot),
+            None => self.core.opts.boundflip_pace.abandon_window(self.core.ntot),
         };
         self.dual.bound_flip_handoff_cap = Some(
             self.core
@@ -1380,7 +1376,7 @@ impl<'a> Solver<'a> {
         // rather than the published one carried through; the exits below strip it exactly as they
         // strip the handoff-applied one.
         let perturbed = p1_perturb_live
-            || (self.core.opts.dual.perturb_bound_flip && self.dual_apply_perturbation());
+            || (self.core.opts.dual.perturb_on_boundflip_phase1 && self.dual_apply_perturbation());
         if perturbed {
             self.dual.dual_d_valid = false;
             // ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve) firing observable: how many nonbasic costs the perturbation touched
@@ -2593,12 +2589,12 @@ impl<'a> Solver<'a> {
         // candidate set instead of all `m` rows. Byte-identical to the sweep: members re-check
         // the sweep's exact predicate on the same floats in ascending order (non-members would
         // `continue` in the sweep), so the candidate sequence — and the strict-`>` argmax pick —
-        // is the same. Default off (`Options::chuzr_set`); the sweep below is the carry.
+        // is the same. Default off (`Options::slipstream_candidate_set`); the sweep below is the carry.
         // the merit-cutoff list (HiGHS's shape on large models): a short list of the rows
         // whose merit reaches a cutoff, maintained `O(touched)`, rebuilt from all rows when it
         // runs out. Byte-identical to the sweep by the invariant `chuzr_list_scan` states; the
         // debug build re-derives the sweep's pick beside every list pick. Default off
-        // (`Options::chuzr_cutoff_list`).
+        // (`Options::row_choice_cutoff_list`).
         if self.dual.chuzr_list_enabled {
             let pe_psi = if self.dual.positive_edge_compatible.is_empty() {
                 None
@@ -2617,7 +2613,7 @@ impl<'a> Solver<'a> {
             {
                 #[cfg(feature = "iter-profile")]
                 let ipr_t0 = std::time::Instant::now();
-                if self.core.opts.chuzr_list_lean
+                if self.core.opts.row_choice_lean_list
                     && self.dual.chuzr_cutoff > 0.0
                     && !self.dual.chuzr_list_dense
                 {
@@ -3028,7 +3024,7 @@ impl<'a> Solver<'a> {
         }
     }
 
-    /// **The merit-cutoff list's rebuild** ([`Options::chuzr_cutoff_list`]): one pass over all
+    /// **The merit-cutoff list's rebuild** ([`Options::row_choice_cutoff_list`]): one pass over all
     /// rows refreshing the violation cache, then the list of rows whose merit reaches the cutoff
     /// — the top `max(500, 0.1%)` of the infeasible rows by merit when enough are infeasible,
     /// every infeasible row (cutoff `0.0`) otherwise. Stamps both epochs. One sweep's cost, paid
@@ -3079,7 +3075,7 @@ impl<'a> Solver<'a> {
             let band = pe_psi.map_or(cutoff, |psi| psi * cutoff);
             #[cfg(feature = "iter-profile")]
             let (mut rb_above, mut rb_tied, mut rb_band) = (0u64, 0u64, 0u64);
-            if self.core.opts.chuzr_list_lean {
+            if self.core.opts.row_choice_lean_list {
                 self.chuzr_lean_refill(&order, cutoff, band, pe_psi.is_some(), keep, &mut list);
             } else {
                 for &(merit, row) in &order {
@@ -3335,7 +3331,7 @@ impl<'a> Solver<'a> {
             // list (touched) or in this prefix (untouched, its stored merit exact). A touched row
             // that dropped below the band sits stale in the reserve and fails the recomputed
             // score; one that re-entered carries the in-list mark and is skipped here.
-            if self.core.opts.chuzr_list_lean && pe && best.is_some() && best_score >= cutoff {
+            if self.core.opts.row_choice_lean_list && pe && best.is_some() && best_score >= cutoff {
                 let thresh = pe_psi.unwrap_or(1.0) * best_score;
                 let reserve = std::mem::take(&mut self.dual.chuzr_reserve);
                 for &(stored, iu) in &reserve {
@@ -3661,7 +3657,7 @@ impl<'a> Solver<'a> {
             .opts
             .dual
             .dse
-            .max_rechoose_per_m
+            .max_rechoose_per_row
             .unwrap_or(DSE_MAX_RECHOOSE_PER_M)
             * self.core.m as u32;
         let accept_ratio = self

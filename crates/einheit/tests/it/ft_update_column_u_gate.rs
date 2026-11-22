@@ -1,5 +1,5 @@
 //! **Commit B — column-driven FT-update delete bookkeeping, correctness gate.** With
-//! [`Options::ft_update_column_u`] on, the carry FT update drops the leaving column from the
+//! [`Options::column_driven_update`] on, the carry FT update drops the leaving column from the
 //! above-bump rows by enumerating the maintained column store (`u_col_adj[bump_base]`) instead of
 //! scanning every above-window row. Per-row content is preserved (`remove_entry` left-shifts; the
 //! spike is appended at the row tail either way), so the flip is **byte-identical** to the carry —
@@ -21,16 +21,16 @@ use einheit::model::mps::parse_mps;
 fn solve_arm(lp: &Model, col_u: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
-        ft_update_column_u: col_u,
+        column_driven_update: col_u,
         // Isolate Commit B: the consumption-aware guard is default-ON post-ADR-0023 (promote the column-driven FT-update delete + consumption-aware guard as one default), so pin it
         // OFF here (else the col_u=false arm is an orphan config — guard on, delete off — and the arms
         // would measure paired-vs-carry, which is `adj_guard_consumption_gate`'s job, not this one).
-        adj_guard_consumption: false,
+        column_driven_consumption_guard: false,
         // ADR 0036 (the maintained column store is labelled by anchor, not by U-position) adds a THIRD flag to that coupling: the anchored store is default-ON and also
-        // requires `ft_update_column_u`, so the `col_u = false` arm would be the forbidden orphan
+        // requires `column_driven_update`, so the `col_u = false` arm would be the forbidden orphan
         // and trip the driver's invariant. Pin BOTH arms — this gate isolates the column-U delta
         // against the row-driven carry, which is a question about neither of the other two flags.
-        u_anchor: false,
+        column_driven_anchor: false,
         // And pin the FT scheme. The column-driven delete is a step of the carry scheme's update;
         // since ADR 0074 (the packed FT-update scheme is the shipped default) the default update
         // is the packed scheme, which has no such step, so unpinned arms compare packed with packed.
@@ -174,16 +174,16 @@ fn col_u_is_bit_identical_on_a_hard_instance() {
         let lp = parse_mps(&fixture(name)).expect("parse hard fixture");
         let opts_off = Options {
             presolve: PresolveMode::On,
-            ft_update_column_u: false,
-            adj_guard_consumption: false, // isolate Commit B (guard default-ON post-ADR-0023 (promote the column-driven FT-update delete + consumption-aware guard as one default))
-            u_anchor: false, // …and the anchored store (default-ON post-ADR-0036 (the maintained column store is labelled by anchor, not by U-position))
+            column_driven_update: false,
+            column_driven_consumption_guard: false, // isolate Commit B (guard default-ON post-ADR-0023 (promote the column-driven FT-update delete + consumption-aware guard as one default))
+            column_driven_anchor: false, // …and the anchored store (default-ON post-ADR-0036 (the maintained column store is labelled by anchor, not by U-position))
             // …and the carry FT scheme: the default is the packed scheme since ADR 0074 (the packed FT-update scheme is the shipped default),
             // and it has no column-driven delete, so unpinned arms would compare packed with packed.
             ft_scheme_packed: false,
             ..Options::default()
         };
         let opts_on = Options {
-            ft_update_column_u: true,
+            column_driven_update: true,
             ..opts_off.clone()
         };
         let off = solve(&lp, &opts_off);

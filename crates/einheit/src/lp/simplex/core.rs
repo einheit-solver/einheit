@@ -139,7 +139,7 @@ pub(super) struct SimplexCore<'a> {
     // rows the last call touched (`bfrt_touched`); `bfrt_col` needs no clearing at all, because the
     // dense FTRAN overwrites all `m` entries.
     // seam: route the BFRT flip FTRAN sparsely. Default `false` — the carry.
-    pub(super) bfrt_flip_sparse: bool,
+    pub(super) long_step_flip_sparse: bool,
     pub(super) bfrt_rhs: Vec<f64>,
     pub(super) bfrt_col: Vec<f64>,
     pub(super) bfrt_touched: Vec<usize>,
@@ -344,7 +344,7 @@ pub(super) struct SimplexCore<'a> {
     /// refactorize-frequency telemetry.
     pub(super) residual_refactorizes: u64,
     /// Refactorizes the periodic `x_B` resync's measured drift asked for
-    /// (`Options::eta_drift_rebuild`): the resync replaced a drift above the quiet bar and
+    /// (`Options::rebuild_on_drift`): the resync replaced a drift above the quiet bar and
     /// requested the next pivot's rebuild. Surfaced on [`Solution::drift_refactorizes`].
     pub(super) drift_refactorizes: u64,
     /// How many times the factorization's threshold-pivoting tolerance was **escalated** on
@@ -391,7 +391,7 @@ pub(super) struct SimplexCore<'a> {
     /// assert the drift guard demonstrably fires on a budget-150 ill-conditioned solve.
     /// Diagnostics only.
     pub(super) xb_resyncs: u64,
-    /// **Adaptive long-chain cadence state** ([`Options::xb_resync_adaptive`]): how long the
+    /// **Adaptive long-chain cadence state** ([`Options::resync_margin_adaptive`]): how long the
     /// current skip run is, and how much of it is left. `skip_run` doubles (plus one) after every
     /// firing that replaced a quiet drift and drops to `0` after one that did not; `skips_left`
     /// counts down over the firing opportunities the guard then passes over. Both stay `0` when the
@@ -405,7 +405,7 @@ pub(super) struct SimplexCore<'a> {
     // firing observable, and `0` under the positional carry by construction. Surfaced on
     // [`Solution::xb_adaptive_skips`]. Diagnostics only.
     pub(super) xb_adaptive_skips: u64,
-    /// **Adaptive periodic cadence state** ([`Options::xb_periodic_adaptive`]) — the same pair as
+    /// **Adaptive periodic cadence state** ([`Options::resync_period_adaptive`]) — the same pair as
     /// the long-chain one above, kept apart because the two triggers fire at different rates and
     /// one shared run would let the every-64 trigger decide for the every-pivot one. Both stay `0`
     /// when the flag is off, and neither is read there.
@@ -424,7 +424,7 @@ pub(super) struct SimplexCore<'a> {
     /// resync guard exists to bound, read at the moment a guard replaces the vector — so it is what
     /// the guard actually prevented, rather than the downstream wrong answer that drift sometimes
     /// causes. Two readers: the `stats` census buckets it, and the adaptive cadence
-    /// ([`Options::xb_resync_adaptive`]) decides on it — which is why the field is not itself behind
+    /// ([`Options::resync_margin_adaptive`]) decides on it — which is why the field is not itself behind
     /// the `stats` gate. **The scan that fills it is**, and it runs only when one of the two
     /// readers exists; with neither, `recompute_basic_values` touches nothing extra.
     pub(super) xb_last_drift: f64,
@@ -443,7 +443,7 @@ pub(super) struct SimplexCore<'a> {
     pub(super) xb_pp_drift_buckets: [u64; 6],
     /// How many pivot commits folded `x_B` over the entering column's **armed support** instead of
     /// the dense 0..m scan — the slipstream member-2 non-vacuity observable, surfaced on
-    /// [`Solution::xfold_sparse_folds`]. Zero whenever [`Options::xfold_sparse`] is off or no
+    /// [`Solution::xfold_sparse_folds`]. Zero whenever [`Options::slipstream_sparse_basic_update`] is off or no
     /// support was armed (the dense FTRAN route). Diagnostics only.
     pub(super) xb_sparse_folds: u64,
     /// How many **periodic short-chain `x_B` resyncs** fired — the every-`XB_RESYNC_PERIOD`
@@ -657,7 +657,9 @@ impl SimplexCore<'_> {
         // read before the overwrite erases it. The two adaptive cadences decide on it and the
         // `stats` census buckets it; with no reader the loop does not run — the gate is on the
         // scan, not on the store.
-        if self.opts.xb_resync_adaptive || self.opts.xb_periodic_adaptive || cfg!(feature = "stats")
+        if self.opts.resync_margin_adaptive
+            || self.opts.resync_period_adaptive
+            || cfg!(feature = "stats")
         {
             let mut d = 0.0f64;
             for i in 0..self.m {
@@ -678,7 +680,7 @@ impl SimplexCore<'_> {
     }
 
     /// Fold the drift this firing just replaced into the adaptive long-chain cadence
-    /// ([`Options::xb_resync_adaptive`]): a quiet one doubles the skip run, a loud one collapses it.
+    /// ([`Options::resync_margin_adaptive`]): a quiet one doubles the skip run, a loud one collapses it.
     ///
     /// "Quiet" is [`XB_ADAPTIVE_QUIET_FRACTION`] of [`Options::feasibility_tol`] — far enough below
     /// the tolerance that drift has room to grow between checks, and, per the 2026-09-10 census,
@@ -689,12 +691,12 @@ impl SimplexCore<'_> {
         self.xb_lc_skips_left = self.xb_lc_skip_run;
     }
 
-    /// The same rule for the periodic trigger ([`Options::xb_periodic_adaptive`]), on its own run:
+    /// The same rule for the periodic trigger ([`Options::resync_period_adaptive`]), on its own run:
     /// a periodic firing that replaced a quiet drift doubles the run of periodic opportunities the
     /// cadence passes over, one that did not collapses it. Independent of the long-chain run above
     /// — the two triggers fire at different rates, and the flags are separate so each cadence can
     /// be switched on its own.
-    // The same rule for the periodic trigger ([`Options::xb_periodic_adaptive`]), on its own run:
+    // The same rule for the periodic trigger ([`Options::resync_period_adaptive`]), on its own run:
     // a periodic firing that replaced a quiet drift doubles the run of periodic opportunities the
     // cadence passes over, one that did not collapses it. Independent of the long-chain run above
     // — the two triggers fire at different rates, and the flags are separate so each cadence can
@@ -713,12 +715,9 @@ impl SimplexCore<'_> {
         // binary, exactly as `refactor_clock` does.
         let quiet = self
             .opts
-            .xb_adaptive_quiet_fraction
+            .resync_quiet_share
             .unwrap_or(XB_ADAPTIVE_QUIET_FRACTION);
-        let cap = self
-            .opts
-            .xb_adaptive_skip_cap
-            .unwrap_or(XB_ADAPTIVE_SKIP_CAP);
+        let cap = self.opts.resync_skip_cap.unwrap_or(XB_ADAPTIVE_SKIP_CAP);
         if self.xb_last_drift < self.opts.feasibility_tol * quiet {
             (run * 2 + 1).min(cap)
         } else {

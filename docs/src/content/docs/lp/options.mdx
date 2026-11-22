@@ -76,7 +76,7 @@ TOML file you can load.
 | Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
 | `dual_phase1` | `lp.simplex.method.dual.phase1.use = "boundflip" \| "costshift"` | <B k="carry">BoundFlip</B> | How the dual reaches dual feasibility from a cold start. `boundflip` solves a synthetic-bound subproblem at the true costs — no cost shift to unwind. |
-| `phase1_strategy` | `lp.simplex.method.dual.phase1.boundflip.pace = "adaptive" \| "conservative"` | <B k="carry">Adaptive</B> | How soon a degenerate-grinding bound-flip loop abandons to the cost-shift fallback. `adaptive` = `max(ntot, 5000)`, `conservative` = `max(ntot, 20000)`. |
+| `boundflip_pace` | `lp.simplex.method.dual.phase1.boundflip.pace = "adaptive" \| "conservative"` | <B k="carry">Adaptive</B> | How soon a degenerate-grinding bound-flip loop abandons to the cost-shift fallback. `adaptive` = `max(ntot, 5000)`, `conservative` = `max(ntot, 20000)`. |
 
 [Full detail →](/lp/dual-simplex/phase-1/)
 
@@ -90,7 +90,7 @@ TOML file you can load.
 | `recompute_interval` | `lp.simplex.method.dual.pricing.steepest.recompute_interval = N` | <B k="off">None</B> | Superseded probe: recompute every `N` pivots on a fixed cadence. |
 | `accept_ratio` | `lp.simplex.method.dual.pricing.steepest.accept_ratio = F` | <B k="off">None</B> → `0.25` | Override the CHUZR cheap-vs-exact accept threshold. |
 | `divergence_max` | `lp.simplex.method.dual.pricing.steepest.divergence_max = F` | <B k="off">None</B> → `∞` | The divergence ratio that triggers a full recompute. Disarmed as shipped; set a finite value to re-arm it. |
-| `max_rechoose_per_m` | `lp.simplex.method.dual.pricing.steepest.max_rechoose_per_row = N` | <B k="off">None</B> → `2` | Override the CHUZR re-choice safety cap (`N·m`). A backstop that should not bind. |
+| `max_rechoose_per_row` | `lp.simplex.method.dual.pricing.steepest.max_rechoose_per_row = N` | <B k="off">None</B> → `2` | Override the CHUZR re-choice safety cap (`N·m`). A backstop that should not bind. |
 | `sustain_min_rows` | `lp.simplex.method.dual.pricing.steepest.sustain_min_rows = N` | <B k="off">None</B> → `600` | Override the row count below which `sustain` stays inactive. |
 
 [Full detail →](/lp/dual-simplex/dse/)
@@ -125,12 +125,12 @@ TOML file you can load.
 
 | Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `ft_update_column_u` | `lp.simplex.factorization.update.column_driven.enabled = false` | <B k="carry">true</B> <B k="identical">byte-identical</B> | Drop the leaving column from above-bump rows by walking the maintained column store instead of scanning every above-window row. |
-| `adj_guard_consumption` | `lp.simplex.factorization.update.column_driven.consumption_guard = false` | <B k="carry">true</B> <B k="identical">byte-identical</B> | Use the relaxed live-nnz patch guard for the adjacency store. **No-op unless `ft_update_column_u` is on** — the CLI rejects the orphan form loudly. |
+| `column_driven_update` | `lp.simplex.factorization.update.column_driven.enabled = false` | <B k="carry">true</B> <B k="identical">byte-identical</B> | Drop the leaving column from above-bump rows by walking the maintained column store instead of scanning every above-window row. |
+| `column_driven_consumption_guard` | `lp.simplex.factorization.update.column_driven.consumption_guard = false` | <B k="carry">true</B> <B k="identical">byte-identical</B> | Use the relaxed live-nnz patch guard for the adjacency store. **No-op unless `column_driven_update` is on** — the CLI rejects the orphan form loudly. |
 | `ftran_col_routing` | `lp.simplex.solves.ftran_col_routing = false` | <B k="carry">true</B> <B k="path">path change</B> | Route the entering-column FTRAN hyper-sparse vs dense on its own result-density estimate instead of always sweeping dense. |
-| `drift_check_alpha` | `lp.simplex.solves.drift_check = false` | <B k="carry">true</B> <B k="path">path change</B> | Use the scalar pivot cross-check (row-wise vs column-wise α) as the per-pivot drift signal instead of an `O(nnz B)` residual sweep. Dual-only. |
-| `chuzr_set` | `lp.simplex.method.dual.slipstream.candidate_set` | <B k="off">false</B> <B k="identical">byte-identical</B> | Scan a maintained candidate set of possibly-infeasible rows instead of sweeping all `m` rows per CHUZR. |
-| `u_back_colscatter` | `lp.simplex.factorization.u_back_column_scatter` | <B k="off">false</B> <B k="path">path change</B> | Run the dense FTRAN U-back-solve as a column-elimination scatter instead of row dot-products. |
+| `drift_check` | `lp.simplex.solves.drift_check = false` | <B k="carry">true</B> <B k="path">path change</B> | Use the scalar pivot cross-check (row-wise vs column-wise α) as the per-pivot drift signal instead of an `O(nnz B)` residual sweep. Dual-only. |
+| `slipstream_candidate_set` | `lp.simplex.method.dual.slipstream.candidate_set` | <B k="off">false</B> <B k="identical">byte-identical</B> | Scan a maintained candidate set of possibly-infeasible rows instead of sweeping all `m` rows per CHUZR. |
+| `u_back_column_scatter` | `lp.simplex.factorization.u_back_column_scatter` | <B k="off">false</B> <B k="path">path change</B> | Run the dense FTRAN U-back-solve as a column-elimination scatter instead of row dot-products. |
 | `ft_scheme_append` | `lp.simplex.factorization.update.scheme = "append"` | <B k="off">false</B> <B k="path">path change</B> | Use the append-style update scheme (delete, append the spike at the end of the pivot sequence, externalise the pivotal row as an eta) instead of bump retriangularization — zero U fill per update. |
 | `ft_scheme_packed` | `lp.simplex.factorization.update.scheme = "packed"` | <B k="carry">true</B> <B k="path">path change</B> | The shipped update scheme: the append scheme's update on a column-wise U packed once per refactorize, with the spike and the pivotal-row partial BTRAN reused from the solves that computed them. `lp.simplex.factorization.update.scheme = "carry"` selects bump retriangularization, the previous default. |
 
@@ -200,7 +200,7 @@ explicit setting beats that in both directions, and a pin on the knob a route *d
 | --- | --- | --- | --- |
 | `start_crash` | `lp.simplex.method.primal.start_crash` | <B k="off">false</B> | Replace the all-logical starting basis with a structural crash basis (network spanning forest + singleton cascade). **Primal driver only**; the dual ignores it. |
 | `primal_ratio_test` | `lp.simplex.method.primal.ratio_test` | <B k="carry">harris</B> | The ratio test of the primal loops, under either driver: the dual hands its basis to the primal for a cleanup once it has concluded. `harris` takes the largest pivot among the rows that block within the feasibility tolerance of the first; `standard` takes the exact minimum ratio. |
-| `node_shape_select` | `lp.simplex.method.use = "by_shape"` | <B k="off">false</B> | Scan the model for network-likeness and route it to primal + crash, everything else to the default dual configuration. When on it **overrides** `lp.simplex.method.use` / `lp.simplex.method.primal.start_crash` per instance. |
+| `method_by_shape` | `lp.simplex.method.use = "by_shape"` | <B k="off">false</B> | Scan the model for network-likeness and route it to primal + crash, everything else to the default dual configuration. When on it **overrides** `lp.simplex.method.use` / `lp.simplex.method.primal.start_crash` per instance. |
 
 [Full detail →](/lp/routing/)
 

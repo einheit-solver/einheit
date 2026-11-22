@@ -1,4 +1,4 @@
-//! The heuristics' time budget ([`Options::heur_budget`](crate::mip::Options::heur_budget)).
+//! The heuristics' time budget ([`Options::heuristic_budget_share`](crate::mip::Options::heuristic_budget_share)).
 //!
 //! Every heuristic that runs beside the tree is an *arm*: the built-in sub-MIP that node jobs
 //! run, Local-MIP from each new incumbent, and each plugin heuristic. An arm may spend a share of

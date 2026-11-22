@@ -272,15 +272,15 @@ pub struct Options {
     pub spill: bool,
     /// The exchange between a racer's own tree and the shared node pool: while a racer
     /// waits for work, a racer with at least four batches of open nodes gives the pool a batch of
-    /// [`Options::node_exchange_batch`] nodes drawn at random from the middle of its frontier
+    /// [`Options::exchange_batch`] nodes drawn at random from the middle of its frontier
     /// (between its best quarter and its worst third), at most once per this many seconds; the
     /// waiting racer takes the batch whole. Racers keep their best nodes, the pool gets no hopeless
     /// ones, and no racer gives a node at every loop top. `0` (the default) keeps the single
     /// most-promising-node donation. Provisional, not fitted.
-    pub node_exchange_secs: f64,
-    /// The open nodes in one exchange batch ([`Options::node_exchange_secs`]). Provisional, not
+    pub exchange_interval_secs: f64,
+    /// The open nodes in one exchange batch ([`Options::exchange_interval_secs`]). Provisional, not
     /// fitted.
-    pub node_exchange_batch: usize,
+    pub exchange_batch: usize,
     /// The directory spilled nodes are written under ([`Options::spill`]); `None` takes the user's
     /// cache directory (`$XDG_CACHE_HOME/einheit/spill`, else `$HOME/.cache/einheit/spill`). A
     /// memory-backed file system is refused, and the search then stops at the memory limit as
@@ -289,7 +289,7 @@ pub struct Options {
     /// The most bytes spilled nodes may take on disk at once ([`Options::spill`]); `None` for no
     /// budget. Once it is spent, the pool keeps its batches in memory, and at 110 % of the memory
     /// limit the search stops as without spilling.
-    pub spill_disk_limit: Option<u64>,
+    pub spill_disk_limit_mib: Option<u64>,
     /// Relative MIP gap limit: stop as soon as `(incumbent − best open bound) / max(1, |incumbent|)
     /// ≤ mip_gap`, reporting [`Status::GapLimit`] with the honest residual gap. `0.0` (the default)
     /// means solve to the **exact** proof — the search behaves exactly as without the parameter. A
@@ -403,7 +403,7 @@ pub struct Options {
     /// backlog, and on such a root the bound may follow only some rounds after the point
     /// moves. The closed loop on the first-round path keeps the shipped loop's count. Default
     /// `10`, the root's stall count in SCIP's separation loop; provisional, not fitted.
-    pub closed_root_stall_rounds: u32,
+    pub closed_root_capped_stall_rounds: u32,
     /// The stalled rounds in a row that end the closed-root loop an unmoved first round let in
     /// (the first-round path). `0` keeps the shipped loop's count, which ends it on its first
     /// stalled round. On a root whose first rounds leave the bound where it is and later rounds
@@ -423,7 +423,7 @@ pub struct Options {
     /// [`ClosedRootTrigger::Capped`] let such a loop in; a restart after an unmoved first
     /// round runs with no tail-off whatever this says. Default
     /// [`ClosedRootRestart::Shipped`].
-    pub closed_root_restart: ClosedRootRestart,
+    pub closed_root_restart_stop: ClosedRootRestart,
     /// **Cutoff probing**: on a thread beside the racers (between nodes with one racer), each
     /// time the incumbent improves, probe the binaries of the relaxation with the objective cutoff
     /// added as a row (`key(cᵀx) ≤ cutoff`), within [`Options::probing_budget`]. A probe set that
@@ -432,19 +432,19 @@ pub struct Options {
     /// whose propagation drives the objective past the incumbent's value is refused, which is how a
     /// root whose LP bound sits far from the optimum can still be closed at once. Default **on**
     /// (ADR 0187, cutoff probing runs by default).
-    pub cutoff_probing: bool,
+    pub probing_cutoff: bool,
     /// Fix-and-propagate's budget per walk of undone contradictions, retries and backtracks
     /// together ([`fixprop::MAX_FLIPS`] by default, provisional and not fitted).
-    pub fixprop_flips: usize,
+    pub fix_propagate_flips: usize,
     /// Whether a fix-and-propagate walk backtracks to an earlier fixing when a column contradicts
     /// at both its values, instead of ending ([`fixprop::FixPropParams::backtrack`]). Default
     /// **on**, together with [`presolve`](Self::presolve) (ADR 0142, presolve runs by default with
     /// fix-and-propagate backtracking).
-    pub fixprop_backtrack: bool,
+    pub fix_propagate_backtrack: bool,
     /// Whether a fix-and-propagate walk first repairs a fixing that contradicts, by a WalkSAT-style
     /// walk that shifts the columns already fixed, before it undoes the fixing
     /// ([`fixprop::FixPropParams::repair`], fix-propagate-repair). Default **off**.
-    pub fixprop_repair: bool,
+    pub fix_propagate_repair: bool,
     /// Where root fix-and-propagate ([`fix_propagate`](Self::fix_propagate)) walks from: the root
     /// LP's own point and basis, before the root cut loop and before the root is branched (`true`,
     /// `mip.heuristics.fix_propagate.before_cuts=true`), or the cut loop's point, after the root is processed (`false`).
@@ -457,7 +457,7 @@ pub struct Options {
     // (`false`). Before the loop, a point that prunes the root ends the search there without the
     // loop, and a walk that finds no point walks again from the cut loop's point. Default **off**: on the MILP ladder's Tempo gate the earlier walk was slower overall
     // (B/A 1.0346), where a root that the cut loop makes integral now pays for a walk.
-    pub fixprop_before_cuts: bool,
+    pub fix_propagate_before_cuts: bool,
     /// Whether the lead's root LP stops once probing that races it
     /// ([`probing_race`](Self::probing_race)) has a result that restarts the search, so the
     /// restart takes effect at once instead of after the root LP. The racing probe raises a flag
@@ -477,7 +477,7 @@ pub struct Options {
     /// find there is taken as the first search's probes' is, and may restart the search again,
     /// within [`max_restarts`](Self::max_restarts). It is the search's own: a search run inside
     /// it (a sub-MIP) does not take it. Default **off**: a restarted search does not probe.
-    pub probing_after_restart: bool,
+    pub restart_probe_again: bool,
     /// The method the root LP is solved by: the dual simplex ([`RootLp::Dual`]), the
     /// interior-point method with crossover to an optimal basis ([`RootLp::Ipm`]), whose basis the
     /// cut loop and the tree then warm-start from with the dual simplex as before, or both raced
@@ -490,13 +490,13 @@ pub struct Options {
     /// interior-point method joins the root LP race after a one-second head start): an
     /// interior-point root won by milliseconds can start the cut loop from a vertex whose tree is
     /// many times larger.
-    pub root_ipm_head_start: f64,
+    pub root_ipm_head_start_secs: f64,
     /// Run the **root separation loop** ([`cuts::root`]) after the root LP is optimal and before
     /// branching: separate globally valid cuts at the root point, append the selected ones, and
     /// re-solve warm, until a round adds nothing, the bound stops moving, or the round cap binds.
     /// The tree then solves the original model plus the frozen pool's rows (ADR 0056 (the node LP view is (original model + global cut pool by reference))),
     /// while incumbents are still verified against the original model alone. Default **on**,
-    /// with [`cut_aggregation`](Self::cut_aggregation) and [`cmir_f0_max`](Self::cmir_f0_max)
+    /// with [`aggregation_cuts`](Self::aggregation_cuts) and [`cmir_f0_max`](Self::cmir_f0_max)
     /// at `0.999` (ADR 0143, the root cut loop runs by default).
     pub root_cuts: bool,
     /// The root cut loop's stop rules ([`cuts::RootCutStops`]): its round cap, tail-off, stall
@@ -525,11 +525,11 @@ pub struct Options {
     pub root_cut_per_round: usize,
     /// With [`root_cuts`](Self::root_cuts), separate single-row c-MIR cuts from the model's rows
     /// (the separator `cmir`). Default **on**.
-    pub cut_cmir: bool,
+    pub cmir_cuts: bool,
     /// With [`root_cuts`](Self::root_cuts), separate Gomory mixed-integer cuts from the optimal
     /// tableau (the separator `gmi`). Default **on**.
-    pub cut_gmi: bool,
-    /// With [`cut_gmi`](Self::cut_gmi), separate GMI cuts in the root loop's first this many
+    pub gmi_cuts: bool,
+    /// With [`gmi_cuts`](Self::gmi_cuts), separate GMI cuts in the root loop's first this many
     /// rounds only ([`cuts::RootCutParams::gmi_rounds`]); `None` separates them in every round.
     /// Default **`None`**.
     pub gmi_rounds: Option<u32>,
@@ -547,7 +547,7 @@ pub struct Options {
     /// With [`node_cut_every`](Self::node_cut_every), the rows separation below the root may add
     /// to the relaxation in all, as a share of the model's rows: once they are added, nodes are
     /// no longer separated. Default **`1.0`**; provisional, not fitted.
-    pub node_cut_rows: f64,
+    pub node_cut_rows_share: f64,
     /// With [`node_cut_every`](Self::node_cut_every), a row that separation below the root
     /// added leaves the relaxation once no node LP of the search has had it binding for this
     /// many nodes. A node stored with the row binding is solved on the relaxation it was stored
@@ -576,14 +576,14 @@ pub struct Options {
     /// row lets twice as many frontier nodes pass before its next one, and returns to
     /// `node_cut_every` when a loop adds a row. A search on which separation below the root
     /// finds nothing then stops paying for it: the row budget
-    /// ([`node_cut_rows`](Self::node_cut_rows)) ends separation only once rows are added, and
+    /// ([`node_cut_rows_share`](Self::node_cut_rows_share)) ends separation only once rows are added, and
     /// a loop that adds none still re-solves its node's LP. Default **`false`**.
     pub node_cut_backoff: bool,
     /// With [`root_cuts`](Self::root_cuts), also separate c-MIR cuts from **aggregations** of
     /// the original rows, continuous variables complemented at their variable bounds where those
     /// are nearer ([`cuts::aggregate`]; Marchand & Wolsey 2001). Default **on** (ADR 0143, the
     /// root cut loop runs by default).
-    pub cut_aggregation: bool,
+    pub aggregation_cuts: bool,
     /// With [`root_cuts`](Self::root_cuts), also derive the lifted cover cut of every base row
     /// c-MIR derives from (single rows and aggregations), as a candidate beside its c-MIR cut: a
     /// knapsack cover lifted sequence-independently (Gu, Nemhauser and Savelsbergh 2000)
@@ -606,13 +606,13 @@ pub struct Options {
     /// contribution to the row's activity; `Knapsack` solves the knapsack relaxation for the most
     /// violated cover greedily. Default **`Value`**.
     pub cover_choice: cuts::CoverChoice,
-    /// With [`cut_aggregation`](Self::cut_aggregation), how the aggregation complements and
+    /// With [`aggregation_cuts`](Self::aggregation_cuts), how the aggregation complements and
     /// eliminates continuous columns ([`cuts::AggregationRules`]): `Nearest` lets a variable bound
     /// win every tie and eliminates only the farthest column complemented at a simple bound;
     /// `Signed` breaks a tie toward the side that keeps the column's coefficient nonnegative and
     /// eliminates any column off all its bounds, the farthest with a row first. Default `Signed`
     /// (ADR 0177, aggregated c-MIR uses the signed rules by default); `Nearest` stays selectable.
-    pub cut_aggregation_rules: cuts::AggregationRules,
+    pub aggregation_rules: cuts::AggregationRules,
     /// With [`root_cuts`](Self::root_cuts), how a round ranks its candidate cuts
     /// ([`cuts::CutSelection`]): `Efficacy` by efficacy alone under one parallelism bar; `Hybrid`
     /// by efficacy plus objective parallelism and integral support, the candidates that score well
@@ -641,7 +641,7 @@ pub struct Options {
     // handles while it reads the outcomes in order ([`brancher::ProbeHelpers`]). The decision is
     // the one the rule takes alone. Default **off** until the MILP gate decides
     // (lever-promotion protocol); no effect with one racer.
-    pub sb_parallel_root: bool,
+    pub strong_branching_parallel_root: bool,
     /// **Domain propagation** ([`propagate`]): before the root LP, tighten the model's bounds by
     /// activity-based propagation over all rows; before each node's LP, propagate from the rows
     /// of the node's own branching column over the node's box. A node whose box a row proves
@@ -671,23 +671,23 @@ pub struct Options {
     pub conflict_shorten: bool,
     /// **Root restarts** ([`restart`]): after the root's cut loop and heuristics, with an
     /// incumbent, fix columns from the root LP's reduced costs and the rows, and when at least
-    /// [`restart_share`](Self::restart_share) of the free integer columns are fixed, start the
+    /// [`restart_min_fixed_share`](Self::restart_min_fixed_share) of the free integer columns are fixed, start the
     /// search over on that model presolved again, keeping the incumbent and the root's cuts.
     /// Default **off**.
     // **Root restarts** ([`restart`]): after the root's cut loop and heuristics, with an
     // incumbent, fix columns from the root LP's reduced costs and the rows, and when at least
-    // [`restart_share`](Self::restart_share) of the free integer columns are fixed, start the
+    // [`restart_min_fixed_share`](Self::restart_min_fixed_share) of the free integer columns are fixed, start the
     // search over on that model presolved again, keeping the incumbent and the root's cuts.
     // Default **off** until the MILP gate decides (lever-promotion protocol).
     pub restart: bool,
     /// The share of the root's free integer columns the root fixing must fix for a restart
     /// ([`restart::SHARE`] by default). A racing probe's restart reads
-    /// [`probing_restart_share`](Self::probing_restart_share) instead.
-    pub restart_share: f64,
+    /// [`probing_restart_min_fixed_share`](Self::probing_restart_min_fixed_share) instead.
+    pub restart_min_fixed_share: f64,
     /// The share of the free integer columns a racing probe's bounds must fix for the search to
     /// restart on them ([`probing_race`](Self::probing_race); [`restart::PROBE_SHARE`] by
     /// default).
-    pub probing_restart_share: f64,
+    pub probing_restart_min_fixed_share: f64,
     /// When the root restart may still fire once the tree has run for longer than the solve's
     /// first root took ([`RestartLate`]). Until then a restart discards at most a root's worth
     /// of tree and is always allowed.
@@ -755,7 +755,7 @@ pub struct Options {
     /// solution reports no presolve ([`Solution::presolved`] is `None`). Not applied to a model
     /// with indicators
     /// ([`solve_model`]), whose slack columns the MIP mode could substitute away. Default **on**,
-    /// together with [`fixprop_backtrack`](Self::fixprop_backtrack) (ADR 0142, presolve runs by
+    /// together with [`fix_propagate_backtrack`](Self::fix_propagate_backtrack) (ADR 0142, presolve runs by
     /// default with fix-and-propagate backtracking).
     pub presolve: bool,
     /// Run the presolve's pairwise dominated-column rule in the MIP mode
@@ -783,7 +783,7 @@ pub struct Options {
     /// search, one racer probes every binary while the lead solves the root, and joins the search
     /// when it is done. The lead takes what probing found at its next checkpoint: after the root
     /// LP, before the tree, and at every node it pops. Bounds that fix a
-    /// [`probing_restart_share`](Self::probing_restart_share) of the free integer columns restart
+    /// [`probing_restart_min_fixed_share`](Self::probing_restart_min_fixed_share) of the free integer columns restart
     /// the search on them; other bounds become global bounds every node applies; a proof of infeasibility ends
     /// the search. Probing stops when the search ends first, so it costs a search that does not
     /// need it one racer while it runs. With one racer it probes before the search, as
@@ -794,18 +794,18 @@ pub struct Options {
     /// has a placement ([`plugin::Placement`]). The inline ones (fix-and-propagate, and plugin
     /// heuristics by default) run on the lead after the root's cut loop, as without the queue.
     /// The deferred ones (the pump, the dive, the sub-MIP) run beside the racers, on the time
-    /// [`heur_time`](Self::heur_time) names: the lead promotes the root's point and starts the
+    /// [`heuristic_queue_time`](Self::heuristic_queue_time) names: the lead promotes the root's point and starts the
     /// tree. Racers promote the node they just solved when the queue is empty, so promotion never
     /// waits and whoever takes the points paces it, and the sub-MIP runs from each such point.
     /// Points found reach the racers as incumbents, which they pull. With one racer there is no
     /// queue, and every heuristic runs inline. Default **on** (ADR 0194, the heuristics queue runs
     /// on a worker thread by default); `false` runs every heuristic inline.
-    pub heur_queue: bool,
+    pub heuristic_queue: bool,
     /// Where the heuristics queue's work gets its time ([`HeurTime`]): a worker thread taken from
     /// the racers ([`HeurTime::Thread`], the default under ADR 0194, the heuristics queue runs on
     /// a worker thread by default), or the racers' idle time ([`HeurTime::Idle`]). Read only with
-    /// [`heur_queue`](Self::heur_queue).
-    pub heur_time: HeurTime,
+    /// [`heuristic_queue`](Self::heuristic_queue).
+    pub heuristic_queue_time: HeurTime,
     /// **Feasibility jump** ([`fj`]): the heuristics worker searches for a first point by
     /// weighted local search from the moment the search starts, beside the root LP, while no
     /// incumbent exists. Runs only on a worker of its own ([`HeurTime::Thread`]). Default **on**
@@ -904,7 +904,7 @@ pub struct Options {
     /// ([`strengthen::strengthen_implied`]); round after round until a round changes nothing or
     /// [`strengthen::IMPLIED_ROUNDS`] ran. The rounds run where the model already holds a
     /// probe's result: in a search the root restart ([`restart`](Self::restart),
-    /// [`restart_share`](Self::restart_share)) started on the racing probe's bounds, or in the
+    /// [`restart_min_fixed_share`](Self::restart_min_fixed_share)) started on the racing probe's bounds, or in the
     /// first search when [`probing`](Self::probing) asks for probing before it. A search that
     /// substituted equivalences out does not restart again. Default off.
     pub implied_strengthening: ImpliedStrengthening,
@@ -921,77 +921,77 @@ pub struct Options {
     /// another runs none of them. Default **on**
     /// (ADR 0207, a one-racer search runs the worker's heuristics itself): a one-racer solve
     /// otherwise runs no sub-MIP and no crossover at all.
-    pub heur_one_racer: bool,
+    pub heuristic_queue_one_racer: bool,
     /// How many node jobs the heuristics queue holds. `1` is a single slot: a racer's point is
     /// dropped while another waits. Above `1` the queue keeps its most valuable jobs: a racer
     /// never blocks on it, and a full queue drops its least valuable job, or the new one when it
     /// is worth no more. The root's job keeps a slot of its own either way. Default `64` (ADR
     /// 0240, the heuristics queue sorted by value and its worker pool are on by default).
-    pub heur_queue_capacity: usize,
+    pub heuristic_queue_capacity: usize,
     /// Gate the node jobs by their yield: a racer posts its node's point only while the node
     /// jobs run so far number fewer than this many per incumbent they installed, plus this many.
     /// After that many jobs that found nothing posting stops, and each job that installs an
     /// incumbent lets as many more through. `0` (the default) gates nothing. The root's job is
     /// never gated. Provisional, not fitted.
-    pub heur_queue_yield: usize,
+    pub heuristic_queue_post_yield: usize,
     /// Post no node job while the last one found nothing against the incumbent there is now: a
     /// sub-MIP around an unchanged incumbent that just missed is not tried again until the
     /// incumbent moves. Without an incumbent every node job is posted. Default **off**.
-    pub heur_queue_novelty: bool,
+    pub heuristic_queue_post_novelty: bool,
     /// Post a node job only from a node whose bound lies in the better half of the gap between
     /// the racer's best open bound and the incumbent: points near the frontier's best, where a
     /// neighbourhood is likeliest to hold a better point. Without an incumbent every node job is
     /// posted. Default **off**.
-    pub heur_queue_promise: bool,
+    pub heuristic_queue_post_promise: bool,
     /// A racer posts its node's point only while the heuristics queue holds fewer than this many
     /// jobs, read with one atomic load before the point is copied: posting follows the demand
     /// instead of every branching. `0` (the default) is 1, posting into an empty queue only, as the
     /// single slot does, or with the worker pool the workers waiting for work that no pooled node
     /// is coming for (at least 1): a free worker is what makes a node worth posting.
-    pub heur_queue_post_below: usize,
-    /// The heuristics worker pool: with a job queue ([`Options::heur_queue_capacity`] above 1),
-    /// no thread is a dedicated worker. [`Options::heur_workers`] racers park their trees and
-    /// work the queue for good, and up to [`Options::heur_jumpers`] more jump to it while it
+    pub heuristic_queue_post_below: usize,
+    /// The heuristics worker pool: with a job queue ([`Options::heuristic_queue_capacity`] above 1),
+    /// no thread is a dedicated worker. [`Options::heuristic_pool_workers`] racers park their trees and
+    /// work the queue for good, and up to [`Options::heuristic_pool_jumpers`] more jump to it while it
     /// holds its high band and back once it falls to its low band, so racers never change jobs
     /// otherwise and at least one always searches. A racer waiting for a node takes the root's
-    /// job (and node jobs with [`Options::heur_pool_waiting`]), and the first one runs the start
+    /// job (and node jobs with [`Options::heuristic_pool_waiting`]), and the first one runs the start
     /// heuristics (feasibility jump, tempering) and stays as a worker. Default **on** (ADR 0240, the
     /// heuristics queue sorted by value and its worker pool are on by default).
-    pub heur_pool: bool,
+    pub heuristic_pool: bool,
     /// Seconds between a racer's checks of the pool. Provisional, not fitted.
-    pub heur_pool_poll: f64,
+    pub heuristic_pool_poll_secs: f64,
     /// The heuristics workers: racers that work the queue for good. At least 1, a count; below
     /// 1, a share of the racers, rounded. Provisional, not fitted.
-    pub heur_workers: f64,
+    pub heuristic_pool_workers: f64,
     /// The jumpers: racers beside the workers that may leave the tree for the queue and come
-    /// back, by its bands ([`Options::heur_jump_high`], [`Options::heur_jump_low`]). Off: on the
+    /// back, by its bands ([`Options::heuristic_pool_jump_high`], [`Options::heuristic_pool_jump_low`]). Off: on the
     /// synthetic tuning corpus a jumper cost the tree more than its jobs returned.
-    pub heur_jumpers: usize,
+    pub heuristic_pool_jumpers: usize,
     /// The queue's length, as a share of its capacity, at which a jumper leaves its tree for the
     /// queue. Provisional, not fitted.
-    pub heur_jump_high: f64,
+    pub heuristic_pool_jump_high: f64,
     /// The queue's length, as a share of its capacity, at which a jumper goes back to the tree.
     /// Provisional, not fitted.
-    pub heur_jump_low: f64,
+    pub heuristic_pool_jump_low: f64,
     /// The least chance of finding a better point, by the queue's value, at which a racer posts
     /// a node job to the queue sorted by value; a job below it is not built. 0, every job posted:
     /// on the synthetic tuning corpus no floor tried read below none.
-    pub heur_min_value: f64,
+    pub heuristic_queue_post_min_value: f64,
     /// In the pool, whether a racer waiting for a node also takes the queue's node jobs: on (the
     /// default), a worker without a node is a heuristics worker, never idle. Off, a waiting racer
     /// takes only the root's job and the start work, and node jobs go to the pool's members.
     /// Between jobs it checks the node pool first. Provisional, not fitted.
-    pub heur_pool_waiting: bool,
+    pub heuristic_pool_waiting: bool,
     /// The heuristics' time budget: the share of the racers' time on the tree that each heuristic
     /// beside it may spend, scaled by its success. It covers the sub-MIP the node jobs run,
     /// Local-MIP from a new incumbent, and every plugin heuristic that runs at nodes; a racer posts
     /// a node job only while the sub-MIP's share allows one, and a job the share no longer allows
     /// is dropped. Work at the root is not charged. `0` (the default) budgets nothing.
     /// Provisional, not fitted.
-    pub heur_budget: f64,
+    pub heuristic_budget_share: f64,
     /// The most open nodes a racer leaving the pool takes from the node pool at once, the best
     /// bounds first, so it has work before it next touches the pool. Provisional, not fitted.
-    pub heur_pool_take: usize,
+    pub heuristic_pool_take: usize,
     /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its
     /// binary: the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a side active at 0), with `M` the side's
     /// largest violation over the bounds the model's rows imply (its bounds tightened by
@@ -1063,7 +1063,7 @@ pub enum ClosedRootTrigger {
     /// after a loop that moved the bound and then ended on its stall rounds, the closed-root
     /// loop runs one round to ask whether its families have a backlog on this root. A round that
     /// accepts the full per-round cap says they do: the loop goes on, on a streak of stalled
-    /// rounds of its own ([`Options::closed_root_stall_rounds`]), and its relaxation is kept
+    /// rounds of its own ([`Options::closed_root_capped_stall_rounds`]), and its relaxation is kept
     /// when it moved the bound. A first round
     /// below the cap drops the loop and leaves the root as the shipped loop had it. The phase
     /// keeps the first-round condition.
@@ -1083,7 +1083,7 @@ impl ClosedRootTrigger {
 }
 
 /// The stop rule of the restarted root's cut loop after a closed-root loop that followed a
-/// shipped loop which had moved the bound ([`Options::closed_root_restart`]).
+/// shipped loop which had moved the bound ([`Options::closed_root_restart_stop`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ClosedRootRestart {
     /// No bound tail-off, as after a closed loop behind an unmoved first round.
@@ -1228,10 +1228,10 @@ impl Default for Options {
             node_limit: None,
             memory_limit: None,
             spill: true,
-            node_exchange_secs: 0.0,
-            node_exchange_batch: 16,
+            exchange_interval_secs: 0.0,
+            exchange_batch: 16,
             spill_dir: None,
-            spill_disk_limit: None,
+            spill_disk_limit_mib: None,
             mip_gap: 0.0,
             pumps: vec![fp::PumpConfig::shipped()],
             int_tol: 1e-6,
@@ -1245,51 +1245,51 @@ impl Default for Options {
             closed_root_ladder: true,
             closed_root_loop: true,
             closed_root_trigger: ClosedRootTrigger::FirstRound,
-            closed_root_stall_rounds: 10,
+            closed_root_capped_stall_rounds: 10,
             closed_root_unmoved_stall_rounds: 10,
             closed_root_floor_secs: 10.0,
-            closed_root_restart: ClosedRootRestart::Shipped,
-            cutoff_probing: true,
-            fixprop_flips: fixprop::MAX_FLIPS,
-            fixprop_backtrack: true,
-            fixprop_repair: false,
-            fixprop_before_cuts: false,
+            closed_root_restart_stop: ClosedRootRestart::Shipped,
+            probing_cutoff: true,
+            fix_propagate_flips: fixprop::MAX_FLIPS,
+            fix_propagate_backtrack: true,
+            fix_propagate_repair: false,
+            fix_propagate_before_cuts: false,
             root_lp: RootLp::Race,
-            root_ipm_head_start: 1.0,
+            root_ipm_head_start_secs: 1.0,
             root_lp_yields: true,
             probing_both_orders: true,
-            probing_after_restart: false,
+            restart_probe_again: false,
             root_cuts: true,
             root_cut_stops: cuts::RootCutStops::default(),
             root_cut_freeze: cuts::Freeze::Dual,
             root_cut_per_round: cuts::ManagerParams::default().max_per_round,
-            cut_cmir: true,
-            cut_gmi: true,
+            cmir_cuts: true,
+            gmi_cuts: true,
             gmi_rounds: None,
             node_cut_every: 0,
             node_cut_rounds: 3,
-            node_cut_rows: 1.0,
+            node_cut_rows_share: 1.0,
             node_cut_age: 0,
             root_cut_age: 0,
             root_cut_path_age: 0,
             node_cut_backoff: false,
-            cut_aggregation: true,
+            aggregation_cuts: true,
             cover_cuts: true,
             cover_compete: false,
             cmir_flips: false,
             cover_choice: cuts::CoverChoice::Value,
-            cut_aggregation_rules: cuts::AggregationRules::Signed,
+            aggregation_rules: cuts::AggregationRules::Signed,
             cut_selection: cuts::CutSelection::Efficacy,
             cmir_f0_max: cuts::MirParams::default().cmir_f0_max,
             node_handle: true,
-            sb_parallel_root: false,
+            strong_branching_parallel_root: false,
             propagation: true,
             reduced_cost_fixing: true,
             conflict_analysis: false,
             conflict_shorten: false,
             restart: false,
-            restart_share: restart::SHARE,
-            probing_restart_share: restart::PROBE_SHARE,
+            restart_min_fixed_share: restart::SHARE,
+            probing_restart_min_fixed_share: restart::PROBE_SHARE,
             restart_late: RestartLate::Always,
             restart_min_reduction: 0.0,
             restart_reference: false,
@@ -1312,8 +1312,8 @@ impl Default for Options {
             probing: false,
             probing_budget: probing::ProbeBudget::default(),
             probing_race: true,
-            heur_queue: true,
-            heur_time: HeurTime::Thread,
+            heuristic_queue: true,
+            heuristic_queue_time: HeurTime::Thread,
             feasibility_jump: true,
             tempering: false,
             tempering_params: tempering::TemperingParams::default(),
@@ -1331,22 +1331,22 @@ impl Default for Options {
             coefficient_strengthening: true,
             implied_strengthening: ImpliedStrengthening::Off,
             dual_aggregation: true,
-            heur_one_racer: true,
-            heur_queue_capacity: 64,
-            heur_queue_yield: 0,
-            heur_queue_novelty: false,
-            heur_queue_promise: false,
-            heur_queue_post_below: 0,
-            heur_pool: true,
-            heur_workers: 1.0,
-            heur_jumpers: 0,
-            heur_jump_high: 0.5,
-            heur_jump_low: 0.125,
-            heur_min_value: 0.0,
-            heur_pool_waiting: true,
-            heur_budget: 0.0,
-            heur_pool_take: 16,
-            heur_pool_poll: 0.5,
+            heuristic_queue_one_racer: true,
+            heuristic_queue_capacity: 64,
+            heuristic_queue_post_yield: 0,
+            heuristic_queue_post_novelty: false,
+            heuristic_queue_post_promise: false,
+            heuristic_queue_post_below: 0,
+            heuristic_pool: true,
+            heuristic_pool_workers: 1.0,
+            heuristic_pool_jumpers: 0,
+            heuristic_pool_jump_high: 0.5,
+            heuristic_pool_jump_low: 0.125,
+            heuristic_queue_post_min_value: 0.0,
+            heuristic_pool_waiting: true,
+            heuristic_budget_share: 0.0,
+            heuristic_pool_take: 16,
+            heuristic_pool_poll_secs: 0.5,
             indicator_coupling: false,
             indicator_big_m_rows: false,
             indicator_cuts: false,
@@ -1377,7 +1377,7 @@ impl std::fmt::Debug for Options {
             .field("memory_limit", &self.memory_limit)
             .field("spill", &self.spill)
             .field("spill_dir", &self.spill_dir)
-            .field("spill_disk_limit", &self.spill_disk_limit)
+            .field("spill_disk_limit_mib", &self.spill_disk_limit_mib)
             .field("mip_gap", &self.mip_gap)
             .field("pumps", &self.pumps)
             .field("int_tol", &self.int_tol)
@@ -1391,54 +1391,63 @@ impl std::fmt::Debug for Options {
             .field("closed_root_ladder", &self.closed_root_ladder)
             .field("closed_root_loop", &self.closed_root_loop)
             .field("closed_root_trigger", &self.closed_root_trigger)
-            .field("closed_root_stall_rounds", &self.closed_root_stall_rounds)
+            .field(
+                "closed_root_capped_stall_rounds",
+                &self.closed_root_capped_stall_rounds,
+            )
             .field(
                 "closed_root_unmoved_stall_rounds",
                 &self.closed_root_unmoved_stall_rounds,
             )
             .field("closed_root_floor_secs", &self.closed_root_floor_secs)
-            .field("closed_root_restart", &self.closed_root_restart)
-            .field("cutoff_probing", &self.cutoff_probing)
-            .field("fixprop_flips", &self.fixprop_flips)
-            .field("fixprop_backtrack", &self.fixprop_backtrack)
-            .field("fixprop_repair", &self.fixprop_repair)
-            .field("fixprop_before_cuts", &self.fixprop_before_cuts)
+            .field("closed_root_restart_stop", &self.closed_root_restart_stop)
+            .field("probing_cutoff", &self.probing_cutoff)
+            .field("fix_propagate_flips", &self.fix_propagate_flips)
+            .field("fix_propagate_backtrack", &self.fix_propagate_backtrack)
+            .field("fix_propagate_repair", &self.fix_propagate_repair)
+            .field("fix_propagate_before_cuts", &self.fix_propagate_before_cuts)
             .field("root_lp", &self.root_lp)
-            .field("root_ipm_head_start", &self.root_ipm_head_start)
+            .field("root_ipm_head_start_secs", &self.root_ipm_head_start_secs)
             .field("root_lp_yields", &self.root_lp_yields)
             .field("probing_both_orders", &self.probing_both_orders)
-            .field("probing_after_restart", &self.probing_after_restart)
+            .field("restart_probe_again", &self.restart_probe_again)
             .field("root_cuts", &self.root_cuts)
             .field("root_cut_stops", &self.root_cut_stops)
             .field("root_cut_freeze", &self.root_cut_freeze)
             .field("root_cut_per_round", &self.root_cut_per_round)
-            .field("cut_cmir", &self.cut_cmir)
-            .field("cut_gmi", &self.cut_gmi)
+            .field("cmir_cuts", &self.cmir_cuts)
+            .field("gmi_cuts", &self.gmi_cuts)
             .field("gmi_rounds", &self.gmi_rounds)
             .field("node_cut_every", &self.node_cut_every)
             .field("node_cut_rounds", &self.node_cut_rounds)
-            .field("node_cut_rows", &self.node_cut_rows)
+            .field("node_cut_rows_share", &self.node_cut_rows_share)
             .field("node_cut_age", &self.node_cut_age)
             .field("root_cut_age", &self.root_cut_age)
             .field("root_cut_path_age", &self.root_cut_path_age)
             .field("node_cut_backoff", &self.node_cut_backoff)
-            .field("cut_aggregation", &self.cut_aggregation)
+            .field("aggregation_cuts", &self.aggregation_cuts)
             .field("cover_cuts", &self.cover_cuts)
             .field("cover_compete", &self.cover_compete)
             .field("cmir_flips", &self.cmir_flips)
             .field("cover_choice", &self.cover_choice)
-            .field("cut_aggregation_rules", &self.cut_aggregation_rules)
+            .field("aggregation_rules", &self.aggregation_rules)
             .field("cut_selection", &self.cut_selection)
             .field("cmir_f0_max", &self.cmir_f0_max)
             .field("node_handle", &self.node_handle)
-            .field("sb_parallel_root", &self.sb_parallel_root)
+            .field(
+                "strong_branching_parallel_root",
+                &self.strong_branching_parallel_root,
+            )
             .field("propagation", &self.propagation)
             .field("reduced_cost_fixing", &self.reduced_cost_fixing)
             .field("conflict_analysis", &self.conflict_analysis)
             .field("conflict_shorten", &self.conflict_shorten)
             .field("restart", &self.restart)
-            .field("restart_share", &self.restart_share)
-            .field("probing_restart_share", &self.probing_restart_share)
+            .field("restart_min_fixed_share", &self.restart_min_fixed_share)
+            .field(
+                "probing_restart_min_fixed_share",
+                &self.probing_restart_min_fixed_share,
+            )
             .field("restart_late", &self.restart_late)
             .field("restart_min_reduction", &self.restart_min_reduction)
             .field("restart_reference", &self.restart_reference)
@@ -1456,8 +1465,8 @@ impl std::fmt::Debug for Options {
             .field("probing", &self.probing)
             .field("probing_budget", &self.probing_budget)
             .field("probing_race", &self.probing_race)
-            .field("heur_queue", &self.heur_queue)
-            .field("heur_time", &self.heur_time)
+            .field("heuristic_queue", &self.heuristic_queue)
+            .field("heuristic_queue_time", &self.heuristic_queue_time)
             .field("clique_cuts", &self.clique_cuts)
             .field("zero_half_cuts", &self.zero_half_cuts)
             .field("symmetry", &self.symmetry)
@@ -1472,19 +1481,25 @@ impl std::fmt::Debug for Options {
             .field("coefficient_strengthening", &self.coefficient_strengthening)
             .field("implied_strengthening", &self.implied_strengthening)
             .field("dual_aggregation", &self.dual_aggregation)
-            .field("heur_one_racer", &self.heur_one_racer)
-            .field("heur_queue_capacity", &self.heur_queue_capacity)
-            .field("heur_pool", &self.heur_pool)
-            .field("heur_pool_poll", &self.heur_pool_poll)
-            .field("heur_workers", &self.heur_workers)
-            .field("heur_jumpers", &self.heur_jumpers)
-            .field("heur_jump_high", &self.heur_jump_high)
-            .field("heur_jump_low", &self.heur_jump_low)
-            .field("heur_budget", &self.heur_budget)
-            .field("node_exchange_secs", &self.node_exchange_secs)
-            .field("node_exchange_batch", &self.node_exchange_batch)
-            .field("heur_queue_novelty", &self.heur_queue_novelty)
-            .field("heur_queue_promise", &self.heur_queue_promise)
+            .field("heuristic_queue_one_racer", &self.heuristic_queue_one_racer)
+            .field("heuristic_queue_capacity", &self.heuristic_queue_capacity)
+            .field("heuristic_pool", &self.heuristic_pool)
+            .field("heuristic_pool_poll_secs", &self.heuristic_pool_poll_secs)
+            .field("heuristic_pool_workers", &self.heuristic_pool_workers)
+            .field("heuristic_pool_jumpers", &self.heuristic_pool_jumpers)
+            .field("heuristic_pool_jump_high", &self.heuristic_pool_jump_high)
+            .field("heuristic_pool_jump_low", &self.heuristic_pool_jump_low)
+            .field("heuristic_budget_share", &self.heuristic_budget_share)
+            .field("exchange_interval_secs", &self.exchange_interval_secs)
+            .field("exchange_batch", &self.exchange_batch)
+            .field(
+                "heuristic_queue_post_novelty",
+                &self.heuristic_queue_post_novelty,
+            )
+            .field(
+                "heuristic_queue_post_promise",
+                &self.heuristic_queue_post_promise,
+            )
             .field("tempering", &self.tempering)
             .field("tempering_params", &self.tempering_params)
             .field("racers", &self.racers)
@@ -1584,17 +1599,17 @@ pub struct Solution {
     // heuristics-off run.
     pub heur_incumbents: u64,
     /// Points of the heuristics queue run, on its worker or on the racers' idle time
-    /// ([`Options::heur_queue`]); `0` without the queue.
+    /// ([`Options::heuristic_queue`]); `0` without the queue.
     pub heur_jobs: u64,
-    /// Times a racer left its tree for the heuristics worker pool ([`Options::heur_pool`]).
+    /// Times a racer left its tree for the heuristics worker pool ([`Options::heuristic_pool`]).
     pub heur_pool_joins: u64,
     /// Heuristics jobs racers ran from the pool.
     pub heur_pool_jobs: u64,
     /// The most racers in the pool at once.
     pub heur_pool_peak: u64,
-    /// Open nodes racers gave the shared pool in exchange batches ([`Options::node_exchange_secs`]).
+    /// Open nodes racers gave the shared pool in exchange batches ([`Options::exchange_interval_secs`]).
     pub node_exchanged: u64,
-    /// The heuristics' time budget's account ([`Options::heur_budget`]): the racers' seconds on
+    /// The heuristics' time budget's account ([`Options::heuristic_budget_share`]): the racers' seconds on
     /// the tree, and the node jobs' sub-MIP's calls, seconds and incumbents found. Zero with the
     /// budget off.
     pub heur_tree_secs: f64,
@@ -1612,7 +1627,7 @@ pub struct Solution {
     pub tempering_rounds: u64,
     /// Feasible points parallel tempering offered that became the incumbent.
     pub tempering_points: u64,
-    /// Probe sets run with the objective cutoff as a row ([`Options::cutoff_probing`]); `0` when
+    /// Probe sets run with the objective cutoff as a row ([`Options::probing_cutoff`]); `0` when
     /// off.
     pub cutoff_probes: u64,
     /// Pump LP re-solves the feasibility pump performed (diagnostic; `0` when off).
@@ -1633,10 +1648,10 @@ pub struct Solution {
     /// Integer columns fix-and-propagate fixed by choice, over its walks.
     pub fixprop_decisions: u64,
     /// Contradictions it undid, by trying a column's other value or by backtracking.
-    pub fixprop_flips: u64,
+    pub fix_propagate_flips: u64,
     /// Of those, the backtracks: fixings undone to change an earlier column's value.
     pub fixprop_backtracks: u64,
-    /// Contradictions the repair walk ran on ([`Options::fixprop_repair`]).
+    /// Contradictions the repair walk ran on ([`Options::fix_propagate_repair`]).
     pub fixprop_repairs: u64,
     /// Of those, the ones it repaired.
     pub fixprop_repaired: u64,
@@ -1730,7 +1745,7 @@ pub struct Solution {
     /// Simplex iterations of those child LPs, also counted in [`lp_iters`](Self::lp_iters).
     pub sb_iters: u64,
     /// Of [`sb_probes`](Self::sb_probes), the root child LPs racers waiting for work solved for
-    /// the root's branching ([`Options::sb_parallel_root`]).
+    /// the root's branching ([`Options::strong_branching_parallel_root`]).
     pub sb_helped_probes: u64,
     /// Unreliable candidates that [`Reliability`]'s strong-branching budget left unevaluated;
     /// `0` without a budget.

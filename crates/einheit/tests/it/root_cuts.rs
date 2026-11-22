@@ -90,7 +90,7 @@ fn feasible_exactly(lp: &Model, x: &[f64]) -> bool {
 /// other than that budget and need every cut the loop finds.
 fn unbudgeted() -> RootCutParams<'static> {
     RootCutParams {
-        pool_nnz_share: f64::INFINITY,
+        pool_share: f64::INFINITY,
         ..RootCutParams::default()
     }
 }
@@ -214,7 +214,7 @@ fn no_pooled_cut_removes_a_feasible_integer_point() {
             cmir,
             gmi,
             // Validity is the arm under test: let the loop keep every cut it finds.
-            pool_nnz_share: f64::INFINITY,
+            pool_share: f64::INFINITY,
             ..RootCutParams::default()
         };
         let mut rng = Lcg(0x999_2026);
@@ -285,7 +285,7 @@ fn the_complementation_step_pools_only_valid_cuts() {
         cmir: true,
         gmi: false,
         aggregation: false,
-        pool_nnz_share: f64::INFINITY,
+        pool_share: f64::INFINITY,
         mir: MirParams {
             cmir_flips: on,
             ..MirParams::default()
@@ -909,7 +909,7 @@ fn the_round_cap_binds() {
     assert!(at_cap >= 20, "the cap of one bound on only {at_cap} models");
 }
 
-/// Arm 5a: the pool never carries more nonzeros than `pool_nnz_share` × the model's — and the
+/// Arm 5a: the pool never carries more nonzeros than `pool_share` × the model's — and the
 /// budget is not vacuous: on the same models without it, some pools are larger, and some loops
 /// stop because the budget is spent. The arm sets a half share itself: the small random models
 /// rarely fill the default's whole model's worth, and it is the mechanism under test here.
@@ -918,7 +918,7 @@ fn the_pool_nonzero_budget_binds() {
     let mut rng = Lcg(0x0b0d9e7);
     let (mut over_without, mut stopped_full) = (0u32, 0u32);
     let half = RootCutParams {
-        pool_nnz_share: 0.5,
+        pool_share: 0.5,
         ..RootCutParams::default()
     };
     for case in 0..200 {
@@ -927,7 +927,7 @@ fn the_pool_nonzero_budget_binds() {
         if root.status != Status::Optimal {
             continue;
         }
-        let budget = half.pool_nnz_share * lp.nnz() as f64;
+        let budget = half.pool_share * lp.nnz() as f64;
         let run = root_cut_loop(&lp, &root, &lp_opts(), &half, None, 0.0);
         let nnz: usize = run.pool.cuts().iter().map(|c| c.cols.len()).sum();
         assert!(
@@ -1287,7 +1287,7 @@ fn the_dual_freeze_proves_the_same_optimum_at_one_and_four_racers() {
         coefficient_strengthening: false,
         propagation: false,
         probing_race: false,
-        cut_aggregation: false,
+        aggregation_cuts: false,
         root_cut_freeze: freeze,
         ..mip::Options::default()
     };
@@ -1544,12 +1544,12 @@ fn node_cuts_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
     let opts = |racers, every, age| mip::Options {
         racers,
         node_cut_every: every,
-        node_cut_rows: f64::INFINITY,
+        node_cut_rows_share: f64::INFINITY,
         node_cut_age: age,
         // The test reads the node cuts' optimum, not the heuristics: a lone racer runs a RINS
         // sub-MIP after most nodes, and each sub-search separates at its own nodes under
         // `node_cut_every`, which multiplies the one-racer run's work past the test's budget.
-        heur_one_racer: false,
+        heuristic_queue_one_racer: false,
         ..mip::Options::default()
     };
     let mut models: Vec<Model> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
@@ -1608,7 +1608,7 @@ fn root_pool_rows_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
         root_cuts: cuts,
         root_cut_age: age,
         // The test compares optima and counts rows; the lone racer's sub-MIPs are not its subject.
-        heur_one_racer: false,
+        heuristic_queue_one_racer: false,
         ..mip::Options::default()
     };
     let mut models: Vec<Model> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
@@ -1668,7 +1668,7 @@ fn root_pool_rows_that_leave_search_paths_prove_the_same_optimum_at_one_and_four
         root_cuts: cuts,
         root_cut_path_age: age,
         // The test compares optima and counts rows; the lone racer's sub-MIPs are not its subject.
-        heur_one_racer: false,
+        heuristic_queue_one_racer: false,
         ..mip::Options::default()
     };
     let mut models: Vec<Model> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
@@ -1731,7 +1731,7 @@ fn a_root_pool_handed_over_with_no_row_leaving_searches_as_the_carry() {
         racers: 1,
         root_cut_age: age,
         root_cut_path_age: path_age,
-        heur_one_racer: false,
+        heuristic_queue_one_racer: false,
         ..mip::Options::default()
     };
     let mut models: Vec<Model> = (1..=4).map(|s| correlated_knapsack(24, 2, s)).collect();
@@ -1773,7 +1773,7 @@ fn a_closed_root_loop_through_unmoved_rounds_proves_the_same_optimum() {
         closed_root_floor_secs: floor,
         // The test compares optima and counts closed loops; the lone racer's sub-MIPs are not
         // its subject.
-        heur_one_racer: false,
+        heuristic_queue_one_racer: false,
         ..mip::Options::default()
     };
     let mut rng = Lcg(0x3114);
@@ -1828,12 +1828,12 @@ fn node_cuts_that_back_off_prove_the_same_optimum_and_run_fewer_loops() {
     let opts = |racers, every, backoff| mip::Options {
         racers,
         node_cut_every: every,
-        node_cut_rows: f64::INFINITY,
+        node_cut_rows_share: f64::INFINITY,
         node_cut_backoff: backoff,
         // The test reads the node cuts' optimum, not the heuristics: a lone racer runs a RINS
         // sub-MIP after most nodes, and each sub-search separates at its own nodes under
         // `node_cut_every`, which multiplies the one-racer run's work past the test's budget.
-        heur_one_racer: false,
+        heuristic_queue_one_racer: false,
         ..mip::Options::default()
     };
     let mut models: Vec<Model> = (1..=4).map(|s| correlated_knapsack(24, 2, s)).collect();
@@ -1934,7 +1934,7 @@ fn the_node_cut_row_budget_binds() {
     let opts = |rows| mip::Options {
         racers: 1,
         node_cut_every: 1,
-        node_cut_rows: rows,
+        node_cut_rows_share: rows,
         ..mip::Options::default()
     };
     let unbounded = mip::solve(&lp, &opts(f64::INFINITY).with_brancher(rule()));

@@ -1,4 +1,4 @@
-//! The amortized refactorize clock (`Options::amortized_clock`, default off): a solve with the
+//! The amortized refactorize clock (`Options::rebuild_amortized_clock`, default off): a solve with the
 //! clock armed reaches the shipped optimum, and on a staircase whose cheap updates reach the count
 //! budget the clock runs a chain past it and ends it there, and the solve never rebuilds more.
 
@@ -12,14 +12,14 @@ fn shipped() -> Options {
     Options {
         driver: Driver::Dual,
         presolve: PresolveMode::Off,
-        amortized_clock: false,
+        rebuild_amortized_clock: false,
         ..Options::default()
     }
 }
 
 fn armed() -> Options {
     Options {
-        amortized_clock: true,
+        rebuild_amortized_clock: true,
         ..shipped()
     }
 }

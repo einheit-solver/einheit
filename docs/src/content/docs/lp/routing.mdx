@@ -55,7 +55,7 @@ stats.singular_repairs=0     # rank-completion repairs — nonzero flags a non-t
 conclusion drawn from that run is vacuous.
 </Aside>
 
-## `node_shape_select` <B k="off">false</B> · `lp.simplex.method.use = "by_shape"` / `lp.simplex.method.use = "dual"`
+## `method_by_shape` <B k="off">false</B> · `lp.simplex.method.use = "by_shape"` / `lp.simplex.method.use = "dual"`
 
 The **routing policy**. When on, the default `solve` entry scans the model for network-likeness and
 routes:
@@ -112,7 +112,7 @@ so that model routes to the default configuration (`carry`).
 
 ```rust
 pub start_crash: bool,        // false — primal only, dual ignores it
-pub node_shape_select: bool,  // false — overrides driver/start_crash per instance when on
+pub method_by_shape: bool,  // false — overrides driver/start_crash per instance when on
 
 pub fn node_shape_route(lp: &Model) -> NodeShapeRoute;   // Carry | Crash
 pub fn node_shape_metrics(lp: &Model) -> (f64, u32);     // (2-entry share, max row degree)
@@ -120,5 +120,5 @@ pub fn node_shape_metrics(lp: &Model) -> (f64, u32);     // (2-entry share, max 
 pub enum NodeShapeRoute { Off, Carry, Crash }
 ```
 
-`node_shape_select` is honoured only by the default `solve` entry point (and the CLI); the
+`method_by_shape` is honoured only by the default `solve` entry point (and the CLI); the
 `solve_with*` strategy entries run the composition they are handed.

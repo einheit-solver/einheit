@@ -26,7 +26,7 @@ use std::time::Duration;
 pub const SHARE: f64 = 0.2;
 
 /// The share of the free integer columns a racing probe's bounds must fix for a restart on them
-/// ([`Options::probing_restart_share`](crate::mip::Options::probing_restart_share)).
+/// ([`Options::probing_restart_min_fixed_share`](crate::mip::Options::probing_restart_min_fixed_share)).
 /// Provisional, not fitted.
 pub const PROBE_SHARE: f64 = 0.2;
 

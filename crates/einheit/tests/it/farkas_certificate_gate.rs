@@ -184,7 +184,7 @@ fn pilot87_is_never_declared_infeasible() {
         &lp,
         &Options {
             dual: DualConfig {
-                perturb_bound_flip: true,
+                perturb_on_boundflip_phase1: true,
                 ..DualConfig::default()
             },
             max_iters: 20_000,

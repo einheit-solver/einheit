@@ -185,8 +185,8 @@ fn the_reporter_is_told_the_racers_that_search() {
         (
             mip::Options {
                 racers: 3,
-                heur_queue: true,
-                heur_time: mip::HeurTime::Idle,
+                heuristic_queue: true,
+                heuristic_queue_time: mip::HeurTime::Idle,
                 ..defaults()
             },
             3,
@@ -196,10 +196,10 @@ fn the_reporter_is_told_the_racers_that_search() {
         (
             mip::Options {
                 racers: 3,
-                heur_queue: true,
-                heur_time: mip::HeurTime::Thread,
-                heur_queue_capacity: 1,
-                heur_pool: false,
+                heuristic_queue: true,
+                heuristic_queue_time: mip::HeurTime::Thread,
+                heuristic_queue_capacity: 1,
+                heuristic_pool: false,
                 ..defaults()
             },
             2,

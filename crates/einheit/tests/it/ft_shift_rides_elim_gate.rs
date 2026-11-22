@@ -1,5 +1,5 @@
 //! **The shifted-row append off elim's walk — correctness gate.** With
-//! [`Options::ft_shift_rides_elim`] on, the FT update's shifted-row append pass reads the list of
+//! [`Options::shift_in_elimination`] on, the FT update's shifted-row append pass reads the list of
 //! `(U-position, anchor, value)` triples the *elimination* collected while walking the bump window,
 //! instead of re-gathering `spike[u_perm[k]]` at every position in `[s+1, t]` a second time.
 //!
@@ -38,7 +38,7 @@ use einheit::model::mps::parse_mps;
 fn solve_arm(lp: &Model, rides: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
-        ft_shift_rides_elim: rides,
+        shift_in_elimination: rides,
         ft_scheme_packed: false,
         ..Options::default()
     };
@@ -166,7 +166,9 @@ fn assert_bits_equal(on: &[f64], off: &[f64], what: &str) {
 /// policy differ between the anchored store (ADR 0036 (the maintained column store is labelled by anchor, not by U-position), the shipped default) and the sorted
 /// U-position carry — so both frames are exercised rather than only the default.
 fn banded_chain(m: usize, rides: bool, anchor: bool) -> SparseLu {
-    let mut lu = SparseLu::new(m).ft_shift_rides_elim(rides).u_anchor(anchor);
+    let mut lu = SparseLu::new(m)
+        .shift_in_elimination(rides)
+        .column_driven_anchor(anchor);
     lu.set_ft_update_column_u(true);
     assert!(lu.refactorize(&banded_basis(m)), "banded basis nonsingular");
     for (leaving, spread) in [(6usize, 20usize), (19, 11), (33, 7), (41, 4), (10, 25)] {
@@ -247,8 +249,8 @@ fn rides_elim_matches_from_scratch_refactorize_through_forced_repivot_chains() {
 
         // Alternate the store frame across trials so the oracle covers both `adj_insert` policies.
         let mut lu = SparseLu::new(m)
-            .ft_shift_rides_elim(true)
-            .u_anchor(trial % 2 == 0);
+            .shift_in_elimination(true)
+            .column_driven_anchor(trial % 2 == 0);
         lu.set_ft_update_column_u(true);
         assert!(lu.refactorize(&b), "LU nonsingular");
         let mut bp = DenseBasis::zeros(m);
@@ -371,12 +373,12 @@ fn rides_elim_is_bit_identical_on_a_hard_instance() {
         // arms pin it.
         let opts_off = Options {
             presolve: PresolveMode::On,
-            ft_shift_rides_elim: false,
+            shift_in_elimination: false,
             ft_scheme_packed: false,
             ..Options::default()
         };
         let opts_on = Options {
-            ft_shift_rides_elim: true,
+            shift_in_elimination: true,
             ..opts_off.clone()
         };
         let off = solve(&lp, &opts_off);

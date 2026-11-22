@@ -230,7 +230,7 @@ struct Golden {
 /// ADR 0092 (the forcing-row rule is removed as redundant), 2026-09-18.** Two changes moved this
 /// table, and each was confirmed as the mover before the re-capture.
 ///
-/// - ADR 0091 (the long-chain x_B guard fires on measured drift): `Options::xb_resync_adaptive`
+/// - ADR 0091 (the long-chain x_B guard fires on measured drift): `Options::resync_margin_adaptive`
 ///   ships `true`, so the guard skips a firing whose last recompute replaced a quiet drift (Tempo
 ///   0.9017 same-binary ABBA, 39/39 same optimum). Its designed effect is fewer resyncs at an
 ///   unchanged path, and six entries show exactly that — `xb_resyncs` 80bau3b.mps 120 → 16,
@@ -238,7 +238,7 @@ struct Golden {
 ///   17 → 4, every other field byte-identical. degen3.mps shows the side effect that ADR records
 ///   (the drift a skip leaves behind moves ratio-test ties): 1912 → 1943 pivots, `xb_resyncs` 82 → 6,
 ///   fill, flips and both hashes with it, at unchanged `obj_bits`. afiro, adlittle, sctap2 and
-///   czprob never fire the long-chain guard. With `xb_resync_adaptive: false`
+///   czprob never fire the long-chain guard. With `resync_margin_adaptive: false`
 ///   (`lp.simplex.resync.margin.adaptive = false`, the positional carry) ten of the eleven prior entries reproduce
 ///   bit for bit on today's tree.
 /// - ADR 0092 (the forcing-row rule is removed as redundant): greenbea.mps `x_hash` moves under
@@ -277,7 +277,7 @@ struct Golden {
 ///   rows) and 25fv47.mps (2922 → 733 pivots, one fewer row): with the bar reverted on today's
 ///   tree both entries reproduce the previous table bit for bit.
 /// - greenbea.mps (2050 → 2027 pivots, 15 → 14 refactorizes) and degen3.mps (1943 → 1892) still
-///   move with the bar reverted and with `amortized_clock: false`, so their mover is in the
+///   move with the bar reverted and with `rebuild_amortized_clock: false`, so their mover is in the
 ///   solve kernel, where the forward solve that stops below an exact zero is recorded as taking
 ///   another path to the same optimum.
 ///

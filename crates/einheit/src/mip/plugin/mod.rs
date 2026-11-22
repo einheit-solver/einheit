@@ -43,7 +43,7 @@ pub use einheit_plugin_sdk::mip::abi::{
     EH_KIND_MIP_BRANCHER, EH_KIND_MIP_HEURISTIC, EH_KIND_MIP_LAZY, EH_KIND_MIP_SEPARATOR,
 };
 
-/// Where a primal heuristic runs at the root ([`Options::heur_queue`](crate::mip::Options::heur_queue)).
+/// Where a primal heuristic runs at the root ([`Options::heuristic_queue`](crate::mip::Options::heuristic_queue)).
 /// Without the heuristics queue every heuristic that runs at the root runs inline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placement {
@@ -58,7 +58,7 @@ pub enum Placement {
 }
 
 /// Where the heuristics queue's work gets its time
-/// ([`Options::heur_time`](crate::mip::Options::heur_time)).
+/// ([`Options::heuristic_queue_time`](crate::mip::Options::heuristic_queue_time)).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HeurTime {
     /// A worker on a thread of its own, taken from the racers: the search races on one racer

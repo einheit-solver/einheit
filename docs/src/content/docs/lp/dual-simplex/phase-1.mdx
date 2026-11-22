@@ -27,7 +27,7 @@ column has gone basic, the unshift cascades. On one Netlib instance two shifts p
 violations and an 8 130-pivot primal cleanup — roughly 44% of that solve's wall time. Bound-flip
 removes the cascade structurally.
 
-### `phase1_strategy` <B k="carry">Adaptive</B> · `lp.simplex.method.dual.phase1.boundflip.pace = "adaptive" | "conservative"`
+### `boundflip_pace` <B k="carry">Adaptive</B> · `lp.simplex.method.dual.phase1.boundflip.pace = "adaptive" | "conservative"`
 
 When bound-flip phase 1 hands off to the true-bounds loop, a degenerate root can grind without
 converging. This selector sets the **abandon window** — how many post-handoff iterations are allowed

@@ -1,4 +1,4 @@
-//! **The adaptive long-chain resync cadence** (`Options::xb_resync_adaptive`) — firing on the drift
+//! **The adaptive long-chain resync cadence** (`Options::resync_margin_adaptive`) — firing on the drift
 //! the last firing replaced instead of on position in the eta window.
 //!
 //! The carry resyncs on **every** pivot inside the last `XB_RESYNC_MARGIN` steps of the eta budget,
@@ -33,7 +33,7 @@ use einheit::model::mps::parse_mps;
 fn opts(adaptive: bool) -> Options {
     Options {
         presolve: PresolveMode::Off,
-        xb_resync_adaptive: adaptive,
+        resync_margin_adaptive: adaptive,
         ..Options::default()
     }
 }
@@ -41,8 +41,8 @@ fn opts(adaptive: bool) -> Options {
 /// The armed cadence with one or both constants overridden — `None` takes the compiled value.
 fn opts_tuned(quiet: Option<f64>, cap: Option<u32>) -> Options {
     Options {
-        xb_adaptive_quiet_fraction: quiet,
-        xb_adaptive_skip_cap: cap,
+        resync_quiet_share: quiet,
+        resync_skip_cap: cap,
         ..opts(true)
     }
 }

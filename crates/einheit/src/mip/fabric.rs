@@ -441,9 +441,9 @@ pub(crate) struct Shared<'a> {
     /// Whether the lead's root may ask for a restart ([`Options::restart`]): the caller can
     /// run the restarted search, and has restarts left.
     restart_allowed: bool,
-    /// Probe sets the cutoff prober ran ([`Options::cutoff_probing`]).
+    /// Probe sets the cutoff prober ran ([`Options::probing_cutoff`]).
     ///
-    /// [`Options::cutoff_probing`]: crate::mip::Options::cutoff_probing
+    /// [`Options::probing_cutoff`]: crate::mip::Options::probing_cutoff
     cutoff_probes: AtomicU64,
     /// Probing's result when it races the root ([`Options::probing_race`]): published once
     /// by the racer that probed.
@@ -474,22 +474,22 @@ pub(crate) struct Shared<'a> {
     /// The bounds probing established, once the lead has made them global: every node applies
     /// them to its box, as it does the root's reduced-cost bounds.
     probe_bounds: OnceLock<Vec<(usize, f64, f64)>>,
-    /// The heuristics queue ([`Options::heur_queue`]): one point waiting to be run.
+    /// The heuristics queue ([`Options::heuristic_queue`]): one point waiting to be run.
     heur_job: Mutex<Option<HeurJob>>,
     /// Whether `heur_job` holds a point, read without the lock.
     heur_posted: AtomicBool,
-    /// The node jobs, when the queue holds more than one ([`Options::heur_queue_capacity`]):
+    /// The node jobs, when the queue holds more than one ([`Options::heuristic_queue_capacity`]):
     /// lock-free, a racer never blocks on it, and a full queue drops its oldest job. `heur_job`
     /// then holds only the root's job.
     heur_jobs: Option<ValueQueue<HeurJob>>,
-    /// Node jobs run, and those that installed an incumbent ([`Options::heur_queue_yield`]).
+    /// Node jobs run, and those that installed an incumbent ([`Options::heuristic_queue_post_yield`]).
     node_jobs_run: AtomicUsize,
     node_jobs_paid: AtomicUsize,
     /// The incumbent's key, as bits, that the last node job found nothing against; `NaN` when the
-    /// last one paid or none ran ([`Options::heur_queue_novelty`]).
+    /// last one paid or none ran ([`Options::heuristic_queue_post_novelty`]).
     missed_at: AtomicU64,
-    /// Whether racers move between the tree and the queue ([`Options::heur_pool`]).
-    heur_pool: bool,
+    /// Whether racers move between the tree and the queue ([`Options::heuristic_pool`]).
+    heuristic_pool: bool,
     /// Racers that left their tree for the queue, and the most at once.
     pool_members: AtomicUsize,
     /// Each node job's features and outcome, one JSON line apiece, to the file named by the
@@ -500,7 +500,7 @@ pub(crate) struct Shared<'a> {
     /// The heuristics workers and the jumpers working the queue now.
     pool_standing: AtomicUsize,
     pool_jumping: AtomicUsize,
-    /// The heuristics' time budget ([`Options::heur_budget`]): the node jobs' sub-MIP, Local-MIP,
+    /// The heuristics' time budget ([`Options::heuristic_budget_share`]): the node jobs' sub-MIP, Local-MIP,
     /// then one arm per plugin heuristic in [`Options::heuristics`]' order.
     ledger: Ledger,
     /// Pool members that hold no node: counted once a member's tree is parked, and no longer
@@ -511,8 +511,8 @@ pub(crate) struct Shared<'a> {
     start_pending: AtomicBool,
     /// Wakes the heuristics worker when a point is posted.
     heur_ready: Condvar,
-    /// Whether the heuristics queue runs ([`Options::heur_queue`]).
-    heur_queue: bool,
+    /// Whether the heuristics queue runs ([`Options::heuristic_queue`]).
+    heuristic_queue: bool,
     /// Whether racers that would otherwise wait run the queue's points ([`HeurTime::Idle`]),
     /// rather than a worker of its own.
     heur_idle: bool,
@@ -531,7 +531,7 @@ pub(crate) struct Shared<'a> {
     /// ([`Options::conflict_analysis`]).
     learned: SharedProofs,
     /// The incumbent's point in the searched model's space, kept when a sub-MIP may centre a
-    /// neighbourhood on it ([`Options::sub_mip`], [`Options::heur_queue`]) or a plugin
+    /// neighbourhood on it ([`Options::sub_mip`], [`Options::heuristic_queue`]) or a plugin
     /// component sees it.
     search_point: Mutex<Option<Arc<Vec<f64>>>>,
     /// The incumbent a restarted search starts with, as a point of its own space: the search
@@ -588,7 +588,7 @@ pub(crate) enum Polled {
     Idle,
 }
 
-/// A point promoted for heuristics ([`Options::heur_queue`]): a node LP's optimal point, and
+/// A point promoted for heuristics ([`Options::heuristic_queue`]): a node LP's optimal point, and
 /// for the root its basis too. The root's point runs the deferred root heuristics; any other runs
 /// the sub-MIP.
 pub(crate) struct HeurJob {
@@ -749,23 +749,26 @@ impl<'a> Shared<'a> {
             probe_bounds: OnceLock::new(),
             heur_job: Mutex::new(None),
             heur_posted: AtomicBool::new(false),
-            heur_jobs: (opts.heur_queue_capacity > 1)
-                .then(|| ValueQueue::new(opts.heur_queue_capacity)),
+            heur_jobs: (opts.heuristic_queue_capacity > 1)
+                .then(|| ValueQueue::new(opts.heuristic_queue_capacity)),
             node_jobs_run: AtomicUsize::new(0),
             node_jobs_paid: AtomicUsize::new(0),
             missed_at: AtomicU64::new(f64::NAN.to_bits()),
-            heur_pool: false,
+            heuristic_pool: false,
             pool_members: AtomicUsize::new(0),
             #[cfg(feature = "stats")]
             job_log: OnceLock::new(),
             pool_standing: AtomicUsize::new(0),
             pool_jumping: AtomicUsize::new(0),
-            ledger: Ledger::new(opts.heur_budget, schedule::PLUGINS + opts.heuristics.len()),
+            ledger: Ledger::new(
+                opts.heuristic_budget_share,
+                schedule::PLUGINS + opts.heuristics.len(),
+            ),
             pool_empty: AtomicUsize::new(0),
             pool_peak: AtomicUsize::new(0),
             start_pending: AtomicBool::new(false),
             heur_ready: Condvar::new(),
-            heur_queue: false,
+            heuristic_queue: false,
             heur_idle: false,
             heur_running: AtomicBool::new(false),
             outer: None,
@@ -791,7 +794,7 @@ impl<'a> Shared<'a> {
     /// no bound to beat, which finds the incumbent again after every node.
     pub(crate) fn keeps_search_point(&self) -> bool {
         self.opts.sub_mip
-            || self.heur_queue
+            || self.heuristic_queue
             || self.lone_heuristics()
             || !self.opts.heuristics.is_empty()
             || !self.opts.separators.is_empty()
@@ -799,13 +802,13 @@ impl<'a> Shared<'a> {
     }
 
     /// Whether the search's one racer runs the worker's heuristics itself
-    /// ([`Options::heur_one_racer`]): one racer, the queue option on but no queue, and not run
+    /// ([`Options::heuristic_queue_one_racer`]): one racer, the queue option on but no queue, and not run
     /// inside another search.
     pub(crate) fn lone_heuristics(&self) -> bool {
-        self.opts.heur_queue
-            && self.opts.heur_one_racer
+        self.opts.heuristic_queue
+            && self.opts.heuristic_queue_one_racer
             && self.racers == 1
-            && !self.heur_queue
+            && !self.heuristic_queue
             && !self.nested()
     }
 
@@ -1105,19 +1108,20 @@ impl<'a> Shared<'a> {
     /// The same state for a search with the heuristics queue, when `on`, its points run on the
     /// time `time` names.
     pub(crate) fn with_heur_queue(mut self, on: bool, time: HeurTime) -> Self {
-        self.heur_queue = on;
+        self.heuristic_queue = on;
         self.heur_idle = on && time == HeurTime::Idle;
-        self.heur_pool = on && self.opts.heur_pool && self.heur_jobs.is_some();
-        self.start_pending =
-            AtomicBool::new(self.heur_pool && (self.opts.feasibility_jump || self.opts.tempering));
+        self.heuristic_pool = on && self.opts.heuristic_pool && self.heur_jobs.is_some();
+        self.start_pending = AtomicBool::new(
+            self.heuristic_pool && (self.opts.feasibility_jump || self.opts.tempering),
+        );
         self
     }
 
     /// Whether the search runs the worker pool: every thread a racer, any of them working the
-    /// heuristics queue for a time, and no dedicated worker ([`Options::heur_pool`]).
+    /// heuristics queue for a time, and no dedicated worker ([`Options::heuristic_pool`]).
     #[cfg(test)]
-    pub(crate) fn heur_pool(&self) -> bool {
-        self.heur_pool
+    pub(crate) fn heuristic_pool(&self) -> bool {
+        self.heuristic_pool
     }
 
     /// Claim the pool's start work ([`Work::Start`]): `true` once, for the first racer that asks.
@@ -1131,10 +1135,10 @@ impl<'a> Shared<'a> {
     }
 
     /// The heuristics workers: racers that leave the tree for the queue for good
-    /// ([`Options::heur_workers`]): a count, or below 1 a share of the racers, rounded; never so
+    /// ([`Options::heuristic_pool_workers`]): a count, or below 1 a share of the racers, rounded; never so
     /// many that no racer stays on the tree.
     pub(crate) fn pool_workers(&self) -> usize {
-        let w = self.opts.heur_workers;
+        let w = self.opts.heuristic_pool_workers;
         let n = if w >= 1.0 {
             w as usize
         } else {
@@ -1146,7 +1150,7 @@ impl<'a> Shared<'a> {
     /// Whether a racer, between nodes, should become a heuristics worker for good: fewer racers
     /// work the queue for good than [`Shared::pool_workers`]. `true` makes it one.
     pub(crate) fn join_pool_standing(&self) -> bool {
-        if !self.heur_pool {
+        if !self.heuristic_pool {
             return false;
         }
         let workers = self.pool_workers();
@@ -1164,15 +1168,17 @@ impl<'a> Shared<'a> {
     }
 
     /// Whether a racer, between nodes, should jump from its tree to the queue: it is one of at
-    /// most [`Options::heur_jumpers`] racers that do, the queue holds at least its high band
-    /// ([`Options::heur_jump_high`]) and another racer stays on the tree. `true` makes it a
+    /// most [`Options::heuristic_pool_jumpers`] racers that do, the queue holds at least its high band
+    /// ([`Options::heuristic_pool_jump_high`]) and another racer stays on the tree. `true` makes it a
     /// jumper until [`Shared::jump_back`].
     pub(crate) fn join_pool(&self) -> bool {
-        if !self.heur_pool || self.queue_len() < self.jump_band(self.opts.heur_jump_high) {
+        if !self.heuristic_pool
+            || self.queue_len() < self.jump_band(self.opts.heuristic_pool_jump_high)
+        {
             return false;
         }
         let worker = usize::from(self.heur_worker());
-        let jumpers = self.opts.heur_jumpers;
+        let jumpers = self.opts.heuristic_pool_jumpers;
         let members = self.pool_members.load(Ordering::Acquire);
         if self.racers.saturating_sub(worker + members) <= 1 {
             return false;
@@ -1191,9 +1197,9 @@ impl<'a> Shared<'a> {
     }
 
     /// Whether a jumper with no job goes back to its tree: the queue has fallen to its low band
-    /// ([`Options::heur_jump_low`]). `true` when it left.
+    /// ([`Options::heuristic_pool_jump_low`]). `true` when it left.
     pub(crate) fn jump_back(&self) -> bool {
-        if self.queue_len() > self.jump_band(self.opts.heur_jump_low) {
+        if self.queue_len() > self.jump_band(self.opts.heuristic_pool_jump_low) {
             return false;
         }
         self.pool_jumping.fetch_sub(1, Ordering::AcqRel);
@@ -1204,7 +1210,7 @@ impl<'a> Shared<'a> {
     /// A band of the queue, a share of its capacity, as a job count (at least one for the high
     /// band's use, zero allowed for the low band's).
     fn jump_band(&self, share: f64) -> usize {
-        let capacity = self.opts.heur_queue_capacity as f64;
+        let capacity = self.opts.heuristic_queue_capacity as f64;
         (share.max(0.0) * capacity).round() as usize
     }
 
@@ -1329,8 +1335,8 @@ impl<'a> Shared<'a> {
 
     /// Whether the heuristics queue runs.
     #[inline]
-    pub(crate) fn heur_queue(&self) -> bool {
-        self.heur_queue
+    pub(crate) fn heuristic_queue(&self) -> bool {
+        self.heuristic_queue
     }
 
     /// Mark the incumbent as feasibility jump's, right after it installed it.
@@ -1353,7 +1359,7 @@ impl<'a> Shared<'a> {
     /// Whether the heuristics queue runs on a worker of its own ([`HeurTime::Thread`]).
     #[inline]
     pub(crate) fn heur_worker(&self) -> bool {
-        self.heur_queue && !self.heur_idle && !self.heur_pool
+        self.heuristic_queue && !self.heur_idle && !self.heuristic_pool
     }
 
     /// The same state for a search whose root may ask for a restart, when `on`.
@@ -1454,14 +1460,14 @@ impl<'a> Shared<'a> {
             self.work.notify_one();
         } else {
             self.heur_ready.notify_one();
-            if self.heur_pool {
+            if self.heuristic_pool {
                 self.work.notify_one();
             }
         }
     }
 
     /// Post a job worth `value` (higher is better) for heuristics; `make` builds it only when it
-    /// is kept. With a queue ([`Options::heur_queue_capacity`] above 1) the job takes an empty
+    /// is kept. With a queue ([`Options::heuristic_queue_capacity`] above 1) the job takes an empty
     /// slot or the least valuable job's, which is dropped, and a job worth no more than every one
     /// held is dropped itself ([`ValueQueue::post`]); the racer never waits. With the single slot
     /// the job is posted when the slot is empty and its lock free. `false` when the job was not
@@ -1491,16 +1497,16 @@ impl<'a> Shared<'a> {
         true
     }
 
-    /// Whether a racer should post its node's point ([`Options::heur_queue_yield`]): while the
+    /// Whether a racer should post its node's point ([`Options::heuristic_queue_post_yield`]): while the
     /// node jobs run number fewer than the gate per incumbent they installed, plus the gate.
     pub(crate) fn node_jobs_wanted(&self) -> bool {
-        let gate = self.opts.heur_queue_yield;
+        let gate = self.opts.heuristic_queue_post_yield;
         gate == 0
             || self.node_jobs_run.load(Ordering::Relaxed)
                 < gate * (self.node_jobs_paid.load(Ordering::Relaxed) + 1)
     }
 
-    /// Whether the queue wants a node job now ([`Options::heur_queue_post_below`]): it holds
+    /// Whether the queue wants a node job now ([`Options::heuristic_queue_post_below`]): it holds
     /// fewer jobs than the bound, by default one, or with the pool the workers waiting for work
     /// that no pooled node is coming for. One atomic load, taken before a racer copies its point. The
     /// single slot answers its own way ([`Shared::try_post`]).
@@ -1510,8 +1516,8 @@ impl<'a> Shared<'a> {
         }
         // With the pool, a worker without a node is a heuristics worker, so the free workers are
         // the demand: post while the queue holds fewer jobs than there are of them.
-        let below = match self.opts.heur_queue_post_below {
-            0 if self.heur_pool => self.hunger.load(Ordering::Relaxed).max(1),
+        let below = match self.opts.heuristic_queue_post_below {
+            0 if self.heuristic_pool => self.hunger.load(Ordering::Relaxed).max(1),
             0 => 1,
             n => n,
         };
@@ -1570,10 +1576,10 @@ impl<'a> Shared<'a> {
         self.heur_jobs.is_some()
     }
 
-    /// The least value a racer posts a node job at: [`Options::heur_min_value`] as log-odds, the
+    /// The least value a racer posts a node job at: [`Options::heuristic_queue_post_min_value`] as log-odds, the
     /// scale the queue's value is on.
     pub(crate) fn min_job_value(&self) -> f64 {
-        let p = self.opts.heur_min_value;
+        let p = self.opts.heuristic_queue_post_min_value;
         if p <= 0.0 {
             f64::NEG_INFINITY
         } else {
@@ -1589,11 +1595,11 @@ impl<'a> Shared<'a> {
     }
 
     /// Whether a node job could find something the last one did not
-    /// ([`Options::heur_queue_novelty`]): always with the rule off or no incumbent yet, and
+    /// ([`Options::heuristic_queue_post_novelty`]): always with the rule off or no incumbent yet, and
     /// otherwise unless the last node job found nothing against the incumbent there is now.
     pub(crate) fn node_job_novel(&self) -> bool {
         let inc = self.incumbent_key();
-        !self.opts.heur_queue_novelty
+        !self.opts.heuristic_queue_post_novelty
             || !inc.is_finite()
             || self.missed_at.load(Ordering::Relaxed) != inc.to_bits()
     }
@@ -1616,19 +1622,19 @@ impl<'a> Shared<'a> {
     /// is not coming for every one of them. A racer spares every open node but the one it works
     /// on next. The racer that takes it ends it with [`Shared::end_job`].
     fn idle_job(&self, me: usize, idle: usize) -> Option<HeurJob> {
-        if !(self.heur_idle || self.heur_pool) || !self.job_waiting() {
+        if !(self.heur_idle || self.heuristic_pool) || !self.job_waiting() {
             return None;
         }
         if self.heur_jobs.is_some() && !self.heur_posted.load(Ordering::Acquire) {
             // In the pool, node jobs go to the members the bands send unless waiting racers may
-            // take them too ([`Options::heur_pool_waiting`]): a racer on a long sub-MIP misses
+            // take them too ([`Options::heuristic_pool_waiting`]): a racer on a long sub-MIP misses
             // the nodes the tree hands out a moment later.
-            if self.heur_pool && !self.opts.heur_pool_waiting {
+            if self.heuristic_pool && !self.opts.heuristic_pool_waiting {
                 return None;
             }
             // In the pool, every racer no node is coming for works the queue; otherwise they
             // run one job at a time, as one worker would.
-            let one_at_a_time = !self.heur_pool && self.heur_running.load(Ordering::Acquire);
+            let one_at_a_time = !self.heuristic_pool && self.heur_running.load(Ordering::Acquire);
             if one_at_a_time || self.spare_nodes(me) >= idle {
                 return None;
             }
@@ -1742,9 +1748,9 @@ impl<'a> Shared<'a> {
         }
     }
 
-    /// Count one probe set of the cutoff prober ([`Options::cutoff_probing`]).
+    /// Count one probe set of the cutoff prober ([`Options::probing_cutoff`]).
     ///
-    /// [`Options::cutoff_probing`]: crate::mip::Options::cutoff_probing
+    /// [`Options::probing_cutoff`]: crate::mip::Options::probing_cutoff
     pub(crate) fn count_cutoff_probe(&self) {
         self.cutoff_probes.fetch_add(1, Ordering::Relaxed);
     }
@@ -2607,7 +2613,7 @@ impl<'a> Shared<'a> {
             }
             // In the worker pool, the first racer that waits runs the start heuristics a dedicated
             // worker would have run (the root keeps the lead busy, so another racer is waiting).
-            if self.heur_pool && self.claim_start() {
+            if self.heuristic_pool && self.claim_start() {
                 pool.side += 1;
                 pool.heur += 1;
                 break Some(Work::Start);
@@ -2741,8 +2747,11 @@ impl<'a> Shared<'a> {
                 if !self.opts.spill {
                     return None;
                 }
-                let dir = SpillDir::new(self.opts.spill_dir.as_deref(), self.opts.spill_disk_limit)
-                    .ok()?;
+                let dir = SpillDir::new(
+                    self.opts.spill_dir.as_deref(),
+                    self.opts.spill_disk_limit_mib,
+                )
+                .ok()?;
                 NodeSpillIo::start(dir)
             })
             .as_ref()

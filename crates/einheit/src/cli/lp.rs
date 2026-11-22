@@ -1182,7 +1182,7 @@ pub(crate) fn run(
         ..
     } = settings;
     let scale = opts.scale;
-    let node_shape_select = opts.node_shape_select;
+    let method_by_shape = opts.method_by_shape;
     // The interior-point method solves the model as presolve hands it over; the dual form is a
     // simplex route, so neither the pin nor the instance-adaptive route applies to it.
     let dualize = dualize && !ipm;
@@ -1238,7 +1238,7 @@ pub(crate) fn run(
         dual_pricer: selection.dual_pricer.clone().or(opts.dual_pricer),
         ..opts
     };
-    let node_route = node_shape_select.then(|| simplex::node_shape_route(&lp));
+    let node_route = method_by_shape.then(|| simplex::node_shape_route(&lp));
     // The raw-model signals are a `--stats`-only diagnostic (gated so a normal solve pays no scan).
     let shape_metrics = stats.then(|| simplex::node_shape_metrics(&lp));
     let eff_opts = match node_route {
@@ -1275,7 +1275,7 @@ pub(crate) fn run(
         // the eta-budget override chains AFTER construction so the no-flag path is untouched.
         let basis = match eta_budget {
             Some(k) => basis.eta_budget(k),
-            None if eff_opts.eta_drift_rebuild || eff_opts.eta_work_clock.is_some() => {
+            None if eff_opts.rebuild_on_drift || eff_opts.rebuild_work_clock.is_some() => {
                 basis.eta_budget(simplex::ETA_CHAIN_GUARD)
             }
             None => basis,
@@ -1802,7 +1802,7 @@ pub(crate) fn run(
         // below and nothing else.
         println!(
             "stats.slipstream={}",
-            match (slipstream, sol.slipstream_route) {
+            match (slipstream, sol.slipstream_by_size) {
                 (false, _) => 0,
                 (true, Some(false)) => 2,
                 (true, _) => 1,

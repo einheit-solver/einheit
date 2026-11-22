@@ -105,7 +105,7 @@ fn xfold_sparse_preserves_the_answer() {
 }
 
 /// **The carry takes the sparse fold, unconditionally.** This is the load-bearing half of the new
-/// carry's identity and the drift trap for `Options::xfold_sparse`: promoted on Tempo 0.9722 vs
+/// carry's identity and the drift trap for `Options::slipstream_sparse_basic_update`: promoted on Tempo 0.9722 vs
 /// null [0.9932, 1.0062], p = 0.000, at 39/39 same optimum and identical iteration counts.
 ///
 /// 80bau3b is used rather than afiro because the fold only fires on pivots whose entering FTRAN

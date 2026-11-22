@@ -45,7 +45,7 @@ const BOXED: &[&str] = &[
 fn base() -> Options {
     Options {
         presolve: PresolveMode::Off,
-        slipstream_route: false,
+        slipstream_by_size: false,
         ..Options::default()
     }
 }
@@ -102,7 +102,7 @@ fn the_sparse_collection_holds_under_devex_and_the_gather_sweep() {
     for name in ["25fv47.mps", "80bau3b.mps", "node-lp-mcsched-s0-d10.mps"] {
         let lp = load(name);
         let devex = |o: &mut Options| o.edge_weight = EdgeWeightMode::DualDevex;
-        let gather = |o: &mut Options| o.chuzr_sweep = ChuzrSweep::Gather;
+        let gather = |o: &mut Options| o.row_choice_sweep = ChuzrSweep::Gather;
         let carry = solve_arm(&lp, false, devex);
         assert_eq!(carry.status, Status::Optimal, "{name}/devex: must solve");
         assert_bit_identical(

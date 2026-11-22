@@ -1,5 +1,5 @@
 //! **The BFRT's pre-heap absorption stop — correctness gate.** With
-//! [`DualRatioConfig::g1_absorb_skip`] on, the walk-skip pre-check decides the first group's
+//! [`DualRatioConfig::absorb_first_group_before_sort`] on, the walk-skip pre-check decides the first group's
 //! absorption stop from the unsorted breakpoints — every member boxed, the group's
 //! `Σ|α|·width` in array order covering the leaving variable's step by the `1e-8` margin — and
 //! skips the heapify and the walk as the non-boxed skip does. The claim is byte-identity with the
@@ -47,14 +47,14 @@ const BOXED: &[&str] = &[
 fn base() -> Options {
     Options {
         presolve: PresolveMode::Off,
-        slipstream_route: false,
+        slipstream_by_size: false,
         ..Options::default()
     }
 }
 
 fn solve_arm(lp: &Model, on: bool, extra: impl FnOnce(&mut Options)) -> Solution {
     let mut opts = base();
-    opts.dual.ratio.g1_absorb_skip = on;
+    opts.dual.ratio.absorb_first_group_before_sort = on;
     extra(&mut opts);
     solve(lp, &opts)
 }
@@ -101,7 +101,7 @@ fn the_absorb_skip_holds_under_devex_and_the_gather_sweep() {
     for name in ["25fv47.mps", "80bau3b.mps", "node-lp-mcsched-s0-d10.mps"] {
         let lp = load(name);
         let devex = |o: &mut Options| o.edge_weight = EdgeWeightMode::DualDevex;
-        let gather = |o: &mut Options| o.chuzr_sweep = ChuzrSweep::Gather;
+        let gather = |o: &mut Options| o.row_choice_sweep = ChuzrSweep::Gather;
         let carry = solve_arm(&lp, false, devex);
         assert_eq!(carry.status, Status::Optimal, "{name}/devex: must solve");
         assert_bit_identical(

@@ -199,7 +199,7 @@ impl Default for Settings {
             phase1_auto_share: None,
             sparse_x_fold_pinned: false,
             column_driven_part_on: false,
-            slipstream: opts.slipstream_route,
+            slipstream: opts.slipstream_by_size,
             markowitz_limit: None,
             eta_budget: None,
             hyper_ftran: None,
@@ -263,8 +263,9 @@ impl Settings {
         // nothing without it. Turning the update off turns its parts off with it; a part named on
         // beside it is refused, because an arm that pins a part alone would measure the default
         // against itself.
-        if !self.opts.ft_update_column_u {
-            if self.column_driven_part_on && (self.opts.u_anchor || self.opts.adj_guard_consumption)
+        if !self.opts.column_driven_update {
+            if self.column_driven_part_on
+                && (self.opts.column_driven_anchor || self.opts.column_driven_consumption_guard)
             {
                 return Err(
                     "lp.simplex.factorization.update.column_driven: a part of the column-driven \
@@ -273,12 +274,12 @@ impl Settings {
                         .to_string(),
                 );
             }
-            self.opts.u_anchor = false;
-            self.opts.adj_guard_consumption = false;
+            self.opts.column_driven_anchor = false;
+            self.opts.column_driven_consumption_guard = false;
         }
         // The `auto` phase 1 routes by its share, which has no default to fall back on.
         match (self.phase1_auto, self.phase1_auto_share) {
-            (true, Some(share)) => self.opts.phase1_route_shift_share = Some(share),
+            (true, Some(share)) => self.opts.phase1_auto_shift_share = Some(share),
             (true, None) => {
                 return Err("lp.simplex.method.dual.phase1.use = auto routes by \
                             lp.simplex.method.dual.phase1.auto.shift_share; set the share too"
@@ -334,7 +335,7 @@ impl Settings {
         }
         // Naming a slipstream member pins what the size route would decide.
         if self.candidate_set_pinned || self.sparse_x_fold_pinned {
-            self.opts.slipstream_route = false;
+            self.opts.slipstream_by_size = false;
         }
         Ok(())
     }
@@ -823,7 +824,7 @@ pub(crate) static FLAGS: &[Flag] = &[
             name: "dual|primal|by_shape",
             choices: &[&["dual"], &["primal"], &["by_shape"]],
             set: |s, v| {
-                s.opts.node_shape_select = v == "by_shape";
+                s.opts.method_by_shape = v == "by_shape";
                 match v {
                     "dual" => s.opts.driver = simplex::Driver::Dual,
                     "primal" => s.opts.driver = simplex::Driver::Primal,
@@ -835,7 +836,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         negate: None,
         default: |s| {
             Some(
-                if s.opts.node_shape_select {
+                if s.opts.method_by_shape {
                     "by_shape"
                 } else if s.opts.driver == simplex::Driver::Primal {
                     "primal"
@@ -1474,7 +1475,7 @@ pub(crate) static FLAGS: &[Flag] = &[
             name: "N",
             choices: &[],
             set: |s, v| {
-                s.opts.dual.dse.max_rechoose_per_m = Some(positive_int(v)?);
+                s.opts.dual.dse.max_rechoose_per_row = Some(positive_int(v)?);
                 Ok(())
             },
         },
@@ -1484,7 +1485,7 @@ pub(crate) static FLAGS: &[Flag] = &[
                 .opts
                 .dual
                 .dse
-                .max_rechoose_per_m
+                .max_rechoose_per_row
                 .unwrap_or(simplex::DSE_MAX_RECHOOSE_PER_M);
             Some(n.to_string())
         },
@@ -1578,7 +1579,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         Some("lp.simplex.method.dual.pricing.steepest.sweep_sparse"),
         group::DSE,
         "Update only the weights on the entering column's support instead of all rows",
-        opts.dse_sweep_sparse
+        opts.steepest_sweep_sparse
     ),
     // ------------------------------------------------------------------------------ Ratio test
     toggle!(
@@ -1656,14 +1657,14 @@ pub(crate) static FLAGS: &[Flag] = &[
         Some("lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort"),
         group::RATIO,
         "Decide the first breakpoint group's absorption stop before sorting the breakpoints",
-        opts.dual.ratio.g1_absorb_skip
+        opts.dual.ratio.absorb_first_group_before_sort
     ),
     toggle!(
         "bfrt-flip-sparse",
         Some("lp.simplex.method.dual.ratio_test.flip_sparse"),
         group::RATIO,
         "Solve for the bound flips' effect sparsely instead of with a dense solve",
-        opts.bfrt_flip_sparse
+        opts.long_step_flip_sparse
     ),
     toggle!(
         "dual-absorb-crossings",
@@ -1755,7 +1756,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         Some("lp.simplex.method.dual.perturbation.on_boundflip_phase1"),
         group::PERTURB,
         "Also perturb on the bound-flip phase-1 path",
-        opts.dual.perturb_bound_flip
+        opts.dual.perturb_on_boundflip_phase1
     ),
     toggle!(
         "dual-perturb-before-phase1",
@@ -1806,7 +1807,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         group::PHASE1,
         "How early bound-flip phase 1 abandons a degenerate loop for the cost-shift \
          fallback",
-        opts.phase1_strategy,
+        opts.boundflip_pace,
         [
             "conservative" => simplex::Phase1Strategy::Conservative,
             "adaptive" => simplex::Phase1Strategy::Adaptive,
@@ -1824,14 +1825,14 @@ pub(crate) static FLAGS: &[Flag] = &[
         Some("lp.simplex.method.dual.phase1.boundflip.seat_resync"),
         group::PHASE1,
         "Resynchronize the basic solution when phase 1 reseats its synthetic bounds",
-        opts.phase1_seat_resync
+        opts.boundflip_seat_resync
     ),
     toggle!(
         "phase1-strip-recompute",
         Some("lp.simplex.method.dual.phase1.costshift.strip_recompute"),
         group::PHASE1,
         "Recompute the reduced costs after a phase-1 round strips its cost shifts",
-        opts.phase1_strip_recompute
+        opts.costshift_strip_recompute
     ),
     toggle!(
         "phase1-pace-check",
@@ -1874,7 +1875,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         Some("lp.simplex.method.dual.phase1.costshift.strip"),
         group::PHASE1,
         "Strip cost-shift phase 1's shifts on the dual side before the primal cleanup",
-        opts.costshift_dual_strip
+        opts.costshift_strip
     ),
     // ----------------------------------------------------------------------------------- CHUZR
     toggle!(
@@ -1912,9 +1913,10 @@ pub(crate) static FLAGS: &[Flag] = &[
             set: |s, v| {
                 let defaults = simplex::Options::default();
                 s.slipstream = v != "off";
-                s.opts.chuzr_set = s.slipstream || defaults.chuzr_set;
-                s.opts.xfold_sparse = s.slipstream || defaults.xfold_sparse;
-                s.opts.slipstream_route = v == "by_size";
+                s.opts.slipstream_candidate_set = s.slipstream || defaults.slipstream_candidate_set;
+                s.opts.slipstream_sparse_basic_update =
+                    s.slipstream || defaults.slipstream_sparse_basic_update;
+                s.opts.slipstream_by_size = v == "by_size";
                 Ok(())
             },
         },
@@ -1923,7 +1925,7 @@ pub(crate) static FLAGS: &[Flag] = &[
             Some(
                 if !s.slipstream {
                     "off"
-                } else if s.opts.slipstream_route {
+                } else if s.opts.slipstream_by_size {
                     "by_size"
                 } else {
                     "always"
@@ -1945,7 +1947,7 @@ pub(crate) static FLAGS: &[Flag] = &[
             set: |s, v| {
                 s.candidate_set_pinned = v != "auto";
                 if s.candidate_set_pinned {
-                    s.opts.chuzr_set = v == "on";
+                    s.opts.slipstream_candidate_set = v == "on";
                 }
                 Ok(())
             },
@@ -1953,7 +1955,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         negate: None,
         default: |s| {
             Some(if s.candidate_set_pinned {
-                on_off(s.opts.chuzr_set)
+                on_off(s.opts.slipstream_candidate_set)
             } else {
                 "auto".to_string()
             })
@@ -1972,7 +1974,7 @@ pub(crate) static FLAGS: &[Flag] = &[
             set: |s, v| {
                 s.sparse_x_fold_pinned = v != "auto";
                 if s.sparse_x_fold_pinned {
-                    s.opts.xfold_sparse = v == "on";
+                    s.opts.slipstream_sparse_basic_update = v == "on";
                 }
                 Ok(())
             },
@@ -1980,7 +1982,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         negate: None,
         default: |s| {
             Some(if s.sparse_x_fold_pinned {
-                on_off(s.opts.xfold_sparse)
+                on_off(s.opts.slipstream_sparse_basic_update)
             } else {
                 "auto".to_string()
             })
@@ -1991,14 +1993,14 @@ pub(crate) static FLAGS: &[Flag] = &[
         Some("lp.simplex.method.dual.row_choice.cutoff_list"),
         group::CHUZR,
         "Keep a merit-cutoff list of leaving-row candidates instead of sweeping every row",
-        opts.chuzr_cutoff_list
+        opts.row_choice_cutoff_list
     ),
     toggle!(
         "chuzr-list-lean",
         Some("lp.simplex.method.dual.row_choice.lean_list"),
         group::CHUZR,
         "The lean cutoff list: epoch refreshes, ties by lowest index, a sorted reserve",
-        opts.chuzr_list_lean
+        opts.row_choice_lean_list
     ),
     choice!(
         "chuzr-sweep",
@@ -2006,7 +2008,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         group::CHUZR,
         "How the full leaving-row sweep reads infeasibilities: maintained, or gathered \
          each pass",
-        opts.chuzr_sweep,
+        opts.row_choice_sweep,
         [
             "gather" => simplex::ChuzrSweep::Gather,
             "maintained" => simplex::ChuzrSweep::Maintained,
@@ -2074,7 +2076,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         group::FACTOR,
         "Rebuild the factorization when the periodic x_B resync measures drift above the quiet \
          bar, and raise the eta-count cap to a memory guard",
-        opts.eta_drift_rebuild
+        opts.rebuild_on_drift
     ),
     toggle!(
         "",
@@ -2082,7 +2084,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         group::FACTOR,
         "Run an eta chain past the count budget while the update part's solve work since the \
          last rebuild is below the rebuild's own cost, up to a memory guard",
-        opts.amortized_clock
+        opts.rebuild_amortized_clock
     ),
     Flag {
         long: "",
@@ -2095,7 +2097,7 @@ pub(crate) static FLAGS: &[Flag] = &[
             name: "RHO|off",
             choices: &[],
             set: |s, v| {
-                s.opts.eta_work_clock = if v.eq_ignore_ascii_case("off") {
+                s.opts.rebuild_work_clock = if v.eq_ignore_ascii_case("off") {
                     None
                 } else {
                     Some(positive_finite(v).map_err(|e| format!("{e}, or `off`"))?)
@@ -2104,7 +2106,7 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| Some(opt_f64_str(s.opts.eta_work_clock)),
+        default: |s| Some(opt_f64_str(s.opts.rebuild_work_clock)),
     },
     Flag {
         long: "eta-budget",
@@ -2211,7 +2213,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         group::FACTOR,
         "Column-driven delete bookkeeping in the factor update; `false` also turns off its anchored \
          store and its consumption guard",
-        opts.ft_update_column_u
+        opts.column_driven_update
     ),
     Flag {
         long: "adj-guard-consumption",
@@ -2220,11 +2222,11 @@ pub(crate) static FLAGS: &[Flag] = &[
         help: "The consumption-aware adjacency guard of the column-driven update",
         common: false,
         shape: Shape::Switch(|s| {
-            s.opts.adj_guard_consumption = true;
+            s.opts.column_driven_consumption_guard = true;
             s.column_driven_part_on = true;
         }),
-        negate: Some(|s| s.opts.adj_guard_consumption = false),
-        default: |s| Some(on_off(s.opts.adj_guard_consumption)),
+        negate: Some(|s| s.opts.column_driven_consumption_guard = false),
+        default: |s| Some(on_off(s.opts.column_driven_consumption_guard)),
     },
     Flag {
         long: "adj-guard-num",
@@ -2279,25 +2281,25 @@ pub(crate) static FLAGS: &[Flag] = &[
         help: "The anchored column store of the column-driven update",
         common: false,
         shape: Shape::Switch(|s| {
-            s.opts.u_anchor = true;
+            s.opts.column_driven_anchor = true;
             s.column_driven_part_on = true;
         }),
-        negate: Some(|s| s.opts.u_anchor = false),
-        default: |s| Some(on_off(s.opts.u_anchor)),
+        negate: Some(|s| s.opts.column_driven_anchor = false),
+        default: |s| Some(on_off(s.opts.column_driven_anchor)),
     },
     toggle!(
         "ft-shift-rides-elim",
         Some("lp.simplex.factorization.shift_in_elimination"),
         group::FACTOR,
         "Append the shifted row from the elimination's own pass instead of a second gather",
-        opts.ft_shift_rides_elim
+        opts.shift_in_elimination
     ),
     toggle!(
         "u-back-colscatter",
         Some("lp.simplex.factorization.u_back_column_scatter"),
         group::FACTOR,
         "Column-scatter back-solve with U",
-        opts.u_back_colscatter
+        opts.u_back_column_scatter
     ),
     Flag {
         long: "u-row-growth",
@@ -2412,14 +2414,14 @@ pub(crate) static FLAGS: &[Flag] = &[
         Some("lp.simplex.solves.density_sampling"),
         group::SOLVES,
         "Feed that density estimate from a sample of every dense solve",
-        opts.col_obs_sampled
+        opts.density_sampling
     ),
     toggle!(
         "drift-check-alpha",
         Some("lp.simplex.solves.drift_check"),
         group::SOLVES,
         "Detect numerical drift by comparing the pivot computed row-wise and column-wise",
-        opts.drift_check_alpha
+        opts.drift_check
     ),
     Flag {
         long: "hyper-ftran",
@@ -2575,14 +2577,18 @@ pub(crate) static FLAGS: &[Flag] = &[
                 } else {
                     v
                 };
-                s.opts.xb_resync_margin = Some(parse(v, "a positive integer, or `off`")?);
+                s.opts.resync_margin_pivots = Some(parse(v, "a positive integer, or `off`")?);
                 Ok(())
             },
         },
         negate: None,
         default: |s| {
             Some(
-                match s.opts.xb_resync_margin.unwrap_or(simplex::XB_RESYNC_MARGIN) {
+                match s
+                    .opts
+                    .resync_margin_pivots
+                    .unwrap_or(simplex::XB_RESYNC_MARGIN)
+                {
                     0 => "off".to_string(),
                     k => k.to_string(),
                 },
@@ -2604,14 +2610,18 @@ pub(crate) static FLAGS: &[Flag] = &[
                 } else {
                     v
                 };
-                s.opts.xb_resync_period = Some(parse(v, "a positive integer, or `off`")?);
+                s.opts.resync_period_pivots = Some(parse(v, "a positive integer, or `off`")?);
                 Ok(())
             },
         },
         negate: None,
         default: |s| {
             Some(
-                match s.opts.xb_resync_period.unwrap_or(simplex::XB_RESYNC_PERIOD) {
+                match s
+                    .opts
+                    .resync_period_pivots
+                    .unwrap_or(simplex::XB_RESYNC_PERIOD)
+                {
                     0 => "off".to_string(),
                     k => k.to_string(),
                 },
@@ -2623,14 +2633,14 @@ pub(crate) static FLAGS: &[Flag] = &[
         Some("lp.simplex.resync.margin.adaptive"),
         group::RESYNC,
         "Fire the long-chain resync on the drift its last firing corrected, not on position",
-        opts.xb_resync_adaptive
+        opts.resync_margin_adaptive
     ),
     toggle!(
         "xb-periodic-adaptive",
         Some("lp.simplex.resync.period.adaptive"),
         group::RESYNC,
         "The same rule for the periodic resync",
-        opts.xb_periodic_adaptive
+        opts.resync_period_adaptive
     ),
     Flag {
         long: "xb-adaptive-quiet-fraction",
@@ -2642,7 +2652,7 @@ pub(crate) static FLAGS: &[Flag] = &[
             name: "F",
             choices: &[],
             set: |s, v| {
-                s.opts.xb_adaptive_quiet_fraction = Some(positive_finite(v)?);
+                s.opts.resync_quiet_share = Some(positive_finite(v)?);
                 Ok(())
             },
         },
@@ -2650,7 +2660,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         default: |s| {
             let f = s
                 .opts
-                .xb_adaptive_quiet_fraction
+                .resync_quiet_share
                 .unwrap_or(simplex::XB_ADAPTIVE_QUIET_FRACTION);
             Some(format!("{f:?}"))
         },
@@ -2665,7 +2675,7 @@ pub(crate) static FLAGS: &[Flag] = &[
             name: "N",
             choices: &[],
             set: |s, v| {
-                s.opts.xb_adaptive_skip_cap = Some(parse(v, "a non-negative integer")?);
+                s.opts.resync_skip_cap = Some(parse(v, "a non-negative integer")?);
                 Ok(())
             },
         },
@@ -2673,7 +2683,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         default: |s| {
             Some(
                 s.opts
-                    .xb_adaptive_skip_cap
+                    .resync_skip_cap
                     .unwrap_or(simplex::XB_ADAPTIVE_SKIP_CAP)
                     .to_string(),
             )
@@ -3531,7 +3541,11 @@ mod tests {
             "lp.simplex.method.dual.slipstream.candidate_set=off",
         ])
         .unwrap();
-        assert!(!s.opts.chuzr_set && s.opts.xfold_sparse && s.candidate_set_pinned);
+        assert!(
+            !s.opts.slipstream_candidate_set
+                && s.opts.slipstream_sparse_basic_update
+                && s.candidate_set_pinned
+        );
         let s = parse(&[
             "m.mps",
             "--set",
@@ -3540,7 +3554,7 @@ mod tests {
             "lp.simplex.method.dual.slipstream.mode=by_size",
         ])
         .unwrap();
-        assert!(s.opts.chuzr_set);
+        assert!(s.opts.slipstream_candidate_set);
     }
 
     /// Every occurrence of a repeated `--set` is replayed at its own position: the first must

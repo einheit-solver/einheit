@@ -372,7 +372,7 @@ fn gate2_dual_bland_anticycling_terminates_at_optimum() {
                     // ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve): the perturbed handoff re-routes afiro so the natural path takes
                     // MORE pivots than forced Bland (16 vs 15) — pinned to the pre-flip carry, as
                     // BFRT is, so this gate keeps judging the Bland branch and nothing else.
-                    perturb_bound_flip: false,
+                    perturb_on_boundflip_phase1: false,
                     ..DualConfig::default()
                 },
                 ..Options::default()
@@ -400,7 +400,7 @@ fn gate2_dual_bland_anticycling_terminates_at_optimum() {
                     // ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve): the perturbed handoff re-routes afiro so the natural path takes
                     // MORE pivots than forced Bland (16 vs 15) — pinned to the pre-flip carry, as
                     // BFRT is, so this gate keeps judging the Bland branch and nothing else.
-                    perturb_bound_flip: false,
+                    perturb_on_boundflip_phase1: false,
                     ..DualConfig::default()
                 },
                 ..Options::default()

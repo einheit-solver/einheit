@@ -1,4 +1,4 @@
-//! **The anchored column store — correctness gate.** With [`Options::u_anchor`] on, the
+//! **The anchored column store — correctness gate.** With [`Options::column_driven_anchor`] on, the
 //! maintained `u_col_adj` labels its per-column lists by **base row id** (the row's *anchor*, which
 //! the bump permutation never moves) instead of by U-position, drops the sorted-order invariant, and
 //! deletes by swap-with-last. The FT commit's class-3 relabel sweep then has nothing to rewrite and
@@ -42,7 +42,7 @@ use einheit::model::mps::parse_mps;
 fn solve_arm(lp: &Model, anchor: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
-        u_anchor: anchor,
+        column_driven_anchor: anchor,
         ft_scheme_packed: false,
         ..Options::default()
     };
@@ -169,7 +169,7 @@ fn assert_bits_equal(on: &[f64], off: &[f64], what: &str) {
 /// and the driver rejects the orphan form, so gating anything else would measure a config the solver
 /// refuses to run.
 fn banded_chain(m: usize, anchor: bool) -> SparseLu {
-    let mut lu = SparseLu::new(m).u_anchor(anchor);
+    let mut lu = SparseLu::new(m).column_driven_anchor(anchor);
     lu.set_ft_update_column_u(true);
     assert!(lu.refactorize(&banded_basis(m)), "banded basis nonsingular");
     for (leaving, spread) in [(6usize, 20usize), (19, 11), (33, 7), (41, 4), (10, 25)] {
@@ -230,7 +230,7 @@ fn anchor_fires_and_is_bit_identical_through_an_ft_chain() {
 fn anchor_is_bit_identical_under_the_colscatter_consumer() {
     let m = 48;
     let mk = |anchor: bool| {
-        let mut lu = SparseLu::new(m).u_anchor(anchor);
+        let mut lu = SparseLu::new(m).column_driven_anchor(anchor);
         lu.set_ft_update_column_u(true);
         lu.set_u_back_colscatter(true);
         assert!(lu.refactorize(&banded_basis(m)), "banded basis nonsingular");
@@ -315,7 +315,7 @@ fn anchor_matches_from_scratch_refactorize_through_forced_repivot_chains() {
         let m = 40 + rng.below(20) as usize;
         let b = sparse_basis(&mut rng, m);
 
-        let mut lu = SparseLu::new(m).u_anchor(true);
+        let mut lu = SparseLu::new(m).column_driven_anchor(true);
         lu.set_ft_update_column_u(true);
         assert!(lu.refactorize(&b), "LU nonsingular");
         let mut bp = DenseBasis::zeros(m);
@@ -423,10 +423,10 @@ fn anchor_is_bit_identical_on_a_hard_instance() {
         let lp = parse_mps(&fixture(name)).expect("parse hard fixture");
         let opts_off = Options {
             presolve: PresolveMode::On,
-            // PIN IT. Since the flip, a bare `Options::default()` carries `u_anchor: true`, so an
+            // PIN IT. Since the flip, a bare `Options::default()` carries `column_driven_anchor: true`, so an
             // unpinned carry arm would be the LEVER and this gate would compare the lever against
             // itself — a vacuous pass on the one assertion that proves bit-identity.
-            u_anchor: false,
+            column_driven_anchor: false,
             // …and pin the carry FT scheme, per
             // ADR 0074 (the packed FT-update scheme is the shipped default): the default update is
             // the packed scheme, which never touches the anchored store, so unpinned arms compare
@@ -437,7 +437,7 @@ fn anchor_is_bit_identical_on_a_hard_instance() {
             ..Options::default()
         };
         let opts_on = Options {
-            u_anchor: true,
+            column_driven_anchor: true,
             ..opts_off.clone()
         };
         let off = solve(&lp, &opts_off);

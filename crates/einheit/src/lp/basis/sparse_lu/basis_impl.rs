@@ -552,13 +552,13 @@ impl Basis for SparseLu {
         if self.drift_rebuild.get() {
             return true;
         }
-        // the amortized clock (`Options::amortized_clock`) defers the count budget while the
+        // the amortized clock (`Options::rebuild_amortized_clock`) defers the count budget while the
         // forward solves' work in the update part is still below the rebuild's own, up to the
         // memory guard: it only ever lengthens a chain the budget would cut. Disarmed on the carry.
         if chain >= self.eta_budget.get() {
             // only the packed scheme's forward solves tick the update part, so another scheme
             // keeps the fixed budget.
-            if !self.amortized_clock.get()
+            if !self.rebuild_amortized_clock.get()
                 || !matches!(self.ft_scheme, FtScheme::Packed)
                 || chain >= ETA_CHAIN_GUARD
                 || self.update_ticks.get() >= self.build_ticks.get()
@@ -569,7 +569,7 @@ impl Basis for SparseLu {
                 return true;
             }
         }
-        // the eta-walk work clock (`Options::eta_work_clock`): the nodes the solves' reaches
+        // the eta-walk work clock (`Options::rebuild_work_clock`): the nodes the solves' reaches
         // have visited since the rebuild against the fresh factor's fill — both sides of the
         // trade in deterministic counts, one constant. Disarmed (`None`) on the carry.
         // `base_fill` is the off-diagonal fill (zero on a slack basis), so the factor's work is
@@ -617,7 +617,7 @@ impl Basis for SparseLu {
     }
 
     fn set_amortized_clock_hint(&self, on: bool) {
-        self.amortized_clock.set(on);
+        self.rebuild_amortized_clock.set(on);
     }
 
     fn amortized_clock_refactorizes(&self) -> u64 {
@@ -665,7 +665,7 @@ impl Basis for SparseLu {
         let tick = self.col_obs_tick.get().wrapping_add(1);
         self.col_obs_tick.set(tick);
 
-        if self.col_obs_sampled {
+        if self.density_sampling {
             // Stride in SPACE: every call, a `1/K_COL_OBS_STRIDE` sample of the result, with the
             // phase rotated by the tick so consecutive observations never sample the same residue
             // class (a basis permutation can leave structure on a fixed stride; rotating removes
@@ -703,7 +703,7 @@ impl Basis for SparseLu {
     }
 
     fn set_col_obs_sampled(&mut self, on: bool) {
-        self.col_obs_sampled = on;
+        self.density_sampling = on;
     }
 
     fn col_obs_feed_count(&self) -> u64 {
@@ -711,7 +711,7 @@ impl Basis for SparseLu {
     }
 
     fn set_u_back_colscatter(&mut self, on: bool) {
-        self.u_back_colscatter = on;
+        self.u_back_column_scatter = on;
     }
 
     fn set_ft_scheme_append(&mut self, on: bool) {
@@ -740,19 +740,19 @@ impl Basis for SparseLu {
     }
 
     fn set_ft_update_column_u(&mut self, on: bool) {
-        self.ft_update_column_u = on;
+        self.column_driven_update = on;
     }
 
     fn set_adj_guard_consumption(&mut self, on: bool) {
-        self.adj_guard_consumption = on;
+        self.column_driven_consumption_guard = on;
     }
 
     fn set_u_anchor(&mut self, on: bool) {
-        self.u_anchor = on;
+        self.column_driven_anchor = on;
     }
 
     fn set_ft_shift_rides_elim(&mut self, on: bool) {
-        self.ft_shift_rides_elim = on;
+        self.shift_in_elimination = on;
     }
 
     fn anchor_update_count(&self) -> u64 {

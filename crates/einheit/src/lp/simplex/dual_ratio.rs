@@ -20,7 +20,7 @@ use super::*;
 // heap-always ABBA cell read 1.13). Both arms are bit-identical in output, so this only routes
 // wall cost.
 const K_BFRT_HEAP_FRAC_MAX: f64 = 0.25;
-/// The pre-heap absorption stop's coverage margin ([`DualRatioConfig::g1_absorb_skip`]): the
+/// The pre-heap absorption stop's coverage margin ([`DualRatioConfig::absorb_first_group_before_sort`]): the
 /// first group's `Σ |α|·width` summed in array order must cover `total_delta` by this relative
 /// amount before the stop is decided without the walk, so the walk's own sorted-order sum —
 /// which differs from it by at most the reordering error, under `k·ε` ≈ `1e-11` at a hundred
@@ -840,7 +840,7 @@ impl<'a> Solver<'a> {
         // stop below while every member seen is boxed: once a non-boxed member is seen the stop
         // is not asked, so the sum is only ever read over an all-boxed group, member for member
         // the sum a second pass would take.
-        let absorb_on = self.core.opts.dual.ratio.g1_absorb_skip;
+        let absorb_on = self.core.opts.dual.ratio.absorb_first_group_before_sort;
         let mut g1_end = 0usize;
         let mut g1_nonboxed = false;
         let mut g1_absorb = 0.0_f64;
@@ -857,7 +857,7 @@ impl<'a> Solver<'a> {
             }
         }
         let g1_skip = !cfg!(debug_assertions) && g1_nonboxed;
-        // **The first group's absorption stop, before the heap** (`g1_absorb_skip`, default
+        // **The first group's absorption stop, before the heap** (`absorb_first_group_before_sort`, default
         // on): with every member boxed, the walk stops at this group iff the group's
         // `Σ |α|·width` (summed in sorted order, from zero absorbed) covers `total_delta`; the
         // same sum in array order (taken in the pass above) decides it whenever it covers by the
@@ -1374,7 +1374,7 @@ impl<'a> Solver<'a> {
         // the support instead of `0..m`. Falls back to the dense path when the routing declines, so
         // the carry shape is reachable and unchanged.
         let route_sparse = self.core.opts.ftran_col_routing
-            && self.core.bfrt_flip_sparse
+            && self.core.long_step_flip_sparse
             && self.core.basis_fact.col_route_sparse(touched.len());
         let mut col_bfrt = std::mem::take(&mut self.core.bfrt_col);
         if route_sparse {

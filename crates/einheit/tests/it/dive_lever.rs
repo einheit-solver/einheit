@@ -23,7 +23,7 @@ fn dive_on() -> mip::Options {
         // The heuristics queue off: on it the dive runs beside the racers, and whether a racer
         // takes the root's point before the tree closes the cover is a race; these tests are
         // about the dive itself.
-        heur_queue: false,
+        heuristic_queue: false,
         // The closed-root phase off: with no root point it would find the incumbent the dive is
         // measured on.
         closed_root: false,
@@ -123,7 +123,7 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
         // The pump off too: on by default, it would supply a root point.
         pumps: vec![],
         root_cuts: false,
-        heur_queue: false,
+        heuristic_queue: false,
         // The closed-root phase off: this arm is the tree alone.
         closed_root: false,
         ..mip::Options::default()
@@ -148,7 +148,7 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
             // The pump off too: on by default, it would supply a root point.
             pumps: vec![],
             root_cuts: false,
-            heur_queue: false,
+            heuristic_queue: false,
             // One racer: with several the search ended once at its node limit before the dive's
             // incumbent was banked, under the parallel suite's load, and what this test pins
             // does not need a race.

@@ -520,7 +520,7 @@ pub trait Basis {
 
     /// Ask for a rebuild before the next pivot on evidence the factorization cannot see itself —
     /// the driver's periodic `x_B` resync measuring drift above the quiet bar
-    /// (`Options::eta_drift_rebuild`). Cleared by the refactorize it causes. Nothing for a
+    /// (`Options::rebuild_on_drift`). Cleared by the refactorize it causes. Nothing for a
     /// factorization without an eta chain.
     fn request_refactorize(&self) {}
 
@@ -528,7 +528,7 @@ pub trait Basis {
     /// memory guard when the drift-triggered rebuild is armed; `None` leaves it where it is.
     fn set_eta_budget_hint(&self, _k: Option<usize>) {}
 
-    /// Arm the eta-walk work clock (`Options::eta_work_clock`): rebuild once the solves' visited
+    /// Arm the eta-walk work clock (`Options::rebuild_work_clock`): rebuild once the solves' visited
     /// nodes since the last rebuild exceed `rho` times the fresh factor's nonzeros (its fill plus
     /// the `m` diagonal entries). `None` disarms.
     /// Nothing for a factorization without the clock.
@@ -539,7 +539,7 @@ pub trait Basis {
         0
     }
 
-    /// Arm the amortized refactorize clock (`Options::amortized_clock`): rebuild when the forward
+    /// Arm the amortized refactorize clock (`Options::rebuild_amortized_clock`): rebuild when the forward
     /// solves' work in the update part of the factor reaches the rebuild's own work. A no-op for a
     /// basis without update-part tick counts.
     fn set_amortized_clock_hint(&self, _on: bool) {}
@@ -859,13 +859,13 @@ pub trait Basis {
 
     /// How many FT commits the consumption-aware guard patched where the shipped `× 3` guard would
     /// have declined (the paired config's firing counter). Defaults to `0` (the default guard, and
-    /// any factorization without the guard); `> 0` only when the paired `ft_update_column_u +
-    /// adj_guard_consumption` config actually rescued a wide bump. Surfaced on
+    /// any factorization without the guard); `> 0` only when the paired `column_driven_update +
+    /// column_driven_consumption_guard` config actually rescued a wide bump. Surfaced on
     /// [`Solution::adj_guard_relaxed_patches`](crate::lp::solution::Solution).
     // How many FT commits the consumption-aware guard patched where the shipped `× 3`
     // guard would have declined (the paired-config non-vacuity observable). Defaults to `0` (the
     // carry, and any factorization without the guard); `> 0` only when the paired
-    // `ft_update_column_u + adj_guard_consumption` config actually rescued a wide bump. Surfaced on
+    // `column_driven_update + column_driven_consumption_guard` config actually rescued a wide bump. Surfaced on
     // [`Solution::adj_guard_relaxed_patches`](crate::lp::solution::Solution).
     fn adj_guard_relaxed_count(&self) -> u64 {
         0

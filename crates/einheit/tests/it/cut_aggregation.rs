@@ -1,5 +1,5 @@
 //! Aggregated c-MIR's correctness gate ([`einheit::mip::cuts::aggregate`],
-//! [`mip::Options::cut_aggregation`]):
+//! [`mip::Options::aggregation_cuts`]):
 //!
 //! 1. **No feasible point is ever removed.** On small random fixed-charge flow models (flows
 //!    bounded by binary arcs through variable-bound rows, node balance rows, a budget row over the
@@ -197,7 +197,7 @@ fn open_loop(rules: AggregationRules) -> RootCutParams<'static> {
         aggregation: true,
         aggregation_rules: rules,
         max_rounds: 50,
-        pool_nnz_share: f64::INFINITY,
+        pool_share: f64::INFINITY,
         tailoff: 0.0,
         ..RootCutParams::default()
     }
@@ -337,8 +337,8 @@ fn the_search_with_aggregated_cuts_proves_the_enumerated_optimum() {
                 &mip::Options {
                     racers,
                     root_cuts: true,
-                    cut_aggregation: true,
-                    cut_aggregation_rules: rules,
+                    aggregation_cuts: true,
+                    aggregation_rules: rules,
                     // Far above any model here: a cut that removes the optimum's subtree makes
                     // the search end on a wrong value, and this keeps a runaway from hanging.
                     node_limit: Some(50_000),
@@ -451,8 +451,8 @@ fn the_search_on_networks_under_the_signed_rules_proves_the_enumerated_optimum()
                 &mip::Options {
                     racers,
                     root_cuts: true,
-                    cut_aggregation: true,
-                    cut_aggregation_rules: AggregationRules::Signed,
+                    aggregation_cuts: true,
+                    aggregation_rules: AggregationRules::Signed,
                     node_limit: Some(50_000),
                     ..mip::Options::default()
                 }

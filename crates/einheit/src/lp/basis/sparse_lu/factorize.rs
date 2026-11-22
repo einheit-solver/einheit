@@ -4252,7 +4252,7 @@ impl SparseLu {
         // (an entry 60, a row 80), storing the factor (an entry 80) and finishing it (a row 80,
         // an entry 60), the `m` diagonal entries counted as factor entries; the bump's search and
         // elimination are not ticked. No update work is spent on the fresh factor yet.
-        if self.amortized_clock.get() {
+        if self.rebuild_amortized_clock.get() {
             let basis_nnz: usize = (0..m)
                 .map(|i| match cols.column_slices(i) {
                     Some((ix, _)) => ix.len(),

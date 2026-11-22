@@ -1,4 +1,4 @@
-//! **x_B resync-margin seam — correctness gate.** The `xb_resync_margin` Option seam
+//! **x_B resync-margin seam — correctness gate.** The `resync_margin_pivots` Option seam
 //! (`lp.simplex.resync.margin.pivots = N`) overrides `XB_RESYNC_MARGIN` (**10** since ADR 0028 — cut the x_B resync margin 50 → 10 — so 50 reaches the
 //! pre-flip carry): the long-chain guard recomputes the basic values from scratch on every pivot
 //! whose eta count is within `margin` of the eta budget.
@@ -77,7 +77,7 @@ const GUARD_FIRING_ROWS: usize = 800;
 fn solve_at(lp: &Model, margin: Option<usize>) -> einheit::lp::solution::Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
-        xb_resync_margin: margin,
+        resync_margin_pivots: margin,
         ..Options::default()
     };
     solve(lp, &opts)

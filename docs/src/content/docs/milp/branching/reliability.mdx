@@ -95,7 +95,7 @@ its pseudocosts. Where the pseudocosts tie, as on a model without an objective, 
 branchings were cut off more often is chosen. <B k="path">path change</B>: off, the score is the
 pseudocosts alone.
 
-### `sb_parallel_root` <B k="off">false</B> · `mip.branching.reliability.parallel_root=true|false`
+### `strong_branching_parallel_root` <B k="off">false</B> · `mip.branching.reliability.parallel_root=true|false`
 
 At the root, the other racers are waiting for the first nodes. With this on, the lead posts the
 probes of every unreliable column, the waiting racers solve them on their own LP handles, and the
@@ -135,7 +135,7 @@ rule.
     )
     ```
 
-    `sb_parallel_root` is not available from Python.
+    `strong_branching_parallel_root` is not available from Python.
   </TabItem>
 </Tabs>
 

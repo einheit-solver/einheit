@@ -175,20 +175,20 @@ pub enum ReoptForm {
 }
 
 /// **How the node-shape selector routed this solve.** Surfaced on [`Solution::node_shape_route`];
-/// the observable of [`node_shape_select`](crate::lp::simplex::Options::node_shape_select). `Off`
+/// the observable of [`method_by_shape`](crate::lp::simplex::Options::method_by_shape). `Off`
 /// when the selector was not armed (the shipped default); `Carry` / `Crash` name which whole
 /// configuration the detector chose when it was. The correctness test reads it two ways: `Crash`
 /// must fire on network-like fixtures, and it must be `Carry` on every non-network shape.
 // **increment 2 — how the node-shape selector routed this solve.** Surfaced on
 // [`Solution::node_shape_route`]; the non-vacuity / carry-tax observable of
-// [`node_shape_select`](crate::lp::simplex::Options::node_shape_select). `Off` when the selector was
+// [`method_by_shape`](crate::lp::simplex::Options::method_by_shape). `Off` when the selector was
 // not armed (the shipped default); `Carry` / `Crash` name which whole configuration the detector
 // chose when it was. The correctness gate reads it two ways: `Crash` must fire on network-like
 // fixtures (non-vacuity), and it MUST be `Carry` on every non-network shape (the carry-tax guard —
 // a `Crash` route on a Sprint/Cruise instance would be a false-positive tax).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NodeShapeRoute {
-    /// The selector was not armed (`node_shape_select == false`) — the shipped default; the solve ran
+    /// The selector was not armed (`method_by_shape == false`) — the shipped default; the solve ran
     /// whatever composition `Options` named, exactly as before.
     #[default]
     Off,
@@ -275,14 +275,14 @@ pub struct Solution {
     /// Refactorizes the periodic `x_B` resync's measured drift asked for (the drift-triggered
     /// rebuild, off by default): each is one rebuild the count budget would otherwise have timed.
     pub drift_refactorizes: u64,
-    /// Refactorizes the eta-walk work clock ordered ([`Options::eta_work_clock`]); `0` by default.
+    /// Refactorizes the eta-walk work clock ordered ([`Options::rebuild_work_clock`]); `0` by default.
     ///
-    /// [`Options::eta_work_clock`]: crate::lp::simplex::Options::eta_work_clock
-    // Refactorizes the eta-walk work clock ordered ([`Options::eta_work_clock`]); `0` on the carry.
+    /// [`Options::rebuild_work_clock`]: crate::lp::simplex::Options::rebuild_work_clock
+    // Refactorizes the eta-walk work clock ordered ([`Options::rebuild_work_clock`]); `0` on the carry.
     pub work_clock_refactorizes: u64,
-    /// Refactorizes the amortized clock ordered ([`Options::amortized_clock`]); `0` when it is off.
+    /// Refactorizes the amortized clock ordered ([`Options::rebuild_amortized_clock`]); `0` when it is off.
     ///
-    /// [`Options::amortized_clock`]: crate::lp::simplex::Options::amortized_clock
+    /// [`Options::rebuild_amortized_clock`]: crate::lp::simplex::Options::rebuild_amortized_clock
     pub amortized_clock_refactorizes: u64,
     /// **`Options::pivot_threshold_escalation` firing counter** — how many times the LU's
     /// threshold-pivoting tolerance was escalated on numerical trouble (the α cross-check firing
@@ -339,11 +339,11 @@ pub struct Solution {
     /// fired (same pattern as the `residual_refactorizes` gate).
     pub xb_resyncs: u64,
     /// **Adaptive long-chain cadence — firing opportunities passed over**
-    /// (`Options::xb_resync_adaptive`). `0` under the positional cadence by construction, so the
+    /// (`Options::resync_margin_adaptive`). `0` under the positional cadence by construction, so the
     /// pair with [`xb_resyncs`](Self::xb_resyncs) is the option's firing counter: armed, their sum
     /// is the number of pivots the positional guard would have resynced on. Diagnostics only.
     // **Adaptive long-chain cadence — firing opportunities passed over**
-    // (`Options::xb_resync_adaptive`). `0` under the positional carry by construction, so the pair
+    // (`Options::resync_margin_adaptive`). `0` under the positional carry by construction, so the pair
     // with [`xb_resyncs`](Self::xb_resyncs) is the lever's firing observable: armed, their sum is
     // the number of pivots the positional guard would have resynced on. Diagnostics only.
     pub xb_adaptive_skips: u64,
@@ -368,7 +368,7 @@ pub struct Solution {
     #[cfg(feature = "stats")]
     pub xb_pp_drift_buckets: [u64; 6],
     /// How many pivot commits folded `x_B` over the entering column's armed support instead of the
-    /// dense 0..m scan (slipstream member 2, `Options::xfold_sparse`). The arm's non-vacuity
+    /// dense 0..m scan (slipstream member 2, `Options::slipstream_sparse_basic_update`). The arm's non-vacuity
     /// observable: an arm that claims the sparse fold must move this counter. Diagnostics only.
     pub xfold_sparse_folds: u64,
     /// How many **periodic short-chain `x_B` resyncs** fired — the every-`XB_RESYNC_PERIOD`
@@ -377,12 +377,12 @@ pub struct Solution {
     /// cadence must move this counter. Diagnostics only.
     pub xb_periodic_resyncs: u64,
     /// **Adaptive periodic cadence — periodic firing opportunities passed over**
-    /// (`Options::xb_periodic_adaptive`). `0` by default by construction, so the pair with
+    /// (`Options::resync_period_adaptive`). `0` by default by construction, so the pair with
     /// [`xb_periodic_resyncs`](Self::xb_periodic_resyncs) is the option's firing counter: armed,
     /// their sum is the number of periods the unconditional cadence would have resynced on.
     /// Diagnostics only.
     // **Adaptive periodic cadence — periodic firing opportunities passed over**
-    // (`Options::xb_periodic_adaptive`). `0` under the carry by construction, so the pair with
+    // (`Options::resync_period_adaptive`). `0` under the carry by construction, so the pair with
     // [`xb_periodic_resyncs`](Self::xb_periodic_resyncs) is the lever's firing observable: armed,
     // their sum is the number of periods the unconditional cadence would have resynced on.
     // Diagnostics only.
@@ -421,26 +421,26 @@ pub struct Solution {
     // non-vacuity arm can assert `on > 0 && off == 0`. Diagnostics only.
     pub col_ftran_sparse_routes: u64,
     /// How many times the entering-column class's density estimator was fed from a **dense-routed**
-    /// solve, under [`Options::col_obs_sampled`](crate::lp::simplex::Options::col_obs_sampled)'s
+    /// solve, under [`Options::density_sampling`](crate::lp::simplex::Options::density_sampling)'s
     /// two schemes: the default time-strided scheme feeds it `dense_routed / K_COL_OBS_STRIDE`
     /// times, the sampled scheme `dense_routed` times, on the same scan budget. Diagnostics only.
     // How many times the entering-column class's density estimator was fed from a **dense-routed**
     // solve, under
-    // [`Options::col_obs_sampled`](crate::lp::simplex::Options::col_obs_sampled)'s two schemes. The
+    // [`Options::density_sampling`](crate::lp::simplex::Options::density_sampling)'s two schemes. The
     // non-vacuity observable for the observation scheme: the time-strided carry feeds it
     // `dense_routed / K_COL_OBS_STRIDE` times, the sampled scheme `dense_routed` times, on the
     // same scan budget. Diagnostics only.
     pub col_obs_feeds: u64,
     /// **consumption-aware adjacency guard** — how many FT commits the relaxed live-nnz guard
     /// patched where the `× 3`-on-arena guard would have declined, under the paired
-    /// [`Options::ft_update_column_u`](crate::lp::simplex::Options::ft_update_column_u) +
-    /// [`Options::adj_guard_consumption`](crate::lp::simplex::Options::adj_guard_consumption)
+    /// [`Options::column_driven_update`](crate::lp::simplex::Options::column_driven_update) +
+    /// [`Options::column_driven_consumption_guard`](crate::lp::simplex::Options::column_driven_consumption_guard)
     /// config. A guard-only counter: `0` whenever the pair is off, so a test can assert `on > 0 &&
     /// off == 0` — proving the relaxed guard genuinely rescued wide bumps. Diagnostics only.
     // **consumption-aware adjacency guard** — how many FT commits the relaxed live-nnz guard
     // patched where the shipped `× 3`-on-arena guard would have declined, under the paired
-    // [`Options::ft_update_column_u`](crate::lp::simplex::Options::ft_update_column_u) +
-    // [`Options::adj_guard_consumption`](crate::lp::simplex::Options::adj_guard_consumption) config. A
+    // [`Options::column_driven_update`](crate::lp::simplex::Options::column_driven_update) +
+    // [`Options::column_driven_consumption_guard`](crate::lp::simplex::Options::column_driven_consumption_guard) config. A
     // guard-only observable: `0` whenever the paired lever is off (the shipped guard), so the gate's
     // non-vacuity arm can assert `on > 0 && off == 0` — proving the relaxed guard genuinely rescued
     // wide bumps, not just that two identical carries agreed. Diagnostics only.
@@ -481,11 +481,11 @@ pub struct Solution {
     /// bump windows actually carried entries. Diagnostics only.
     pub shift_elim_entries: u64,
     /// **index-driven dual CHUZR** — how many leaving-row choices ran on the maintained candidate
-    /// set under [`Options::chuzr_set`](crate::lp::simplex::Options::chuzr_set). A guard-only
+    /// set under [`Options::slipstream_candidate_set`](crate::lp::simplex::Options::slipstream_candidate_set). A guard-only
     /// counter: `0` whenever the option is off (the full sweep), so a test can assert `on > 0 &&
     /// off == 0`. Diagnostics only.
     // **index-driven dual CHUZR** — how many leaving-row choices ran on the maintained
-    // candidate set under [`Options::chuzr_set`](crate::lp::simplex::Options::chuzr_set). A
+    // candidate set under [`Options::slipstream_candidate_set`](crate::lp::simplex::Options::slipstream_candidate_set). A
     // guard-only observable: `0` whenever the lever is off (the full-sweep carry), so the gate's
     // non-vacuity arm can assert `on > 0 && off == 0`. Diagnostics only.
     pub chuzr_set_scans: u64,
@@ -500,14 +500,14 @@ pub struct Solution {
     // candidate set took), so the gate's non-vacuity arm can assert `on > 0 && off == 0`.
     // Diagnostics only.
     pub chuzr_maintained_scans: u64,
-    /// **the merit-cutoff CHUZR list** ([`Options::chuzr_cutoff_list`](crate::lp::simplex::Options::chuzr_cutoff_list)):
+    /// **the merit-cutoff CHUZR list** ([`Options::row_choice_cutoff_list`](crate::lp::simplex::Options::row_choice_cutoff_list)):
     /// how many leaving-row choices the list arm made, how many times it rebuilt the list from
     /// all rows, and how many of those rebuilds set a positive cutoff (the mechanism proper —
     /// the exact-infeasible-set fallback below the sparse threshold is not it). Guard-only
     /// observables, `0` off the arm. Diagnostics only.
     pub chuzr_list_scans: u64,
     pub chuzr_list_rebuilds: u64,
-    /// Lean list (`Options::chuzr_list_lean`): epoch changes served by a refresh under the
+    /// Lean list (`Options::row_choice_lean_list`): epoch changes served by a refresh under the
     /// current cutoff instead of a re-selection — the seam's firing observable (`0` off).
     pub chuzr_list_refreshes: u64,
     pub chuzr_list_cutoff_rebuilds: u64,
@@ -563,12 +563,12 @@ pub struct Solution {
     // same-optimum gate's non-vacuity observable. Diagnostics only.
     pub price_accumulate_projections: u64,
     /// **Bound-flip perturbation — how many nonbasic costs the perturbation touched at the
-    /// bound-flip phase-1→2 handoff** (`DualConfig::perturb_bound_flip`,
+    /// bound-flip phase-1→2 handoff** (`DualConfig::perturb_on_boundflip_phase1`,
     /// ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)). `0` when the
     /// option is off, when the solve never reached the handoff, or when the near-optimal gate
     /// (fewer than 1000 primal infeasibilities, all below 1e-3) skipped it. Diagnostics only.
     // **Bound-flip perturbation — how many nonbasic costs the perturbation touched at the
-    // bound-flip phase-1→2 handoff** (`DualConfig::perturb_bound_flip`, ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)). `0` when the
+    // bound-flip phase-1→2 handoff** (`DualConfig::perturb_on_boundflip_phase1`, ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)). `0` when the
     // lever is off, when the solve never reached the handoff, or when the near-optimal gate
     // (fewer than 1000 primal infeasibilities, all below 1e-3) skipped it. The lever's firing
     // observable — the same-optimum gate's non-vacuity arm. Diagnostics only.
@@ -767,14 +767,14 @@ pub struct Solution {
     /// nonzeros or a sparse BTRAN result scattered into the work vector instead of gathered
     /// through the row permutation over all `m` rows. The non-vacuity observable of that seed.
     pub dense_solve_seeded_solves: u64,
-    /// **dual-side strip on the cost-shift phase-1 path** (`Options::costshift_dual_strip`).
+    /// **dual-side strip on the cost-shift phase-1 path** (`Options::costshift_strip`).
     /// `dual_strip_rounds`: strip → repair → re-solve rounds taken after the shifted dual optimum;
     /// `dual_strip_flips` / `dual_strip_reshifts`: boxed nonbasics flipped to their other bound and
     /// one-sided/free nonbasics re-shifted by the rounds. Guard-only counters: all zero under the
     /// default bound-flip phase 1 (phase-1 costs are never shifted there), under
     /// `lp.simplex.method.dual.phase1.costshift.strip = false`, and on a cost-shift solve whose
     /// strip exposed nothing. Diagnostics only.
-    // **dual-side strip on the cost-shift phase-1 path** (`Options::costshift_dual_strip`).
+    // **dual-side strip on the cost-shift phase-1 path** (`Options::costshift_strip`).
     // `dual_strip_rounds`: strip → repair → re-solve rounds taken after the shifted dual optimum;
     // `dual_strip_flips` / `dual_strip_reshifts`: boxed nonbasics flipped to their other bound and
     // one-sided/free nonbasics re-shifted by the rounds. Guard-only observables: all zero under
@@ -789,12 +789,12 @@ pub struct Solution {
     /// and entering column again on the repaired basis instead of pivoting on the old choice.
     /// Zero on a solve whose cross-check never repairs. Diagnostics only.
     pub dual_choices_dropped_after_repair: u64,
-    /// **Phase 1's stale reduced costs** (`Options::phase1_strip_recompute`).
+    /// **Phase 1's stale reduced costs** (`Options::costshift_strip_recompute`).
     /// `dual_phase1_stale_entries`: phase-1 rounds and handoff phase 2s that started pricing on
     /// reduced costs computed before a strip changed the costs (`0` with the option on).
     /// `dual_phase1_strip_recomputes`: the strips the option answered by marking the reduced costs
     /// stale (`0` with it off). Diagnostics only.
-    // **Phase 1's stale reduced costs** (`Options::phase1_strip_recompute`).
+    // **Phase 1's stale reduced costs** (`Options::costshift_strip_recompute`).
     // `dual_phase1_stale_entries`: phase-1 rounds and handoff phase 2s that started pricing on
     // reduced costs computed before a strip changed the costs (the carry's defect; `0` with the
     // lever on). `dual_phase1_strip_recomputes`: the strips the lever answered by marking the
@@ -1091,15 +1091,15 @@ pub struct Solution {
     pub pace_check_trip_iter: u64,
     /// **Cold-start dual-infeasibility census** — wrong-signed nonbasic structurals at the
     /// all-logical start (`d̄_j = c_j`) that a bound flip fixes for free (a finite opposite bound).
-    /// Diagnostics; the route input for `Options::phase1_route_shift_share`.
+    /// Diagnostics; the route input for `Options::phase1_auto_shift_share`.
     pub phase1_coldstart_flippable: u64,
     /// The rest of that census — one-sided / free wrong-signed columns that only a cost shift or
     /// an artificial bound can make dual-feasible. Their share of the census is the route feature.
     pub phase1_coldstart_shiftable: u64,
-    /// **`Options::phase1_route_shift_share` firing observable** — did the route send this solve to
+    /// **`Options::phase1_auto_shift_share` firing observable** — did the route send this solve to
     /// the cost-shift phase 1 (`true`) instead of the default bound-flip phase 1. `false` by
     /// default.
-    // **`Options::phase1_route_shift_share` firing observable** — did the route send this solve to
+    // **`Options::phase1_auto_shift_share` firing observable** — did the route send this solve to
     // the cost-shift phase 1 (`true`) instead of the bound-flip carry. `false` under the carry.
     pub phase1_routed_costshift: bool,
     /// **stall high-water mark.** The longest run of consecutive dual pivot attempts that committed
@@ -1254,13 +1254,13 @@ pub struct Solution {
     /// [`reoptimize`]: crate::lp::simplex::reoptimize
     pub warm_restart_abandoned: bool,
     /// **How the node-shape selector routed this solve** (`Off` unless
-    /// [`node_shape_select`](crate::lp::simplex::Options::node_shape_select) was armed) — see
+    /// [`method_by_shape`](crate::lp::simplex::Options::method_by_shape) was armed) — see
     /// [`NodeShapeRoute`]. Set once by the [`solve`] entry (or the CLI), never per-pivot; `Off` on
     /// every other entry point.
     ///
     /// [`solve`]: crate::lp::simplex::solve
     // **increment 2 — how the node-shape selector routed this solve** (`Off` unless
-    // [`node_shape_select`](crate::lp::simplex::Options::node_shape_select) was armed). The
+    // [`method_by_shape`](crate::lp::simplex::Options::method_by_shape) was armed). The
     // non-vacuity / carry-tax observable — see [`NodeShapeRoute`]. Set once by the [`solve`] entry
     // (or the CLI), never per-pivot; `Off` on every other entry point.
     pub node_shape_route: NodeShapeRoute,
@@ -1327,7 +1327,7 @@ pub struct Solution {
     /// the same rule the training labels are screened on.
     pub adaptive_refactor_clock: Option<crate::lp::adaptive::instance::RefactorClockRoute>,
     /// **How the slipstream size route decided this solve.** `None` unless the route was armed
-    /// ([`Options::slipstream_route`](crate::lp::simplex::Options::slipstream_route), i.e.
+    /// ([`Options::slipstream_by_size`](crate::lp::simplex::Options::slipstream_by_size), i.e.
     /// `lp.simplex.method.dual.slipstream.mode = "by_size"`); `Some(true)` means the members engaged,
     /// `Some(false)` that the model sat below the break-even and the solve ran the defaults.
     ///
@@ -1335,10 +1335,10 @@ pub struct Solution {
     /// ways across a probe pool, by reading this. That the members then did work is a separate
     /// claim, carried by their own counters ([`xfold_sparse_folds`](Self::xfold_sparse_folds)).
     // **increment 6 — how the slipstream size route decided this solve.** `None` unless the
-    // route was armed ([`Options::slipstream_route`](crate::lp::simplex::Options::slipstream_route),
+    // route was armed ([`Options::slipstream_by_size`](crate::lp::simplex::Options::slipstream_by_size),
     // i.e. `lp.simplex.method.dual.slipstream.mode = "by_size"`); `Some(true)` means the members engaged, `Some(false)` that the model
     // sat below the break-even and the solve ran the carry.
-    pub slipstream_route: Option<bool>,
+    pub slipstream_by_size: Option<bool>,
     /// **Which compound (dual pricer) the route chose for this solve.** `None` means the
     /// unit was **not armed** — the resolver
     /// ([`adaptive_compound_enabled`](crate::lp::simplex::Options::adaptive_compound_enabled)) said no,
@@ -1609,7 +1609,7 @@ impl Solution {
             // Presolve-proven infeasible — no solve ran, so no prediction either.
             adaptive_dse_batch: None,
             adaptive_refactor_clock: None,
-            slipstream_route: None,
+            slipstream_by_size: None,
             adaptive_compound: None,
             adaptive_dualize: None,
             adaptive_ft_chain: None,

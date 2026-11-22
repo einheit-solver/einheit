@@ -99,7 +99,7 @@ impl<'a> Solver<'a> {
             // The phase-1 component's `bound_flip_phase1` capability decides, once per solve.
             // Cold-start census (always — one O(ntot) pass; the route reads it, the stats report it).
             self.phase1_coldstart_census();
-            // `Options::phase1_route_shift_share`: send the solve to the cost-shift phase 1 when the
+            // `Options::phase1_auto_shift_share`: send the solve to the cost-shift phase 1 when the
             // wrong-signed columns are almost all flippable — the shifted-cost problem then sits
             // next to the true one (a handful of shifts, a short primal cleanup) and the bound-flip
             // carry's synthetic-subproblem solve + post-handoff probing is the tax being routed
@@ -185,7 +185,7 @@ impl<'a> Solver<'a> {
             // with the off-switch (`lp.simplex.method.dual.phase1.costshift.strip = false`) they are the whole strip, unchanged.
             if status == Status::Optimal
                 && (had_shift || !self.dual.perturb.is_empty())
-                && self.core.opts.costshift_dual_strip
+                && self.core.opts.costshift_strip
             {
                 status = self.dual_strip_shift_rounds(&mut shift);
             }
@@ -493,7 +493,7 @@ impl<'a> Solver<'a> {
             dualized: false,
             adaptive_dse_batch: None, // the erased entry overrides after predicting
             adaptive_refactor_clock: None, // likewise
-            slipstream_route: None,   // inc6: likewise
+            slipstream_by_size: None, // inc6: likewise
             adaptive_compound: None,  // likewise
             adaptive_dualize: None,
             adaptive_ft_chain: None, // likewise
@@ -704,7 +704,7 @@ impl<'a> Solver<'a> {
             dualized: false,
             adaptive_dse_batch: None, // the erased entry overrides after predicting
             adaptive_refactor_clock: None, // likewise
-            slipstream_route: None,   // inc6: likewise
+            slipstream_by_size: None, // inc6: likewise
             adaptive_compound: None,  // likewise
             adaptive_dualize: None,
             adaptive_ft_chain: None, // likewise
@@ -1070,9 +1070,9 @@ impl<'a> Solver<'a> {
             // slipstream member 2: ride the entering column's armed support instead of
             // scanning all m rows (the pattern). Each row's update is independent, and a row
             // off the support holds an exact 0.0 in the dense image, so skipping it changes no
-            // value — see `Options::xfold_sparse` for the one negative-zero bit caveat. Falls back
+            // value — see `Options::slipstream_sparse_basic_update` for the one negative-zero bit caveat. Falls back
             // to the dense fold whenever no support is armed (the dense FTRAN route).
-            if self.core.opts.xfold_sparse && self.core.col_support_valid {
+            if self.core.opts.slipstream_sparse_basic_update && self.core.col_support_valid {
                 let support = std::mem::take(&mut self.core.col_support);
                 self.core.charge(support.len());
                 for &iu in &support {
@@ -1232,7 +1232,11 @@ impl<'a> Solver<'a> {
                 // relaxing OR tightening loses on 3 of 4 Cruise heavies — the refresh buys
                 // iterations, it does not merely cost recompute wall.
                 let periodic_resync_due = {
-                    let period = self.core.opts.xb_resync_period.unwrap_or(XB_RESYNC_PERIOD);
+                    let period = self
+                        .core
+                        .opts
+                        .resync_period_pivots
+                        .unwrap_or(XB_RESYNC_PERIOD);
                     period != 0 && self.core.iters.is_multiple_of(period)
                 };
                 if !updated || self.core.basis_fact.needs_refactorize() {
@@ -1262,7 +1266,12 @@ impl<'a> Solver<'a> {
                         .core
                         .basis_fact
                         .eta_budget()
-                        .saturating_sub(self.core.opts.xb_resync_margin.unwrap_or(XB_RESYNC_MARGIN))
+                        .saturating_sub(
+                            self.core
+                                .opts
+                                .resync_margin_pivots
+                                .unwrap_or(XB_RESYNC_MARGIN),
+                        )
                         .max(RESIDUAL_CHECK_MIN_ETAS)
                 {
                     // Long-chain resync: the incremental `x_B` update accumulates enough round-off
@@ -1273,7 +1282,7 @@ impl<'a> Solver<'a> {
                     // pattern as `residual_refactorizes`).
                     #[cfg(feature = "iter-profile")]
                     let ptail_lc_t = std::time::Instant::now();
-                    if self.core.opts.xb_resync_adaptive && self.core.xb_lc_skips_left > 0 {
+                    if self.core.opts.resync_margin_adaptive && self.core.xb_lc_skips_left > 0 {
                         // The adaptive cadence: the last firing showed the drift it replaced was
                         // quiet, so this opportunity is passed over. The refactorize that ends this
                         // eta chain still recomputes `x_B`, which is what bounds a skip's exposure.
@@ -1282,7 +1291,7 @@ impl<'a> Solver<'a> {
                     } else {
                         self.core.xb_resyncs += 1;
                         self.core.recompute_basic_values();
-                        if self.core.opts.xb_resync_adaptive {
+                        if self.core.opts.resync_margin_adaptive {
                             self.core.note_adaptive_drift();
                         }
                         // What this firing actually replaced — the census that says whether the
@@ -1299,7 +1308,7 @@ impl<'a> Solver<'a> {
                 } else if periodic_resync_due {
                     #[cfg(feature = "iter-profile")]
                     let ptail_pp_t = std::time::Instant::now();
-                    if self.core.opts.xb_periodic_adaptive && self.core.xb_pp_skips_left > 0 {
+                    if self.core.opts.resync_period_adaptive && self.core.xb_pp_skips_left > 0 {
                         // The adaptive periodic cadence: the last periodic firing showed the
                         // drift it replaced was quiet, so this period is passed over. The
                         // refactorize that ends the eta chain still recomputes `x_B`, which is
@@ -1309,7 +1318,7 @@ impl<'a> Solver<'a> {
                     } else {
                         self.core.xb_periodic_resyncs += 1;
                         self.core.recompute_basic_values();
-                        if self.core.opts.eta_drift_rebuild
+                        if self.core.opts.rebuild_on_drift
                             && self.core.xb_last_drift
                                 > self.core.opts.feasibility_tol * XB_ADAPTIVE_QUIET_FRACTION
                         {
@@ -1319,7 +1328,7 @@ impl<'a> Solver<'a> {
                             self.core.basis_fact.request_refactorize();
                             self.core.drift_refactorizes += 1;
                         }
-                        if self.core.opts.xb_periodic_adaptive {
+                        if self.core.opts.resync_period_adaptive {
                             self.core.note_periodic_drift();
                         }
                         #[cfg(feature = "stats")]
@@ -1381,7 +1390,7 @@ impl<'a> Solver<'a> {
     // the primal loops FTRAN before the leaving row exists, so they call
     // `refactorize_if_drifted` directly.
     pub(super) fn dual_drift_guard(&mut self, p: usize, q: usize, col: Vec<f64>) -> Vec<f64> {
-        if !self.core.opts.drift_check_alpha {
+        if !self.core.opts.drift_check {
             return self.refactorize_if_drifted(q, col);
         }
         // A freshly rebuilt factorization is exact — a mismatch there cannot be eta drift, and
@@ -2228,7 +2237,7 @@ impl<'a> Solver<'a> {
                     dualized: false,
                     adaptive_dse_batch: None, // the erased entry overrides after predicting
                     adaptive_refactor_clock: None, // likewise
-                    slipstream_route: None,   // inc6: likewise
+                    slipstream_by_size: None, // inc6: likewise
                     adaptive_compound: None,  // likewise
                     adaptive_dualize: None,
                     adaptive_ft_chain: None, // likewise
@@ -2440,7 +2449,7 @@ impl<'a> Solver<'a> {
                     dualized: false,
                     adaptive_dse_batch: None, // the erased entry overrides after predicting
                     adaptive_refactor_clock: None, // likewise
-                    slipstream_route: None,   // inc6: likewise
+                    slipstream_by_size: None, // inc6: likewise
                     adaptive_compound: None,  // likewise
                     adaptive_dualize: None,
                     adaptive_ft_chain: None, // likewise

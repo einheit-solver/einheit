@@ -1,5 +1,5 @@
 //! Root fix-and-propagate walks from the root LP's own point, before the root cut loop
-//! (`fixprop_before_cuts`).
+//! (`fix_propagate_before_cuts`).
 //!
 //! Arms:
 //! * a walk before the loop whose point prunes the root ends the search there, and the loop never
@@ -33,7 +33,7 @@ fn half_knapsack() -> Model {
     lp
 }
 
-fn opts(fix_propagate: bool, fixprop_before_cuts: bool) -> mip::Options {
+fn opts(fix_propagate: bool, fix_propagate_before_cuts: bool) -> mip::Options {
     mip::Options {
         // One racer and no presolve: the root LP solves this model as given, the same way every
         // run.
@@ -48,7 +48,7 @@ fn opts(fix_propagate: bool, fixprop_before_cuts: bool) -> mip::Options {
         // running.
         root_cuts: true,
         fix_propagate,
-        fixprop_before_cuts,
+        fix_propagate_before_cuts,
         // The pump off: on by default, it would supply a root point beside the walk's.
         pumps: vec![],
         ..mip::Options::default()
@@ -137,7 +137,7 @@ fn a_walk_before_the_loop_that_finds_nothing_walks_again_after_it() {
         // at the root, and the test needs the root branched. No parity check: the equation makes
         // y odd, which fixes y = 1 and leaves no walk to run.
         root_cuts: false,
-        cutoff_probing: false,
+        probing_cutoff: false,
         parity: false,
         ..opts(true, before)
     };

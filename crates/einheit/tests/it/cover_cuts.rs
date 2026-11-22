@@ -249,7 +249,7 @@ fn the_search_with_cover_cuts_proves_the_enumerated_optimum() {
                 &mip::Options {
                     racers,
                     root_cuts: true,
-                    cut_aggregation: true,
+                    aggregation_cuts: true,
                     cover_cuts: true,
                     // A runaway search ends here instead of hanging; no model comes near it.
                     node_limit: Some(50_000),

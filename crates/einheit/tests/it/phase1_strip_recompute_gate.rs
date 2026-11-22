@@ -1,6 +1,6 @@
 //! **Phase 1 recomputes its reduced costs after it strips — correctness gate.**
 //!
-//! [`Options::phase1_strip_recompute`] (setting `lp.simplex.method.dual.phase1.costshift.strip_recompute`) marks the
+//! [`Options::costshift_strip_recompute`] (setting `lp.simplex.method.dual.phase1.costshift.strip_recompute`) marks the
 //! maintained reduced costs stale when the bound-flip phase 1 strips a cost shift while they are
 //! marked valid, so the loop that re-enters next (the following round, or the true-bounds phase 2
 //! after an unperturbed handoff) recomputes them from scratch instead of pricing on the reduced
@@ -34,7 +34,7 @@ fn arm(lp: &Model, presolve: PresolveMode, lever: bool) -> Solution {
         lp,
         &Options {
             presolve,
-            phase1_strip_recompute: lever,
+            costshift_strip_recompute: lever,
             ..Options::default()
         },
     )
@@ -123,7 +123,7 @@ fn pilot87_presolve_off_reaches_the_reference_with_the_lever() {
         &lp,
         &Options {
             presolve: PresolveMode::Off,
-            phase1_strip_recompute: true,
+            costshift_strip_recompute: true,
             max_iters: 300_000,
             ..Options::default()
         },

@@ -1,4 +1,4 @@
-//! **Column-scatter U back-solve — correctness gate.** With [`Options::u_back_colscatter`] on, the
+//! **Column-scatter U back-solve — correctness gate.** With [`Options::u_back_column_scatter`] on, the
 //! dense FTRAN's U leg runs as a column scatter over the **maintained dual store** (`u_col_adj`'s
 //! value lane) instead of the shipped row dot-product over `u_rows`. The column-major accumulation
 //! reassociates each `out[row]`'s sum (≤1ulp/step vs the dot-product's row-major order), so the
@@ -22,7 +22,7 @@ use einheit::model::mps::parse_mps;
 fn solve_arm(lp: &Model, colscatter: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
-        u_back_colscatter: colscatter,
+        u_back_column_scatter: colscatter,
         ..Options::default()
     };
     solve(lp, &opts)

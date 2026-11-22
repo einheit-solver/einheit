@@ -1,4 +1,4 @@
-//! **Alpha cross-check drift signal — correctness gate.** With [`Options::drift_check_alpha`] on,
+//! **Alpha cross-check drift signal — correctness gate.** With [`Options::drift_check`] on,
 //! the dual spine's per-pivot drift guard is the same scalar cross-check HiGHS runs (pivot element
 //! row-wise vs column-wise, `||α_col|−|α_row|| > 1e-7·min(|α_col|,|α_row|)` after ≥1 eta) instead
 //! of the carry's O(nnz B) FTRAN-residual sweep. Refactorize timing may move on instances where
@@ -23,7 +23,7 @@ use einheit::model::mps::parse_mps;
 fn solve_arm(lp: &Model, alpha: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
-        drift_check_alpha: alpha,
+        drift_check: alpha,
         ..Options::default()
     };
     solve(lp, &opts)
@@ -76,7 +76,7 @@ fn cross_check_fires_under_the_forced_tolerance_and_holds_the_optimum() {
             &lp,
             &Options {
                 presolve: PresolveMode::Off,
-                drift_check_alpha: alpha,
+                drift_check: alpha,
                 debug: DebugSeams {
                     drift_alpha_tol: Some(-1.0),
                     ..DebugSeams::default()

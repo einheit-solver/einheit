@@ -50,7 +50,7 @@ fn solve_at(lp: &Model, budget: Option<usize>) -> einheit::lp::solution::Solutio
     let opts = Options {
         presolve: PresolveMode::Off,
         // the amortized clock defers whatever budget is set; this gate reads the budget itself.
-        amortized_clock: false,
+        rebuild_amortized_clock: false,
         ..Options::default()
     };
     let basis = match budget {

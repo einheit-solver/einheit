@@ -1,6 +1,6 @@
 //! **The bound-flip perturbation correctness gate (ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)).**
 //!
-//! `DualConfig::perturb_bound_flip` applies the cost perturbation at the bound-flip
+//! `DualConfig::perturb_on_boundflip_phase1` applies the cost perturbation at the bound-flip
 //! phase-1→2 handoff — the default path every dual solve takes end to end — the way HiGHS perturbs
 //! every dual solve at its own start, and strips it before any status is declared and
 //! before the primal cleanup. The carry ran the bound-flip path at exact costs; the cost-shift
@@ -31,15 +31,15 @@ use einheit::lp::solution::Solution;
 use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
-/// Solve `lp` with the dual carry, presolve pinned off, toggling only `perturb_bound_flip`.
-fn dual_arm(lp: &Model, perturb_bound_flip: bool) -> Solution {
+/// Solve `lp` with the dual carry, presolve pinned off, toggling only `perturb_on_boundflip_phase1`.
+fn dual_arm(lp: &Model, perturb_on_boundflip_phase1: bool) -> Solution {
     solve(
         lp,
         &Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
             dual: DualConfig {
-                perturb_bound_flip,
+                perturb_on_boundflip_phase1,
                 ..DualConfig::default()
             },
             presolve: PresolveMode::Off,

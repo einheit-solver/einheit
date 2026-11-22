@@ -78,7 +78,7 @@
 //! stats.last_clique_table=0/0/0/0/0/0/0 # --stats: its clique table's cliques/row cliques/
 //!                           #          conflicts/equivalent literals/extended/dominated/largest
 //! stats.cmir_f0_max=0.999   # --stats: the largest f0 a c-MIR cut may have (mip.cuts.cmir.f0_max)
-//! stats.cut_aggregation_rules=signed # --stats: the aggregation's rules (mip.cuts.aggregation.rules)
+//! stats.aggregation_rules=signed # --stats: the aggregation's rules (mip.cuts.aggregation.rules)
 //! stats.root_cut_freeze=dual # --stats: which binding cuts the pool kept (mip.cuts.root.freeze)
 //! stats.root_cut_nnz=2      # --stats: nonzeros of those cuts
 //! stats.root_cut_secs=0.001 # --stats: wall seconds of the root cut loop
@@ -222,10 +222,10 @@
 //!   Default `on`. `stats.closed_root_loop` reports whether a root adopted it.
 //! - `mip.closed_root.capped.stall_rounds=N`: under `mip.closed_root.trigger=capped`, the stalled rounds
 //!   in a row that end the closed-root loop the trigger let in
-//!   ([`Options::closed_root_stall_rounds`]). Default `10`.
+//!   ([`Options::closed_root_capped_stall_rounds`]). Default `10`.
 //! - `mip.closed_root.restart_stop=open|shipped`: how the restarted root's cut loop stops after a
 //!   closed-root loop that `mip.closed_root.trigger=stalled` or `capped` let in is adopted: with
-//!   no bound tail-off, or as the shipped loop stops ([`Options::closed_root_restart`]).
+//!   no bound tail-off, or as the shipped loop stops ([`Options::closed_root_restart_stop`]).
 //!   Default `shipped`.
 //! - `mip.heuristics.fix_propagate.backtrack=true|false`: a fix-and-propagate walk whose column contradicts at both
 //!   values backtracks to the latest fixing with a value untried, instead of ending. Default
@@ -309,7 +309,7 @@
 //!   eliminates any variable off all its bounds, the farthest with another row first; `nearest`
 //!   lets a variable bound win every tie with a simple bound and eliminates only the farthest
 //!   variable complemented at a simple bound.
-//!   `stats.cut_aggregation_rules` reports it.
+//!   `stats.aggregation_rules` reports it.
 //! - `mip.cuts.selection=efficacy|hybrid`: how a round of the root cut loop ranks its
 //!   candidates. `efficacy` (default) ranks by efficacy and drops a candidate more than 0.9
 //!   parallel to an accepted cut; `hybrid` adds a tenth of the candidate's objective parallelism
@@ -369,7 +369,7 @@
 //!   empty. Default `on` (ADR 0194, the heuristics queue runs on a worker thread by default);
 //!   `stats.heur_jobs` counts the points the worker took.
 //! - `mip.heuristics.queue.one_racer=true|false`: with one racer, the racer runs the heuristics worker's work
-//!   itself between nodes, with no queue ([`Options::heur_one_racer`]). Default `on`.
+//!   itself between nodes, with no queue ([`Options::heuristic_queue_one_racer`]). Default `on`.
 //! - `mip.heuristics.queue.time=thread|idle`: with `mip.heuristics.queue.mode=beside`, where the queue's work gets its time.
 //!   `thread` (the default) gives the worker one racer's thread; `idle` keeps every racer
 //!   searching, and a racer that waits for a node no other racer can spare runs the queued point
@@ -441,7 +441,7 @@
 //!   stall stop.
 //! - `mip.probing.cutoff=true|false`: on a thread beside the racers, each time the incumbent improves,
 //!   probe the binaries with the objective cutoff as a row; probes that leave no better point
-//!   prove the incumbent optimal ([`Options::cutoff_probing`]). Default `on`.
+//!   prove the incumbent optimal ([`Options::probing_cutoff`]). Default `on`.
 //!   `stats.cutoff_probes` counts the probe sets run.
 //! - `mip.probing.order=most-rows|fewest-rows`: probe the binaries in more rows first (the
 //!   default) or in fewer rows first ([`crate::mip::probing::ProbeBudget::fewest_rows_first`]).
@@ -450,15 +450,15 @@
 //!   ([`Options::probing_both_orders`]). Default `on`.
 //! - `mip.restart.probe_again=true|false`: a search restarted on a racing probe's result races
 //!   the probes again at its own root and may restart again on what they find
-//!   ([`Options::probing_after_restart`]). Default `off`.
+//!   ([`Options::restart_probe_again`]). Default `off`.
 //! - `mip.lp.root.ipm_head_start_secs=SECS`: in the raced root LP, the interior-point method starts only
-//!   once the root LP has run this long ([`Options::root_ipm_head_start`]). Default `1`; `0`
+//!   once the root LP has run this long ([`Options::root_ipm_head_start_secs`]). Default `1`; `0`
 //!   starts it with the dual simplex, `inf` never starts it.
 //! - `mip.probing.root_lp_yields=true|false`: stop the lead's root LP once probing that races it has a result
 //!   that restarts the search ([`Options::root_lp_yields`]). Default `on`.
 //! - `mip.restart.min_fixed_share=F`: the share of the free integer columns probing that races the root must
 //!   fix for the search to restart on its bounds, in `(0, 1]`
-//!   ([`Options::probing_restart_share`]). Default `0.2`, provisional.
+//!   ([`Options::probing_restart_min_fixed_share`]). Default `0.2`, provisional.
 //! - `mip.presolve.dual_aggregation=true|false`: after presolve, set binaries that a dual argument lets follow a
 //!   switch equal to it, and presolve the equations away ([`Options::dual_aggregation`]). Default
 //!   `on`. `stats.dual_aggregated` counts them.
@@ -843,7 +843,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.fixprop_walks={}", sol.fixprop_walks);
         println!("stats.fixprop_found={}", sol.fixprop_found);
         println!("stats.fixprop_decisions={}", sol.fixprop_decisions);
-        println!("stats.fixprop_flips={}", sol.fixprop_flips);
+        println!("stats.fix_propagate_flips={}", sol.fix_propagate_flips);
         println!("stats.fixprop_backtracks={}", sol.fixprop_backtracks);
         println!("stats.fixprop_repairs={}", sol.fixprop_repairs);
         println!("stats.fixprop_repaired={}", sol.fixprop_repaired);
@@ -946,7 +946,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.heur_pool_jobs={}", sol.heur_pool_jobs);
         println!("stats.heur_pool_peak={}", sol.heur_pool_peak);
         println!(
-            "stats.heur_budget=tree:{:.2}s sub-mip:{}/{:.2}s/{}",
+            "stats.heuristic_budget_share=tree:{:.2}s sub-mip:{}/{:.2}s/{}",
             sol.heur_tree_secs,
             sol.heur_sub_mip_calls,
             sol.heur_sub_mip_secs,
@@ -1018,8 +1018,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         );
         println!("stats.cmir_f0_max={}", opts.cmir_f0_max);
         println!(
-            "stats.cut_aggregation_rules={}",
-            match opts.cut_aggregation_rules {
+            "stats.aggregation_rules={}",
+            match opts.aggregation_rules {
                 AggregationRules::Nearest => "nearest",
                 AggregationRules::Signed => "signed",
             }

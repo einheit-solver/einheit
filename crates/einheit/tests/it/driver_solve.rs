@@ -56,7 +56,7 @@ fn binary_knapsack_solves_to_proven_optimum() {
         root_cuts: false,
         fix_propagate: false,
         pumps: vec![],
-        heur_queue: false,
+        heuristic_queue: false,
         closed_root: false,
         coefficient_strengthening: false,
         ..mip::Options::default()
@@ -234,7 +234,7 @@ fn node_limit_stops_cleanly_and_never_claims_optimal() {
         root_cuts: false,
         fix_propagate: false,
         pumps: vec![],
-        heur_queue: false,
+        heuristic_queue: false,
         closed_root: false,
         coefficient_strengthening: false,
         ..mip::Options::default()
@@ -337,7 +337,7 @@ fn gap_limit_stops_early_with_honest_status_and_within_gap_incumbent() {
         propagation: false,
         root_cuts: false,
         reduced_cost_fixing: false,
-        cutoff_probing: false,
+        probing_cutoff: false,
         coefficient_strengthening: false,
         ..mip::Options::default()
     };

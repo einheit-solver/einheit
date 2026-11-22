@@ -246,7 +246,7 @@ impl SparseLu {
         // assert it rather than leave it to a comment: if a future change ever lets a permutation
         // reach this path, this fires instead of silently corrupting a column list.
         debug_assert!(
-            !self.u_anchor || self.u_perm.iter().enumerate().all(|(i, &b)| i == b),
+            !self.column_driven_anchor || self.u_perm.iter().enumerate().all(|(i, &b)| i == b),
             ": the append scheme's u_col_adj mutations assume label == U-position == base, \
              which holds only while u_perm is the identity — it is not, and the anchored store is on"
         );

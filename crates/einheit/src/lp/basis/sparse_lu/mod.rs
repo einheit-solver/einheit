@@ -208,7 +208,7 @@ impl SparseLu {
         appended: usize,
         applied: usize,
     ) {
-        if self.amortized_clock.get() {
+        if self.rebuild_amortized_clock.get() {
             let t = 20 * eta_count + 5 * eta_nnz + 10 * appended + 15 * applied;
             self.update_ticks.set(self.update_ticks.get() + t as u64);
         }
@@ -982,8 +982,8 @@ pub struct SparseLu {
     /// via the five-class commit patch, no per-(update, solve) rebuild. Default `false` (the
     /// shipped path is byte-for-byte unchanged). NOT bit-identical when on (the column-major
     /// accumulation reassociates the sum → ≤1ulp/step, can flip a ratio-test tie — math-gated,
-    /// oracle-gated). Set from `Options::u_back_colscatter` at construction.
-    u_back_colscatter: bool,
+    /// oracle-gated). Set from `Options::u_back_column_scatter` at construction.
+    u_back_column_scatter: bool,
     /// `l_col_adj[s]` = the steps `k` with `s ∈ l_cols[k]` — L's column view (Lᵀ super-diagonal), the
     /// BTRAN Lᵀ-back-solve reachability graph (`s → k`).
     l_col_adj: Vec<Vec<usize>>,
@@ -1043,7 +1043,7 @@ pub struct SparseLu {
     // the leaving column from the above-bump rows by enumerating the maintained column store
     // (`u_col_adj[bump_base]`) instead of scanning every above-window row. Default `false` (the
     // row-driven scan ships); byte-identical when on. Set via [`set_ft_update_column_u`].
-    ft_update_column_u: bool,
+    column_driven_update: bool,
     /// **The ANCHORED column store** (increment 1) — when `true`, `u_col_adj`'s per-column
     /// lists carry **base row ids** (*anchors*) instead of U-positions, are **unordered**, and delete
     /// by swap-with-last. A base row id is π-invariant, so the FT commit's class-3 relabel sweep —
@@ -1065,36 +1065,36 @@ pub struct SparseLu {
     // reachability sorts `topo` before the numeric pass, so only the reachable *set* matters.
     // Default `false`; the incumbent sorted U-position store stays the shipped carry.
     // The same U-position lookup indirection HiGHS keeps.
-    u_anchor: bool,
+    column_driven_anchor: bool,
     /// Cumulative count of FT updates that committed under the anchored discipline — a **public
     /// firing counter**, present in a default release build (`> 0` only when
-    /// [`u_anchor`](Self::u_anchor) is on and the update reached the commit).
+    /// [`column_driven_anchor`](Self::column_driven_anchor) is on and the update reached the commit).
     // Cumulative count of FT updates that committed under the anchored discipline — the lever's
     // **public non-vacuity observable**, present in a default release build (`> 0` only when
-    // [`u_anchor`](Self::u_anchor) is on and the update reached the commit).
+    // [`column_driven_anchor`](Self::column_driven_anchor) is on and the update reached the commit).
     anchor_updates: std::cell::Cell<u64>,
-    /// **consumption-aware adjacency guard** — when `true` AND [`ft_update_column_u`] is on, the FT
+    /// **consumption-aware adjacency guard** — when `true` AND [`column_driven_update`] is on, the FT
     /// commit's patch-vs-invalidate decision uses the relaxed live-nnz guard (`window_nnz ×
     /// [ADJ_GUARD_CONSUMPTION_NUM/DEN] ≤ live nnz(U)`) instead of the shipped `window_nnz × 3 ≤
     /// arena idx.len()`. Rationale: under the column-driven delete the store is consumed *every*
     /// update, so a wide-bump decline forces a per-update fallback (not just an occasional rebuild)
     /// — patch far more aggressively, and trade on **live** nnz so the guard is self-capping (the
     /// arena inflates with insert headroom under patching → a multiple on it runs away). Default
-    /// `false`; **no effect** unless [`ft_update_column_u`] is also on, so the default path stays
+    /// `false`; **no effect** unless [`column_driven_update`] is also on, so the default path stays
     /// byte-for-byte the shipped guard. Set via [`set_adj_guard_consumption`].
     ///
-    /// [`ft_update_column_u`]: Self::ft_update_column_u
+    /// [`column_driven_update`]: Self::column_driven_update
     /// [`set_adj_guard_consumption`]: crate::lp::basis::Basis::set_adj_guard_consumption
-    // **consumption-aware adjacency guard** — when `true` AND [`ft_update_column_u`] is on,
+    // **consumption-aware adjacency guard** — when `true` AND [`column_driven_update`] is on,
     // the FT commit's patch-vs-invalidate decision uses the relaxed live-nnz guard
     // (`window_nnz × [ADJ_GUARD_CONSUMPTION_NUM/DEN] ≤ live nnz(U)`) instead of the shipped
     // `window_nnz × 3 ≤ arena idx.len()`. Rationale (probe): under the column-driven delete
     // the store is consumed *every* update, so a wide-bump decline forces a per-update fallback (not
     // just an occasional rebuild) — patch far more aggressively, and trade on **live** nnz so the
     // guard is self-capping (the arena inflates with insert headroom under patching → a multiple on
-    // it runs away). Default `false`; **no effect** unless [`ft_update_column_u`] is also on, so the
+    // it runs away). Default `false`; **no effect** unless [`column_driven_update`] is also on, so the
     // carry path stays byte-for-byte the shipped guard. Set via [`set_adj_guard_consumption`].
-    adj_guard_consumption: bool,
+    column_driven_consumption_guard: bool,
     /// Scratch for the Commit B column-driven drop: the leaving column's row list, captured
     /// from `u_col_adj[bump_base]` before the commit empties it. Pooled.
     ft_col_drop: Vec<u32>,
@@ -1104,7 +1104,7 @@ pub struct SparseLu {
     col_u_updates: std::cell::Cell<u64>,
     /// **consumption-aware guard non-vacuity counter** — FT commits where the relaxed live-nnz
     /// guard patched a bump the shipped `× 3`-on-arena guard would have declined (`> 0` only when
-    /// [`adj_guard_consumption`](Self::adj_guard_consumption) + [`ft_update_column_u`](Self::ft_update_column_u)
+    /// [`column_driven_consumption_guard`](Self::column_driven_consumption_guard) + [`column_driven_update`](Self::column_driven_update)
     /// are on AND a genuinely wide bump was rescued; the firing canary the gate asserts on).
     adj_guard_relaxed_patches: std::cell::Cell<u64>,
     /// **wide-bump patch-economics probe** (feature `wide-bump-probe`). The adjacency
@@ -1192,11 +1192,11 @@ pub struct SparseLu {
     /// counts `m`) — the work every solve pays on top of the base factor, in deterministic
     /// counts. One length read per leg; reset by the rebuild.
     walk_work: std::cell::Cell<u64>,
-    /// The amortized refactorize clock (`Options::amortized_clock`, on by default): armed, a
+    /// The amortized refactorize clock (`Options::rebuild_amortized_clock`, on by default): armed, a
     /// chain at the count budget runs on while [`update_ticks`](Self::update_ticks) is below
     /// [`build_ticks`](Self::build_ticks), up to `ETA_CHAIN_GUARD`. Algorithm-essential decision
     /// state.
-    amortized_clock: std::cell::Cell<bool>,
+    rebuild_amortized_clock: std::cell::Cell<bool>,
     /// Ticks the forward solves spent in the update part of the factor since the last rebuild.
     update_ticks: std::cell::Cell<u64>,
     /// The last rebuild's own work in the same ticks.
@@ -1338,7 +1338,7 @@ pub struct SparseLu {
     // **0.3–2.0% dense**, so the second walk reads structural zero 98%+ of the time — and unlike the
     // [`ft_spike_scan_sparse`](Self::ft_spike_scan_sparse) pair it needs no support to be armed,
     // because elim runs on **every** update. Default `false`; the window gather stays the carry.
-    ft_shift_rides_elim: bool,
+    shift_in_elimination: bool,
     /// pooled scratch: the shifted rows' `(U-position, anchor, value)` triples, collected by the
     /// elimination in ascending U-position — the default's exact append and class-2 insert order.
     // pooled scratch: the shifted rows' `(U-position, anchor, value)` triples, collected by
@@ -1346,10 +1346,10 @@ pub struct SparseLu {
     ft_shift_nz: Vec<(u32, u32, f64)>,
     /// Cumulative count of FT updates whose shifted-row append read elim's list — a **public firing
     /// counter**, present in a default release build (`> 0` only when
-    /// [`ft_shift_rides_elim`](Self::ft_shift_rides_elim) is on and the update reached the commit).
+    /// [`shift_in_elimination`](Self::shift_in_elimination) is on and the update reached the commit).
     // Cumulative count of FT updates whose shifted-row append read elim's list — the lever's
     // **public non-vacuity observable**, present in a default release build (`> 0` only when
-    // [`ft_shift_rides_elim`](Self::ft_shift_rides_elim) is on and the update reached the commit).
+    // [`shift_in_elimination`](Self::shift_in_elimination) is on and the update reached the commit).
     shift_elim_updates: std::cell::Cell<u64>,
     /// Cumulative shifted-row spike nonzeros appended off elim's list. The update counter above
     /// proves the *branch* ran; this proves it had something to do — an FT chain whose bumps are
@@ -1500,7 +1500,7 @@ pub struct SparseLu {
     // of the result, rather than on every [`K_COL_OBS_STRIDE`]-th solve from all of it. Same scan
     // budget (`m/K_COL_OBS_STRIDE` positions per call either way); `false` — the default — is the
     // carry.
-    col_obs_sampled: bool,
+    density_sampling: bool,
 
     /// Times the col-class density estimator was actually fed from a dense-routed solve — the
     /// firing counter for both observation schemes: under the default strided scheme it is
@@ -2688,8 +2688,8 @@ impl Drop for SparseLu {
 /// (`rotate_cols`) never touch payloads, so only insert/remove/rebuild move the value lane. The
 /// solves still consume the index lane only — the value lane's consumer is phase 2.
 /// **consumption-aware adjacency guard** ratio `K = NUM/DEN = 1.4`: when the column-driven delete
-/// consumes `u_col_adj` every update ([`ft_update_column_u`](SparseLu::ft_update_column_u) +
-/// [`adj_guard_consumption`](SparseLu::adj_guard_consumption)), patch a bump iff `window_nnz × 1.4
+/// consumes `u_col_adj` every update ([`column_driven_update`](SparseLu::column_driven_update) +
+/// [`column_driven_consumption_guard`](SparseLu::column_driven_consumption_guard)), patch a bump iff `window_nnz × 1.4
 /// ≤ live nnz(U)`, i.e. `window_nnz × NUM ≤ live × DEN`. Patches up to `wOL ≈ 0.71` (the break-even
 /// band) and declines only the near-full bumps — a wash to patch and the arena-bloat source.
 /// Integer form keeps the guard exact and branch-cheap.
@@ -2718,8 +2718,8 @@ impl Drop for SparseLu {
 // (`rotate_cols`) never touch payloads, so only insert/remove/rebuild move the value lane. The
 // solves still consume the index lane only — the value lane's consumer is phase 2.
 // **consumption-aware adjacency guard** ratio `K = NUM/DEN = 1.4`: when the column-driven
-// delete consumes `u_col_adj` every update ([`ft_update_column_u`](SparseLu::ft_update_column_u) +
-// [`adj_guard_consumption`](SparseLu::adj_guard_consumption)), patch a bump iff
+// delete consumes `u_col_adj` every update ([`column_driven_update`](SparseLu::column_driven_update) +
+// [`column_driven_consumption_guard`](SparseLu::column_driven_consumption_guard)), patch a bump iff
 // `window_nnz × 1.4 ≤ live nnz(U)`, i.e. `window_nnz × NUM ≤ live × DEN`. Patches up to `wOL ≈ 0.71`
 // (the break-even band) and declines only the near-full bumps — a wash to patch and the
 // arena-bloat source. Integer form keeps the guard exact and branch-cheap; `1.4` is central in the
@@ -2863,7 +2863,7 @@ impl FlatAdj {
 
     // --- the ANCHORED discipline's two primitives (increment 1) ---------------------------
     //
-    // Under [`SparseLu::u_anchor`] a list's labels are **base row ids**, which the bump permutation
+    // Under [`SparseLu::column_driven_anchor`] a list's labels are **base row ids**, which the bump permutation
     // never moves, so the list carries no order worth maintaining: its only consumers are a scatter
     // to distinct rows and a reachability DFS whose `topo` is sorted before the numeric pass. Append
     // and swap-with-last replace the sorted insert/remove, and the whole class-3 relabel sweep
@@ -3141,7 +3141,7 @@ impl SparseLu {
             u_col_adj_cur: std::cell::RefCell::new(Vec::new()),
             u_col_adj_hot: std::cell::Cell::new(false),
             u_col_adj_valid: std::cell::Cell::new(false),
-            u_back_colscatter: false,
+            u_back_column_scatter: false,
             l_col_adj: Vec::new(),
             factorized: false,
             ft_etas: FtEtaFile::new(),
@@ -3155,9 +3155,9 @@ impl SparseLu {
             ft_bump_row: Vec::new(),
             ft_old_u_perm: Vec::new(),
             ft_scheme: FtScheme::Carry,
-            ft_update_column_u: false,
-            adj_guard_consumption: false,
-            u_anchor: false,
+            column_driven_update: false,
+            column_driven_consumption_guard: false,
+            column_driven_anchor: false,
             anchor_updates: std::cell::Cell::new(0),
             ft_col_drop: Vec::new(),
             col_u_updates: std::cell::Cell::new(0),
@@ -3193,7 +3193,7 @@ impl SparseLu {
             drift_rebuild: std::cell::Cell::new(false),
             work_clock_rho: std::cell::Cell::new(None),
             walk_work: std::cell::Cell::new(0),
-            amortized_clock: std::cell::Cell::new(false),
+            rebuild_amortized_clock: std::cell::Cell::new(false),
             update_ticks: std::cell::Cell::new(0),
             build_ticks: std::cell::Cell::new(0),
             amortized_trips: std::cell::Cell::new(0),
@@ -3218,7 +3218,7 @@ impl SparseLu {
             abover_touched_only: true,
             ft_inject_buf: std::cell::RefCell::new(Vec::new()),
             // default off until the ship-gate says otherwise; the window gather is the carry.
-            ft_shift_rides_elim: false,
+            shift_in_elimination: false,
             ft_shift_nz: Vec::new(),
             shift_elim_updates: std::cell::Cell::new(0),
             shift_elim_entries: std::cell::Cell::new(0),
@@ -3261,7 +3261,7 @@ impl SparseLu {
             fma_count: std::cell::Cell::new(0),
             ftran_density: std::cell::Cell::new(0.0),
             btran_density: std::cell::Cell::new(0.0),
-            col_obs_sampled: false,
+            density_sampling: false,
             col_obs_feeds: std::cell::Cell::new(0),
             col_density: std::cell::Cell::new(0.0),
             #[cfg(feature = "btran-profile")]
@@ -3545,7 +3545,7 @@ impl SparseLu {
     }
 
     /// **Commit B** — cumulative count of FT updates whose above-window delete bookkeeping took
-    /// the column-driven path (the non-vacuity observable: `> 0` only when `ft_update_column_u` is on
+    /// the column-driven path (the non-vacuity observable: `> 0` only when `column_driven_update` is on
     /// AND the maintained store was valid at the update).
     #[must_use]
     pub fn col_u_update_count(&self) -> u64 {
@@ -3553,9 +3553,9 @@ impl SparseLu {
     }
 
     /// **Anchored column store** — cumulative count of FT updates committed under the anchored
-    /// discipline (the option's firing counter: `> 0` only when `u_anchor` is on).
+    /// discipline (the option's firing counter: `> 0` only when `column_driven_anchor` is on).
     // **Anchored column store** — cumulative count of FT updates committed under the anchored
-    // discipline (the lever's non-vacuity observable: `> 0` only when `u_anchor` is on).
+    // discipline (the lever's non-vacuity observable: `> 0` only when `column_driven_anchor` is on).
     #[must_use]
     pub fn anchor_update_count(&self) -> u64 {
         self.anchor_updates.get()
@@ -3971,7 +3971,7 @@ impl SparseLu {
 
     /// **Chainable warm-on-cold adjacency rebuild** (default `false`). Rebuild `u_col_adj`
     /// at FT-update entry when it is stale, so the column-driven above-window path is taken instead
-    /// of the row-driven rewrite of every above-window row. Inert unless `ft_update_column_u` is on —
+    /// of the row-driven rewrite of every above-window row. Inert unless `column_driven_update` is on —
     /// that path is its only consumer.
     #[must_use]
     pub fn adj_warm_on_cold(mut self, on: bool) -> Self {
@@ -3979,13 +3979,13 @@ impl SparseLu {
         self
     }
 
-    /// **Chainable anchored column store** (default `false`) — see [`u_anchor`](Self::u_anchor).
+    /// **Chainable anchored column store** (default `false`) — see [`column_driven_anchor`](Self::column_driven_anchor).
     /// Bit-identical when on; the sorted U-position store stays the default.
-    // **Chainable anchored column store** (default `false`) — see [`u_anchor`](Self::u_anchor).
+    // **Chainable anchored column store** (default `false`) — see [`column_driven_anchor`](Self::column_driven_anchor).
     // Bit-identical when on; the incumbent sorted U-position store stays the carry.
     #[must_use]
-    pub fn u_anchor(mut self, on: bool) -> Self {
-        self.u_anchor = on;
+    pub fn column_driven_anchor(mut self, on: bool) -> Self {
+        self.column_driven_anchor = on;
         self
     }
 
@@ -3998,8 +3998,8 @@ impl SparseLu {
     // this makes the append pass read that result instead of gathering the window a second time.
     // Bit-identical: elim collects in ascending U-position, which is the carry's append order.
     #[must_use]
-    pub fn ft_shift_rides_elim(mut self, on: bool) -> Self {
-        self.ft_shift_rides_elim = on;
+    pub fn shift_in_elimination(mut self, on: bool) -> Self {
+        self.shift_in_elimination = on;
         self
     }
 

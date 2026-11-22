@@ -51,7 +51,7 @@ let opts = Options {
 
 Overrides the bound-flip post-handoff early-abandon window.
 
-`None` defers to the [`phase1_strategy`](/lp/dual-simplex/phase-1/#phase1_strategy-adaptive--lpsimplexmethoddualphase1strategy--adaptive--conservative)
+`None` defers to the [`boundflip_pace`](/lp/dual-simplex/phase-1/#boundflip_pace-adaptive--lpsimplexmethoddualphase1boundflippace--adaptive--conservative)
 policy, which computes `max(ntot, floor)`. `Some(n)` sets the window to **exactly `n`** — not
 `max(ntot, n)`.
 
@@ -62,7 +62,7 @@ form could never set the window below `ntot`, so it could never trip.
 ## `drift_alpha_tol` <B k="off">None</B> → `1e-7`
 
 Overrides the tolerance in the pivot cross-check that drives
-[`drift_check_alpha`](/lp/factorization/solves/#drift_check_alpha-true--lpsimplexsolvesdrift_check_alpha--false-path-change).
+[`drift_check`](/lp/factorization/solves/#drift_check-true--lpsimplexsolvesdrift_check--false-path-change).
 
 The non-vacuity gate sets a **negative** tolerance. That makes the multiply-form predicate
 
@@ -96,7 +96,7 @@ primal-infeasibility count fires the projection rule at the first judged sample.
 ```rust
 pub struct DebugSeams {
     pub dual_bland_iters: Option<u64>,        // None → ntot·8 + 200
-    pub bound_flip_abandon_floor: Option<u64>,// None → the phase1_strategy window
+    pub bound_flip_abandon_floor: Option<u64>,// None → the boundflip_pace window
     pub drift_alpha_tol: Option<f64>,         // None → 1e-7
     pub phase1_stall_cap: Option<u64>,        // None → PHASE1_STALL_CAP (64)
     pub pace_check_consts: Option<(u64, u64, u64)>, // None → (100, 1000, 1000)

@@ -17,7 +17,7 @@
 //! 12.4% of pivots did — about 43% of the available sparse routes lost, with the `x_B` fold and
 //! the DSE weight sweep both inheriting the decision.
 //!
-//! `Options::col_obs_sampled` strides **in space** instead: every call, a one-in-eight sample of
+//! `Options::density_sampling` strides **in space** instead: every call, a one-in-eight sample of
 //! the result. Same scan budget, eight times the observations.
 //!
 //! These tests pin that difference as behaviour — the routing decision itself, read through

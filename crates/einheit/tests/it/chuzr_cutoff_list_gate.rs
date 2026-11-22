@@ -1,4 +1,4 @@
-//! **The merit-cutoff CHUZR list — correctness gate.** With [`Options::chuzr_cutoff_list`] on,
+//! **The merit-cutoff CHUZR list — correctness gate.** With [`Options::row_choice_cutoff_list`] on,
 //! the dual leaving-row choice keeps a short list of the rows whose merit `viol²/w` reaches a
 //! cutoff (the top `max(500, 0.1%)` of the infeasible rows at the last rebuild), re-checks touched
 //! rows against it as they change, and rebuilds from all rows when the list runs out — the same
@@ -55,7 +55,7 @@ const FIXTURES: &[&str] = &[
 fn base() -> Options {
     Options {
         presolve: PresolveMode::Off,
-        slipstream_route: false,
+        slipstream_by_size: false,
         ..Options::default()
     }
 }
@@ -64,7 +64,7 @@ fn solve_arm(lp: &Model, list: bool) -> Solution {
     solve(
         lp,
         &Options {
-            chuzr_cutoff_list: list,
+            row_choice_cutoff_list: list,
             ..base()
         },
     )
@@ -193,7 +193,7 @@ fn the_list_holds_under_the_gather_sweep_and_devex() {
             (
                 "gather",
                 Options {
-                    chuzr_sweep: ChuzrSweep::Gather,
+                    row_choice_sweep: ChuzrSweep::Gather,
                     ..base()
                 },
             ),
@@ -209,7 +209,7 @@ fn the_list_holds_under_the_gather_sweep_and_devex() {
             let lever = solve(
                 &lp,
                 &Options {
-                    chuzr_cutoff_list: true,
+                    row_choice_cutoff_list: true,
                     ..opts
                 },
             );
@@ -243,14 +243,14 @@ fn a_degenerate_pivots_weight_update_queues_its_rows() {
         .expect("scagr7-2r-432 must parse");
     // Presolve on: the seat's own view, and the one the divergence was read on.
     let opts = Options {
-        slipstream_route: false,
+        slipstream_by_size: false,
         ..Options::default()
     };
     let carry = solve(&lp, &opts);
     let lever = solve(
         &lp,
         &Options {
-            chuzr_cutoff_list: true,
+            row_choice_cutoff_list: true,
             ..opts
         },
     );

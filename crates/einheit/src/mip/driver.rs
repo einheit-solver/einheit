@@ -179,11 +179,11 @@ fn without_fixed(lp: &Model) -> Option<(Model, Vec<usize>)> {
 fn nested_options(opts: &Options, threads: usize) -> Options {
     Options {
         racers: threads.clamp(1, opts.racers.max(1)),
-        heur_queue: false,
-        cutoff_probing: false,
+        heuristic_queue: false,
+        probing_cutoff: false,
         // A search inside another is run for a point within a node budget: a restart of it
-        // does not probe again ([`Options::probing_after_restart`] is the search's own).
-        probing_after_restart: false,
+        // does not probe again ([`Options::restart_probe_again`] is the search's own).
+        restart_probe_again: false,
         root_lp: match opts.root_lp {
             RootLp::Race => RootLp::Dual,
             one => one,
@@ -705,7 +705,7 @@ fn race_presolved<Br: Brancher, R: Reporter>(
 /// [`Options::presolve`] is on, mapped back through both presolves, and its search starts
 /// from `seed`: the incumbent found so far, in `orig`'s space. With `probe_race`, probing races
 /// this search's root ([`Options::probing_race`]); a restarted search probes again only with
-/// [`Options::probing_after_restart`].
+/// [`Options::restart_probe_again`].
 /// The conflicts probing found carry to the restarted search through its presolve
 /// ([`carry_conflicts`]); `carried` are those this search starts with.
 #[allow(clippy::too_many_arguments)]
@@ -762,7 +762,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     // A search whose root adopted the closed-root loop ([`Options::closed_root_loop`]) restarts
     // in its shape: clique and zero-half cuts, no bound tail-off, the binding freeze. Where the
     // adopted loop followed a shipped loop that had moved the bound, the restarted loop stops
-    // as [`Options::closed_root_restart`] says.
+    // as [`Options::closed_root_restart_stop`] says.
     // A search that restarted after a moved shipped loop keeps that stop through later restarts.
     let closed = closed.map(|shape| {
         if inherited {
@@ -828,7 +828,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             Some(&post2),
             seed,
             carried,
-            probe_race && opts.probing_after_restart,
+            probe_race && opts.restart_probe_again,
             opts,
             next,
             rep,
@@ -853,7 +853,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
                 root_time,
                 restart_spent,
             },
-            probe_race && opts.probing_after_restart,
+            probe_race && opts.restart_probe_again,
             opts,
             next,
             rep,
@@ -930,13 +930,13 @@ struct Carried {
 /// The options of a search restarted in the closed shape: clique and zero-half cuts and the
 /// binding freeze. After a shipped loop whose first round left the bound unmoved the restarted
 /// root's loop runs with no bound tail-off. After one that had moved the bound it stops as
-/// [`Options::closed_root_restart`] says: as the shipped loop does, or with no tail-off.
+/// [`Options::closed_root_restart_stop`] says: as the shipped loop does, or with no tail-off.
 fn closed_shape_options(opts: &Options, shape: ClosedShape) -> Options {
     let mut o = opts.clone();
     o.clique_cuts = true;
     o.zero_half_cuts = true;
     o.root_cut_freeze = cuts::Freeze::Binding;
-    match (shape, o.closed_root_restart) {
+    match (shape, o.closed_root_restart_stop) {
         (ClosedShape::AfterMove, ClosedRootRestart::Shipped) => {}
         (ClosedShape::Unmoved, _) | (ClosedShape::AfterMove, ClosedRootRestart::Open) => {
             o.root_cut_stops.tailoff = 0.0;
@@ -1697,7 +1697,7 @@ fn preview_beats_root(dir: f64, preview: f64, root: f64) -> bool {
 /// Probing's budget when it races the root ([`Options::probing_race`]): every binary, since
 /// the search does not wait for it, and stopped when the search ends.
 /// Whether probing `relax`'s binaries with the row `dir · cᵀx ≤ cutoff − dir · c₀` beside its
-/// own rows proves that no point has a key below `cutoff` ([`Options::cutoff_probing`]): the
+/// own rows proves that no point has a key below `cutoff` ([`Options::probing_cutoff`]): the
 /// probes empty the box, or the relaxation under their fixings, that row included, is infeasible
 /// or reaches the cutoff. The probes stop once the search halts. Also returns the LP iterations
 /// spent. Fixings that leave points hold only for points that beat the incumbent; they are not
@@ -1761,7 +1761,7 @@ const CUTOFF_POLL: Duration = Duration::from_millis(5);
 /// than a small part of their cores on a search whose incumbent improves often.
 const CUTOFF_SHARE: f64 = 0.1;
 
-/// The cutoff prober of a search with several racers ([`Options::cutoff_probing`]): a thread
+/// The cutoff prober of a search with several racers ([`Options::probing_cutoff`]): a thread
 /// beside them that, each time the shared incumbent improves, probes under its cutoff
 /// ([`cutoff_proves`]) and halts the search as proven when the probes leave no better point. The
 /// racers never wait for it. It sleeps between incumbents, spends at most [`CUTOFF_SHARE`] of the
@@ -1860,7 +1860,7 @@ fn race_probe(lp: &Model, opts: &Options, shared: &Shared<'_>, me: usize, second
             restarts_on_probe(
                 fixed + implications.equivalences().len(),
                 n_free,
-                opts.probing_restart_share,
+                opts.probing_restart_min_fixed_share,
                 false,
             )
         }
@@ -1943,11 +1943,11 @@ fn race_shared<Br: Brancher, R: Reporter>(
     // racer's thread: it runs beside the racers and never searches the tree. On the racers' idle
     // time every racer searches. One racer has no queue: it runs the same heuristics itself
     // ([`Racer::local_heuristics`]).
-    let queue = opts.heur_queue && racers > 1;
+    let queue = opts.heuristic_queue && racers > 1;
     // In the worker pool there is no dedicated worker: every thread is a racer, and any racer
-    // works the queue for a time ([`Options::heur_pool`]).
-    let pool = opts.heur_pool && opts.heur_queue_capacity > 1;
-    let worker = if queue && racers > 1 && opts.heur_time == HeurTime::Thread && !pool {
+    // works the queue for a time ([`Options::heuristic_pool`]).
+    let pool = opts.heuristic_pool && opts.heuristic_queue_capacity > 1;
+    let worker = if queue && racers > 1 && opts.heuristic_queue_time == HeurTime::Thread && !pool {
         racers -= 1;
         forks.pop()
     } else {
@@ -1973,7 +1973,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     .with_reference(reference)
     .with_root_time(root_time)
     .with_restart_spent(restart_spent)
-    .with_heur_queue(queue, opts.heur_time)
+    .with_heur_queue(queue, opts.heuristic_queue_time)
     .with_conflicts(conflicts)
     .within(outer);
     if let Some(inc) = seed {
@@ -1984,7 +1984,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
             shared.record_found(objective, Found::Carried);
         }
     }
-    let probes_cutoff = opts.cutoff_probing && racers > 1;
+    let probes_cutoff = opts.probing_cutoff && racers > 1;
     let outcomes = if forks.is_empty() && worker.is_none() {
         vec![Racer::new(lp, opts, &shared, 0, brancher, rep).run()]
     } else {
@@ -2028,7 +2028,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
                     })
                     .expect("spawn the heuristics worker")
             });
-            // The cutoff prober races beside the racers ([`Options::cutoff_probing`]).
+            // The cutoff prober races beside the racers ([`Options::probing_cutoff`]).
             let prober = probes_cutoff.then(|| {
                 let shared = &shared;
                 std::thread::Builder::new()
@@ -2490,7 +2490,7 @@ struct RacerStats {
     fixprop_walks: u64,
     fixprop_found: u64,
     fixprop_decisions: u64,
-    fixprop_flips: u64,
+    fix_propagate_flips: u64,
     fixprop_backtracks: u64,
     fixprop_repairs: u64,
     fixprop_repaired: u64,
@@ -2752,8 +2752,8 @@ fn fractional(lp: &Model, x: &[f64], int_tol: f64) -> bool {
     (0..lp.num_cols()).any(|j| lp.is_integer(j) && (x[j] - x[j].round()).abs() > int_tol)
 }
 
-/// The root cut loop's wall budget: [`RootCutStops::effort_lps`] root-LP solve times, at least
-/// [`RootCutStops::effort_floor_secs`], and never more than [`RootCutStops::time_share`] of the
+/// The root cut loop's wall budget: [`RootCutStops::effort_factor`] root-LP solve times, at least
+/// [`RootCutStops::floor_secs`], and never more than [`RootCutStops::time_share`] of the
 /// time limit or what is left of it.
 fn root_cut_budget(
     stops: &RootCutStops,
@@ -2761,7 +2761,7 @@ fn root_cut_budget(
     time_limit: Option<f64>,
     remaining: Option<f64>,
 ) -> f64 {
-    let mut budget = (stops.effort_lps * root_lp_secs).max(stops.effort_floor_secs);
+    let mut budget = (stops.effort_factor * root_lp_secs).max(stops.floor_secs);
     if let Some(t) = time_limit {
         budget = budget.min(t * stops.time_share);
     }
@@ -2848,7 +2848,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.fixprop_walks += h.stats.fixprop_walks;
         o.stats.fixprop_found += h.stats.fixprop_found;
         o.stats.fixprop_decisions += h.stats.fixprop_decisions;
-        o.stats.fixprop_flips += h.stats.fixprop_flips;
+        o.stats.fix_propagate_flips += h.stats.fix_propagate_flips;
         o.stats.fixprop_backtracks += h.stats.fixprop_backtracks;
         o.stats.fixprop_repairs += h.stats.fixprop_repairs;
         o.stats.fixprop_repaired += h.stats.fixprop_repaired;
@@ -3077,7 +3077,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         fixprop_walks: o.stats.fixprop_walks,
         fixprop_found: o.stats.fixprop_found,
         fixprop_decisions: o.stats.fixprop_decisions,
-        fixprop_flips: o.stats.fixprop_flips,
+        fix_propagate_flips: o.stats.fix_propagate_flips,
         fixprop_backtracks: o.stats.fixprop_backtracks,
         fixprop_repairs: o.stats.fixprop_repairs,
         fixprop_repaired: o.stats.fixprop_repaired,
@@ -3277,7 +3277,7 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// Whether the racer runs a point of the heuristics queue: the queue's worker always, a
     /// racer on the queue's idle time while it does.
     on_job: bool,
-    /// The heuristics a lone racer runs itself ([`Options::heur_one_racer`]), set up before its
+    /// The heuristics a lone racer runs itself ([`Options::heuristic_queue_one_racer`]), set up before its
     /// first node.
     local: Option<LocalHeur>,
     /// Crossover's place in the solution pool ([`Options::crossover`]): the incumbent it is
@@ -3336,14 +3336,14 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// ([`Racer::absorb_batch`]); `+inf` when there are none. They are not searched, so the
     /// search stops, and the bound this racer reports keeps theirs.
     lost_key: f64,
-    /// When this racer next checks the heuristics worker pool ([`Options::heur_pool`]).
+    /// When this racer next checks the heuristics worker pool ([`Options::heuristic_pool`]).
     next_pool_check: Instant,
     /// Since when this racer's time is the tree's, for the heuristics' budget
-    /// ([`Options::heur_budget`]), and whether it is away from the tree now.
+    /// ([`Options::heuristic_budget_share`]), and whether it is away from the tree now.
     tree_mark: Instant,
     away: bool,
     /// When this racer may next give the pool an exchange batch, and the exchange's draw state
-    /// ([`Options::node_exchange_secs`]).
+    /// ([`Options::exchange_interval_secs`]).
     next_exchange: Instant,
     exchange_rng: u64,
     /// What this racer's Local-MIP runs in the heuristics pool started from.
@@ -3486,7 +3486,7 @@ const SNAPSHOT_SECS: f64 = 0.1;
 const JOB_VALUE_WEIGHTS: [f64; 7] = [-4.762, 0.541, 3.318, 0.857, 0.766, -1.338, -0.332];
 
 /// The share of the gap, from the racer's best open bound towards the incumbent, within which a
-/// node's bound must lie for the node to be worth a node job ([`Options::heur_queue_promise`]):
+/// node's bound must lie for the node to be worth a node job ([`Options::heuristic_queue_post_promise`]):
 /// the better half. Provisional, not fitted.
 const PROMISE_SHARE: f64 = 0.5;
 
@@ -4162,14 +4162,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 if let Some(r) = self.probe_checkpoint() {
                     return self.restart_outcome(r);
                 }
-                // With [`Options::fixprop_before_cuts`], fix-and-propagate walks from the root LP's
+                // With [`Options::fix_propagate_before_cuts`], fix-and-propagate walks from the root LP's
                 // own point and basis, before the cut loop: the loop can spend the time the walks
                 // need, the cut point can send both walks into contradictions that the root LP's
                 // point does not, and the root is branched with the point in place. An integral
                 // point without indicators is left to the root's processing, which makes it the
                 // incumbent. The walks' point waits for the root event (the hook order is root,
                 // then incumbents).
-                let walked = if self.opts.fixprop_before_cuts
+                let walked = if self.opts.fix_propagate_before_cuts
                     && (self.shared.sides().is_some()
                         || fractional(root_model, &root.x, self.opts.int_tol))
                 {
@@ -4193,7 +4193,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 // the bound.
                 // A search with every shipped separator off asked for no cuts; it gets none here.
                 let separates =
-                    self.opts.cut_cmir || self.opts.cut_gmi || self.opts.cut_aggregation;
+                    self.opts.cmir_cuts || self.opts.gmi_cuts || self.opts.aggregation_cuts;
                 // Under the capped trigger a shipped loop that moved the bound and stalled is
                 // asked for a backlog ([`closed_loop_probes`]): the closed loop runs, and is kept
                 // only when its first round took the full cap and the loop moved the bound.
@@ -4391,9 +4391,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
     }
 
-    /// Whether the heuristics queue runs ([`Options::heur_queue`]): a worker beside the racers.
+    /// Whether the heuristics queue runs ([`Options::heuristic_queue`]): a worker beside the racers.
     fn queues_heuristics(&self) -> bool {
-        self.shared.heur_queue()
+        self.shared.heuristic_queue()
     }
 
     /// Work the heuristics queue until the search halts: the worker's whole life. It is a racer
@@ -4478,7 +4478,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 (model, start)
             }
         };
-        // A search from an incumbent is an arm of the heuristics' budget ([`Options::heur_budget`]);
+        // A search from an incumbent is an arm of the heuristics' budget ([`Options::heuristic_budget_share`]);
         // the first, before any incumbent, always runs.
         if key.is_finite() && !shared.ledger().allows(schedule::LOCAL_MIP) {
             return;
@@ -4616,7 +4616,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// The root heuristics after the cut loop, from the root's basis and point: fix-and-propagate
     /// from the cut point, the pump, the dive and the plugin heuristics, each behind its own flag,
-    /// while no incumbent exists. With [`Options::fixprop_before_cuts`] the walk from the cut
+    /// while no incumbent exists. With [`Options::fix_propagate_before_cuts`] the walk from the cut
     /// point runs only when the walk before the loop left no incumbent.
     fn root_heuristics(&mut self, basis: &[BasisStatus], x: &[f64], worker: bool) {
         if let Some(point) = self.walk_root(self.heur_relax(), basis, x) {
@@ -4651,7 +4651,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.maybe_sub_mip(x);
     }
 
-    /// The heuristics of a search with one racer and no queue ([`Options::heur_one_racer`]): the
+    /// The heuristics of a search with one racer and no queue ([`Options::heuristic_queue_one_racer`]): the
     /// racer runs what a worker would, itself, before its next node. Feasibility jump runs once,
     /// before the first node; then the root's point runs the deferred root heuristics, and each
     /// node LP point kept at branching the sub-MIP and crossover, as queued points do. A search
@@ -4679,7 +4679,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.shared.lone_heuristics()
     }
 
-    /// Between nodes, at most once per [`Options::heur_pool_poll`]: become a heuristics worker
+    /// Between nodes, at most once per [`Options::heuristic_pool_poll_secs`]: become a heuristics worker
     /// while the pool has fewer than its workers ([`Shared::join_pool_standing`]), or else a
     /// jumper while the queue holds its high band ([`Shared::join_pool`]); either way park this
     /// racer's tree in the node pool and work the queue, a jumper until the queue falls to its low
@@ -4687,14 +4687,15 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     fn maybe_serve_pool(&mut self) {
         // The lead stays on the tree: it reports progress and takes the restarts and the probe's
         // result.
-        if !self.opts.heur_pool || self.lead() {
+        if !self.opts.heuristic_pool || self.lead() {
             return;
         }
         let now = Instant::now();
         if now < self.next_pool_check {
             return;
         }
-        self.next_pool_check = now + Duration::from_secs_f64(self.opts.heur_pool_poll.max(0.0));
+        self.next_pool_check =
+            now + Duration::from_secs_f64(self.opts.heuristic_pool_poll_secs.max(0.0));
         let standing = self.shared.join_pool_standing();
         if !standing && !self.shared.join_pool() {
             return;
@@ -4780,12 +4781,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     }
 
     /// Whether a node whose bound key is `bound_key` is worth a node job
-    /// ([`Options::heur_queue_promise`]): always with the rule off or no incumbent, and otherwise
+    /// ([`Options::heuristic_queue_post_promise`]): always with the rule off or no incumbent, and otherwise
     /// when the node's bound lies in the better half of the gap between this racer's best open
     /// bound and the incumbent.
     fn node_job_promising(&self, bound_key: f64) -> bool {
         let inc = self.shared.incumbent_key();
-        if !self.opts.heur_queue_promise || !inc.is_finite() {
+        if !self.opts.heuristic_queue_post_promise || !inc.is_finite() {
             return true;
         }
         let best = self.open_bound_key().min(bound_key);
@@ -4829,7 +4830,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     fn work_pool(&mut self, standing: bool) {
         #[cfg(feature = "stats")]
         let began = Instant::now();
-        let wait = Duration::from_secs_f64(self.opts.heur_pool_poll.max(0.0));
+        let wait = Duration::from_secs_f64(self.opts.heuristic_pool_poll_secs.max(0.0));
         loop {
             // A worker gives each new incumbent one Local-MIP search before its next job, as the
             // dedicated worker does: the queue is rarely empty, so waiting for an empty one
@@ -4867,7 +4868,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.tree = *tree;
         }
         let batch = if self.tree.open_len() == 0 {
-            self.shared.take_nodes(self.me, self.opts.heur_pool_take)
+            self.shared
+                .take_nodes(self.me, self.opts.heuristic_pool_take)
         } else {
             Vec::new()
         };
@@ -4951,7 +4953,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return;
         }
         // A node job its arm's budget no longer allows is dropped: it waited behind others that
-        // spent the share ([`Options::heur_budget`]). The root's job is never charged.
+        // spent the share ([`Options::heuristic_budget_share`]). The root's job is never charged.
         if !job.root && !self.shared.ledger().allows(schedule::SUB_MIP) {
             return;
         }
@@ -5148,7 +5150,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             && restarts_on_probe(
                 fixed + probe.equivalences(),
                 n_free,
-                self.opts.probing_restart_share,
+                self.opts.probing_restart_min_fixed_share,
                 missed,
             )
         {
@@ -5158,11 +5160,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         None
     }
 
-    /// Cutoff probing ([`Options::cutoff_probing`]) in a search with one racer, between nodes,
+    /// Cutoff probing ([`Options::probing_cutoff`]) in a search with one racer, between nodes,
     /// once per cutoff ([`cutoff_proves`]); with more racers its own thread does it
     /// ([`serve_cutoff_probes`]).
     fn cutoff_probe(&mut self) -> Option<Restart> {
-        if !self.opts.cutoff_probing || self.shared.racers() > 1 || self.shared.halted() {
+        if !self.opts.probing_cutoff || self.shared.racers() > 1 || self.shared.halted() {
             return None;
         }
         self.sync_cutoff();
@@ -5423,11 +5425,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // The closed-root shape stops on its tail-off: its own families decide its rounds.
             gap_share: if closed { 0.0 } else { stops.gap_share },
             // A closed loop the capped trigger let in runs a streak of its own
-            // ([`Options::closed_root_stall_rounds`]).
+            // ([`Options::closed_root_capped_stall_rounds`]).
             // On the first-round path, a streak of its own when one is set
             // ([`Options::closed_root_unmoved_stall_rounds`]).
             stall_rounds: if probe {
-                self.opts.closed_root_stall_rounds
+                self.opts.closed_root_capped_stall_rounds
             } else if closed && self.opts.closed_root_unmoved_stall_rounds > 0 {
                 self.opts.closed_root_unmoved_stall_rounds
             } else {
@@ -5438,7 +5440,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             run_on: (!closed && !probe && stops.run_on).then_some(cuts::RunOn {
                 window: stops.run_on_window,
                 gain: stops.run_on_gain,
-                work: stops.run_on_work,
+                work: stops.run_on_work_factor,
             }),
             // The shipped loop hands an unmoved first round to the closed-root loop at once;
             // the closed loop itself runs its stall streak through.
@@ -5447,9 +5449,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             stop_uncapped_first: probe,
             int_tol: self.opts.int_tol,
             incumbent: Some(cuts::IncumbentKey(&incumbent)),
-            pool_nnz_share: stops.pool_nnz_share,
-            aggregation: self.opts.cut_aggregation,
-            aggregation_rules: self.opts.cut_aggregation_rules,
+            pool_share: stops.pool_share,
+            aggregation: self.opts.aggregation_cuts,
+            aggregation_rules: self.opts.aggregation_rules,
             indicators: if self.opts.indicator_cuts {
                 self.shared.sides()
             } else {
@@ -5479,8 +5481,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 cmir_flips: self.opts.cmir_flips,
                 ..cuts::MirParams::default()
             },
-            cmir: self.opts.cut_cmir,
-            gmi: self.opts.cut_gmi,
+            cmir: self.opts.cmir_cuts,
+            gmi: self.opts.gmi_cuts,
             // The closed-root shape keeps GMI in every round: its own families decide its rounds.
             gmi_rounds: if closed {
                 u32::MAX
@@ -5635,9 +5637,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             max_rounds: stops.max_rounds,
             // No bound tail-off: the phase is for a root whose bound may no longer move.
             tailoff: f64::NEG_INFINITY,
-            pool_nnz_share: stops.pool_nnz_share,
-            aggregation: self.opts.cut_aggregation,
-            aggregation_rules: self.opts.cut_aggregation_rules,
+            pool_share: stops.pool_share,
+            aggregation: self.opts.aggregation_cuts,
+            aggregation_rules: self.opts.aggregation_rules,
             indicators: None,
             cliques: Some(&table),
             zero_half: true,
@@ -5653,8 +5655,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 cmir_flips: self.opts.cmir_flips,
                 ..cuts::MirParams::default()
             },
-            cmir: self.opts.cut_cmir,
-            gmi: self.opts.cut_gmi,
+            cmir: self.opts.cmir_cuts,
+            gmi: self.opts.gmi_cuts,
             ..RootCutParams::default()
         };
         let separators: Vec<(Separator, Family)> = params
@@ -5732,8 +5734,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             symmetry: false,
             closed_root: false,
             // A neighbourhood is searched for a point, not a proof.
-            cutoff_probing: false,
-            heur_queue: false,
+            probing_cutoff: false,
+            heuristic_queue: false,
             presolve: true,
             heuristics: Vec::new(),
             separators: Vec::new(),
@@ -5818,7 +5820,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             .iter()
             .filter(|&&(j, lo, hi)| free(j) && lo == hi)
             .count();
-        if !restart::triggers(fixed, n_free, self.opts.restart_share)
+        if !restart::triggers(fixed, n_free, self.opts.restart_min_fixed_share)
             || self.shared.restart_spent()
             || !self.restart_is_due()
         {
@@ -6005,7 +6007,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             .enumerate()
             .filter(|(_, h)| h.node_every() > 0 && nodes.is_multiple_of(h.node_every()))
         {
-            // Each plugin heuristic is an arm of the heuristics' budget ([`Options::heur_budget`]):
+            // Each plugin heuristic is an arm of the heuristics' budget ([`Options::heuristic_budget_share`]):
             // it runs while its share allows, and its call and what it found are charged to it.
             let arm = schedule::PLUGINS + i;
             if !self.shared.ledger().allows(arm) {
@@ -6025,7 +6027,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         (f64::INFINITY, JobFeatures::default())
                     };
                     // The racer decides whether the node is worth the heuristic, by the same
-                    // floor as a node job ([`Options::heur_min_value`]); the queue only holds it.
+                    // floor as a node job ([`Options::heuristic_queue_post_min_value`]); the queue only holds it.
                     if value < self.shared.min_job_value() {
                         continue;
                     }
@@ -6101,7 +6103,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// Root fix-and-propagate ([`Options::fix_propagate`]) on `model` from its optimal basis and
     /// point `root_x`: the model the root LP solved, before the cut loop, or the cut loop's
-    /// relaxation after it ([`Options::fixprop_before_cuts`]). It fires only when enabled and no
+    /// relaxation after it ([`Options::fix_propagate_before_cuts`]). It fires only when enabled and no
     /// incumbent exists yet. It returns the walks' point, verified on the search's model, for
     /// [`offer_walk`](Self::offer_walk): the walk proposes, verification on the original model
     /// disposes.
@@ -6126,17 +6128,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.opts.feas_tol,
             self.remaining(),
             fixprop::FixPropParams {
-                max_flips: self.opts.fixprop_flips,
-                backtrack: self.opts.fixprop_backtrack,
+                max_flips: self.opts.fix_propagate_flips,
+                backtrack: self.opts.fix_propagate_backtrack,
                 max_lp_iters: self.root_iter_bound(),
-                repair: self.opts.fixprop_repair,
+                repair: self.opts.fix_propagate_repair,
             },
         );
         self.stats.fixprop_walks += out.walks;
         self.stats.fixprop_repairs += out.repairs;
         self.stats.fixprop_repaired += out.repaired;
         self.stats.fixprop_decisions += out.decisions;
-        self.stats.fixprop_flips += out.flips;
+        self.stats.fix_propagate_flips += out.flips;
         self.stats.fixprop_backtracks += out.backtracks;
         self.stats.fixprop_stops = out.stops;
         #[cfg(feature = "stats")]
@@ -6236,8 +6238,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 // sub-MIP ran 1,465 refinement rounds for no generator).
                 symmetry: false,
                 closed_root_ladder: false,
-                cutoff_probing: false,
-                heur_queue: false,
+                probing_cutoff: false,
+                heuristic_queue: false,
                 presolve: true,
                 heuristics: Vec::new(),
                 separators: Vec::new(),
@@ -6336,8 +6338,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // The ladder is for the search's own root; a neighbourhood keeps the shipped phase.
             closed_root_ladder: false,
             // A neighbourhood is searched for a point, not a proof.
-            cutoff_probing: false,
-            heur_queue: false,
+            probing_cutoff: false,
+            heuristic_queue: false,
             presolve: true,
             heuristics: Vec::new(),
             separators: Vec::new(),
@@ -6432,8 +6434,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // sub-MIP ran 1,465 refinement rounds for no generator).
             symmetry: false,
             closed_root_ladder: false,
-            cutoff_probing: false,
-            heur_queue: false,
+            probing_cutoff: false,
+            heuristic_queue: false,
             presolve: true,
             heuristics: Vec::new(),
             separators: Vec::new(),
@@ -7379,15 +7381,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// Hand an idle racer work: this racer's most promising open node, with its basis. The plunge
     /// target stays, and a racer never gives away its last node.
-    /// A racer waits for work: hand it some. With the exchange ([`Options::node_exchange_secs`])
+    /// A racer waits for work: hand it some. With the exchange ([`Options::exchange_interval_secs`])
     /// a racer with nodes to spare gives the pool a batch from the middle of its frontier, at most
     /// once per interval; between batches, or with too few nodes for one, its most promising
     /// node, so a waiting racer never waits out the interval.
     fn feed_waiting(&mut self) {
-        if self.opts.node_exchange_secs > 0.0 {
+        if self.opts.exchange_interval_secs > 0.0 {
             let now = Instant::now();
             if now >= self.next_exchange {
-                self.next_exchange = now + Duration::from_secs_f64(self.opts.node_exchange_secs);
+                self.next_exchange =
+                    now + Duration::from_secs_f64(self.opts.exchange_interval_secs);
                 if self.exchange_out() {
                     return;
                 }
@@ -7396,13 +7399,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.donate();
     }
 
-    /// Give the pool a batch of [`Options::node_exchange_batch`] open nodes from the middle of this
+    /// Give the pool a batch of [`Options::exchange_batch`] open nodes from the middle of this
     /// racer's frontier: drawn at random from the ranks between the best quarter and the worst
     /// third, so the racer keeps its most promising nodes and the pool does not fill with
     /// hopeless ones. `false` when the frontier holds fewer than four batches, or the batch does
     /// not encode; the frontier is then as it was. One pool lock, no file.
     fn exchange_out(&mut self) -> bool {
-        let size = self.opts.node_exchange_batch.max(1);
+        let size = self.opts.exchange_batch.max(1);
         let open = self.tree.open_len();
         if open < 4 * size {
             return false;
@@ -7596,7 +7599,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 probes: 0,
                 probe_iters: 0,
                 probe_refactorizes: 0,
-                helpers: if self.opts.sb_parallel_root
+                helpers: if self.opts.strong_branching_parallel_root
                     && trail.is_empty()
                     && self.shared.racers() > 1
                 {
@@ -7650,7 +7653,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if matches!(branching, Branching::On { .. }) {
             if self.queues_heuristics() && self.shared.queue_by_value() {
                 // A racer posts a branching's point when it is likely enough to find
-                // ([`Options::heur_min_value`]), worth that likelihood: the queue keeps the most
+                // ([`Options::heuristic_queue_post_min_value`]), worth that likelihood: the queue keeps the most
                 // valuable and drops the rest ([`ValueQueue`]).
                 let (value, features) =
                     self.node_job_value(bound_key, &sol.x, schedule::SUB_MIP, depth);
@@ -7931,7 +7934,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// a node below the root, taken from the frontier, at a multiple of the racer's gap among
     /// such nodes (`node_cut_every`, longer while its loops add no row under
     /// [`Options::node_cut_backoff`]), while the rows added after the root are under their budget
-    /// ([`Options::node_cut_rows`]), memory is not tight, and the relaxation's versions hold less
+    /// ([`Options::node_cut_rows_share`]), memory is not tight, and the relaxation's versions hold less
     /// than their share of it: each batch of rows is a copy of the relaxation that lives until
     /// the search ends.
     fn node_cuts_due(&self, id: Option<NodeId>) -> bool {
@@ -7944,7 +7947,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             && !self.shared.memory_tight()
             && self.shared.live_room()
             && ((self.shared.live_rows() - self.shared.root_rows()) as f64)
-                < self.opts.node_cut_rows * self.lp.num_rows() as f64
+                < self.opts.node_cut_rows_share * self.lp.num_rows() as f64
     }
 
     /// einheit's own separators at a node below the root ([`Options::node_cut_every`]): the cut
@@ -7983,9 +7986,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             max_rounds: self.opts.node_cut_rounds,
             tailoff: stops.tailoff,
             int_tol: self.opts.int_tol,
-            pool_nnz_share: stops.pool_nnz_share,
-            aggregation: self.opts.cut_aggregation,
-            aggregation_rules: self.opts.cut_aggregation_rules,
+            pool_share: stops.pool_share,
+            aggregation: self.opts.aggregation_cuts,
+            aggregation_rules: self.opts.aggregation_rules,
             freeze: self.opts.root_cut_freeze,
             manager: self.opts.cut_selection.params(self.opts.root_cut_per_round),
             mir: cuts::MirParams {
@@ -7997,7 +8000,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 cmir_flips: self.opts.cmir_flips,
                 ..cuts::MirParams::default()
             },
-            cmir: self.opts.cut_cmir,
+            cmir: self.opts.cmir_cuts,
             gmi: false,
             zero_half: self.opts.zero_half_cuts,
             node_bounds: trail,
@@ -8611,7 +8614,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// as the root's result, as it would without the race.
     ///
     /// The interior-point method starts only after the dual simplex's head start
-    /// ([`Options::root_ipm_head_start`]); a dual simplex done within it wakes the waiting thread,
+    /// ([`Options::root_ipm_head_start_secs`]); a dual simplex done within it wakes the waiting thread,
     /// which then never starts.
     fn race_root_lp(&self, model: &Model, o: crate::lp::Options) -> LpSolution {
         const DUAL: u8 = 1;
@@ -8624,7 +8627,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             .callbacks
             .add_controller(Arc::new(CalledOff(Arc::clone(&called_off))));
         let head_start = Instant::now().checked_add(
-            Duration::try_from_secs_f64(self.opts.root_ipm_head_start).unwrap_or(Duration::MAX),
+            Duration::try_from_secs_f64(self.opts.root_ipm_head_start_secs)
+                .unwrap_or(Duration::MAX),
         );
         let ipm_thread = {
             let (lp, off, won, kept) = (
@@ -8896,7 +8900,7 @@ mod tests {
         assert_eq!(moved.root_cut_stops.stall_rounds, stall);
 
         let with = |restart| Options {
-            closed_root_restart: restart,
+            closed_root_restart_stop: restart,
             ..Options::default()
         };
         let open = closed_shape_options(&with(Open), ClosedShape::AfterMove);
@@ -9249,7 +9253,7 @@ mod tests {
         let lp = binary_knapsack();
         let opts = Options {
             racers: 1,
-            heur_budget: 0.1,
+            heuristic_budget_share: 0.1,
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
@@ -9312,8 +9316,8 @@ mod tests {
         let opts = Options {
             // The single slot and its dedicated worker (the defaults are the value queue and
             // the pool).
-            heur_queue_capacity: 1,
-            heur_pool: false,
+            heuristic_queue_capacity: 1,
+            heuristic_pool: false,
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
@@ -9373,8 +9377,8 @@ mod tests {
         let opts = Options {
             // The single slot and its dedicated worker (the defaults are the value queue and
             // the pool).
-            heur_queue_capacity: 1,
-            heur_pool: false,
+            heuristic_queue_capacity: 1,
+            heuristic_pool: false,
             ..Options::default()
         };
         let idle = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
@@ -9402,7 +9406,7 @@ mod tests {
     fn the_job_queue_keeps_the_most_valuable_jobs() {
         let lp = binary_knapsack();
         let opts = Options {
-            heur_queue_capacity: 8,
+            heuristic_queue_capacity: 8,
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 4, MemoryWatch::none())
@@ -9452,13 +9456,13 @@ mod tests {
     fn workers_join_for_good_and_jumpers_by_the_band() {
         let lp = binary_knapsack();
         let opts = Options {
-            heur_queue_capacity: 8,
-            heur_pool: true,
-            heur_workers: 1.0,
-            heur_jumpers: 2,
+            heuristic_queue_capacity: 8,
+            heuristic_pool: true,
+            heuristic_pool_workers: 1.0,
+            heuristic_pool_jumpers: 2,
             // Four jobs to jump in, one or none to jump back.
-            heur_jump_high: 0.5,
-            heur_jump_low: 0.125,
+            heuristic_pool_jump_high: 0.5,
+            heuristic_pool_jump_low: 0.125,
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 4, MemoryWatch::none())
@@ -9494,8 +9498,8 @@ mod tests {
         let opts = Options {
             racers: 2,
             local_mip: true,
-            heur_queue_capacity: 8,
-            heur_pool: true,
+            heuristic_queue_capacity: 8,
+            heuristic_pool: true,
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none())
@@ -9528,9 +9532,9 @@ mod tests {
         let lp = binary_knapsack();
         for (workers, racers, want) in [(1.0, 7, 1), (0.3, 7, 2), (0.0, 7, 0), (10.0, 4, 3)] {
             let opts = Options {
-                heur_queue_capacity: 8,
-                heur_pool: true,
-                heur_workers: workers,
+                heuristic_queue_capacity: 8,
+                heuristic_pool: true,
+                heuristic_pool_workers: workers,
                 ..Options::default()
             };
             let shared = Shared::new(&lp, None, &opts, 1.0, racers, MemoryWatch::none())
@@ -9547,8 +9551,8 @@ mod tests {
         let carry = Options {
             // The single slot and its dedicated worker (the defaults are the value queue and
             // the pool).
-            heur_queue_capacity: 1,
-            heur_pool: false,
+            heuristic_queue_capacity: 1,
+            heuristic_pool: false,
             ..Options::default()
         };
         let worker = Shared::new(&lp, None, &carry, 1.0, 2, MemoryWatch::none())
@@ -9557,8 +9561,8 @@ mod tests {
         assert_eq!((w.tree, w.heuristics, w.idle), (2, 1, 0));
 
         let opts = Options {
-            heur_queue_capacity: 16,
-            heur_pool: true,
+            heuristic_queue_capacity: 16,
+            heuristic_pool: true,
             ..Options::default()
         };
         let pool = Shared::new(&lp, None, &opts, 1.0, 3, MemoryWatch::none())
@@ -9594,9 +9598,9 @@ mod tests {
         let lp = binary_knapsack();
         for waiting in [false, true] {
             let opts = Options {
-                heur_queue_capacity: 8,
-                heur_pool: true,
-                heur_pool_waiting: waiting,
+                heuristic_queue_capacity: 8,
+                heuristic_pool: true,
+                heuristic_pool_waiting: waiting,
                 // No start work: the test is about the node jobs.
                 feasibility_jump: false,
                 tempering: false,
@@ -9629,8 +9633,8 @@ mod tests {
     fn a_pool_member_with_no_node_lets_the_proof_close() {
         let lp = binary_knapsack();
         let opts = Options {
-            heur_queue_capacity: 8,
-            heur_pool: true,
+            heuristic_queue_capacity: 8,
+            heuristic_pool: true,
             feasibility_jump: false,
             tempering: false,
             ..Options::default()
@@ -9664,13 +9668,13 @@ mod tests {
     fn the_pools_start_work_goes_once_to_the_first_waiting_racer() {
         let lp = binary_knapsack();
         let opts = Options {
-            heur_queue_capacity: 8,
-            heur_pool: true,
+            heuristic_queue_capacity: 8,
+            heuristic_pool: true,
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 3, MemoryWatch::none())
             .with_heur_queue(true, HeurTime::Thread);
-        assert!(shared.heur_pool());
+        assert!(shared.heuristic_pool());
         shared.publish_open(0, 0.0, 5);
         assert!(matches!(shared.wait_for_work(1), Some(Work::Start)));
         assert_eq!(
@@ -9799,9 +9803,9 @@ mod tests {
         // With the pool and no worker waiting, the demand is one job.
         for (pool, below, wanted) in [(false, 0, 1), (true, 0, 1), (false, 3, 3)] {
             let opts = Options {
-                heur_queue_capacity: 8,
-                heur_pool: pool,
-                heur_queue_post_below: below,
+                heuristic_queue_capacity: 8,
+                heuristic_pool: pool,
+                heuristic_queue_post_below: below,
                 ..Options::default()
             };
             let shared = Shared::new(&lp, None, &opts, 1.0, 3, MemoryWatch::none())
@@ -9821,7 +9825,7 @@ mod tests {
     fn the_yield_gate_stops_node_jobs_that_find_nothing() {
         let lp = binary_knapsack();
         let opts = Options {
-            heur_queue_yield: 2,
+            heuristic_queue_post_yield: 2,
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
@@ -9849,7 +9853,7 @@ mod tests {
     fn a_node_job_waits_for_news_after_a_miss() {
         let lp = binary_knapsack();
         let opts = Options {
-            heur_queue_novelty: true,
+            heuristic_queue_post_novelty: true,
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none());
@@ -9893,7 +9897,7 @@ mod tests {
         lp.col_type = vec![VarType::Binary; 2];
         for (promise, want) in [(true, [true, true, false]), (false, [true, true, true])] {
             let opts = Options {
-                heur_queue_promise: promise,
+                heuristic_queue_post_promise: promise,
                 ..Options::default()
             };
             let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
@@ -9961,7 +9965,7 @@ mod tests {
                 ))
                 .unwrap();
             let opts = Options {
-                heur_queue_capacity: 8,
+                heuristic_queue_capacity: 8,
                 heuristics: vec![plugin::heuristic(&registry, "seen").unwrap()],
                 ..Options::default()
             };
@@ -10003,8 +10007,8 @@ mod tests {
     fn the_exchange_gives_the_pool_a_batch_from_the_middle() {
         let lp = binary_knapsack();
         let opts = Options {
-            node_exchange_secs: 60.0,
-            node_exchange_batch: 4,
+            exchange_interval_secs: 60.0,
+            exchange_batch: 4,
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none());
@@ -10136,7 +10140,7 @@ mod tests {
         let opts = Options {
             racers: 1,
             local_mip: true,
-            heur_budget: 0.1,
+            heuristic_budget_share: 0.1,
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
@@ -10172,8 +10176,8 @@ mod tests {
         let opts = Options {
             // The single slot and its dedicated worker (the defaults are the value queue and
             // the pool).
-            heur_queue_capacity: 1,
-            heur_pool: false,
+            heuristic_queue_capacity: 1,
+            heuristic_pool: false,
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
@@ -10219,8 +10223,8 @@ mod tests {
             fix_propagate: false,
             root_cuts: false,
             closed_root: false,
-            heur_queue: true,
-            heur_one_racer: true,
+            heuristic_queue: true,
+            heuristic_queue_one_racer: true,
             feasibility_jump: true,
             ..Options::default()
         };
@@ -10248,15 +10252,15 @@ mod tests {
         let lp = fractional_knapsack();
         let lone = Options {
             racers: 1,
-            heur_queue: true,
-            heur_one_racer: true,
+            heuristic_queue: true,
+            heuristic_queue_one_racer: true,
             ..Options::default()
         };
         assert!(!lone.sub_mip && lone.heuristics.is_empty());
         let shared = Shared::new(&lp, None, &lone, -1.0, 1, MemoryWatch::none());
         assert!(shared.lone_heuristics() && shared.keeps_search_point());
         let off = Options {
-            heur_one_racer: false,
+            heuristic_queue_one_racer: false,
             ..lone.clone()
         };
         let shared = Shared::new(&lp, None, &off, -1.0, 1, MemoryWatch::none());
@@ -10299,8 +10303,8 @@ mod tests {
             fix_propagate: false,
             root_cuts: false,
             closed_root: false,
-            heur_queue: true,
-            heur_one_racer: true,
+            heuristic_queue: true,
+            heuristic_queue_one_racer: true,
             // Feasibility jump's point would leave the sub-MIP on RENS until a better one lands.
             feasibility_jump: false,
             local_mip: false,
@@ -10343,12 +10347,12 @@ mod tests {
             fix_propagate: false,
             root_cuts: false,
             closed_root: false,
-            heur_queue: true,
-            cutoff_probing: true,
+            heuristic_queue: true,
+            probing_cutoff: true,
             root_lp: RootLp::Race,
             // The dedicated worker this test counts (the pool, on by default, has none).
-            heur_queue_capacity: 1,
-            heur_pool: false,
+            heuristic_queue_capacity: 1,
+            heuristic_pool: false,
             ..Options::default()
         };
         let top = search_with(&lp, &opts, Pseudocost::default());
@@ -10368,16 +10372,16 @@ mod tests {
             assert!(!inner.heur_worker, "no heuristics worker beside it");
         }
         let nested = nested_options(&opts, 1);
-        assert!(!nested.cutoff_probing, "no cutoff prober beside it");
+        assert!(!nested.probing_cutoff, "no cutoff prober beside it");
         // Probing after a restart is the outer search's: inside it, a sub-MIP's node budget
         // would go to restarts (neos-885086's sub-MIPs ended at half their budget and found
         // fewer points).
         let again = Options {
-            probing_after_restart: true,
+            restart_probe_again: true,
             ..opts.clone()
         };
         assert!(
-            !nested_options(&again, 1).probing_after_restart,
+            !nested_options(&again, 1).restart_probe_again,
             "a nested search does not probe again after a restart"
         );
         assert_eq!(
@@ -10409,9 +10413,9 @@ mod tests {
         let nested = nested_options(&opts, 2);
         let listed = Options {
             racers: nested.racers,
-            heur_queue: nested.heur_queue,
-            cutoff_probing: nested.cutoff_probing,
-            probing_after_restart: nested.probing_after_restart,
+            heuristic_queue: nested.heuristic_queue,
+            probing_cutoff: nested.probing_cutoff,
+            restart_probe_again: nested.restart_probe_again,
             root_lp: nested.root_lp,
             restart: nested.restart,
             ..opts.clone()
@@ -10420,8 +10424,8 @@ mod tests {
         assert_eq!(
             (
                 nested.racers,
-                nested.heur_queue,
-                nested.cutoff_probing,
+                nested.heuristic_queue,
+                nested.probing_cutoff,
                 nested.restart
             ),
             (2, false, false, false)
@@ -10491,7 +10495,7 @@ mod tests {
                 racers: 1,
                 restart: true,
                 // Any root fixing restarts.
-                restart_share: 1e-9,
+                restart_min_fixed_share: 1e-9,
                 ..Options::default()
             };
             let top = search_with(&lp, &opts, Pseudocost::default());
@@ -10752,7 +10756,7 @@ mod tests {
             racers: 1, // one racer: the rejected leaves and the node count are then exact
             // No queue on the racer: feasibility jump's point x = 0 is one the corrupt postsolve
             // maps to a feasible point, and the test needs every candidate to fail.
-            heur_one_racer: false,
+            heuristic_queue_one_racer: false,
             ..Options::default()
         };
         let (sol, _) = race_on(
@@ -11451,12 +11455,12 @@ mod tests {
         lp.col_type = vec![VarType::Binary; 12];
         let opts = Options {
             racers: 2,
-            heur_queue: true,
-            heur_time: HeurTime::Thread,
+            heuristic_queue: true,
+            heuristic_queue_time: HeurTime::Thread,
             feasibility_jump: true,
             // On the dedicated worker this test reads (the pool, on by default, has none).
-            heur_queue_capacity: 1,
-            heur_pool: false,
+            heuristic_queue_capacity: 1,
+            heuristic_pool: false,
             ..Options::default()
         };
         let sol = crate::mip::solve(&lp, &opts);
@@ -11491,7 +11495,7 @@ mod tests {
         lp
     }
 
-    /// The cut loop's budget: `effort_lps` root-LP times, `effort_floor_secs` at least, never more
+    /// The cut loop's budget: `effort_factor` root-LP times, `floor_secs` at least, never more
     /// than `time_share` of the time limit nor what is left of it. The stops are set here, ten
     /// root-LP times, a tenth of a second and a fifth of the limit, so the formula is read with
     /// every bound active (the defaults lift most of them).
@@ -11499,8 +11503,8 @@ mod tests {
     fn the_root_cut_budget_follows_the_root_lp() {
         let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
         let s = RootCutStops {
-            effort_lps: 10.0,
-            effort_floor_secs: 0.1,
+            effort_factor: 10.0,
+            floor_secs: 0.1,
             time_share: 0.2,
             ..RootCutStops::default()
         };
@@ -11526,7 +11530,7 @@ mod tests {
             reduced_cost_fixing: false,
             // No sub-MIP between nodes: its early incumbent prunes one child of most branchings,
             // and the test needs pairs of open siblings.
-            heur_one_racer: false,
+            heuristic_queue_one_racer: false,
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
@@ -12795,8 +12799,8 @@ mod tests {
                     fix_propagate: false,
                     // A helper must branch for the rule to fail: in the pool one racer is a standing
                     // worker, and the others can close this tree before a helper branches.
-                    heur_queue_capacity: 1,
-                    heur_pool: false,
+                    heuristic_queue_capacity: 1,
+                    heuristic_pool: false,
                     ..Options::default()
                 };
                 let failed = Arc::new(AtomicUsize::new(0));

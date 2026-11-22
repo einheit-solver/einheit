@@ -1,4 +1,4 @@
-//! The drift-triggered rebuild (`Options::eta_drift_rebuild`, default off): a solve with the arm
+//! The drift-triggered rebuild (`Options::rebuild_on_drift`, default off): a solve with the arm
 //! reaches the shipped optimum and reports how many rebuilds the periodic resync's drift asked for.
 
 use einheit::lp::simplex::{Driver, Options, PresolveMode, solve};
@@ -11,7 +11,7 @@ fn shipped() -> Options {
     Options {
         driver: Driver::Dual,
         presolve: PresolveMode::Off,
-        eta_drift_rebuild: false,
+        rebuild_on_drift: false,
         ..Options::default()
     }
 }
@@ -65,7 +65,7 @@ fn same_optimum(lp: &Model, what: &str) {
     let b = solve(
         lp,
         &Options {
-            eta_drift_rebuild: true,
+            rebuild_on_drift: true,
             ..shipped()
         },
     );

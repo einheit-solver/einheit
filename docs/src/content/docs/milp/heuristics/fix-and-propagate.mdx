@@ -33,7 +33,7 @@ basis, so it may take at most as many simplex iterations as the root LP took fro
 walk whose LP reaches that bound ends without a point.
 
 It runs at the root when the root point is fractional and no point is known, after the root cut
-loop and after the root is branched, from the cut loop's point. `fixprop_before_cuts` moves it before
+loop and after the root is branched, from the cut loop's point. `fix_propagate_before_cuts` moves it before
 the cut loop.
 
 ## When it matters
@@ -49,33 +49,33 @@ infeasible LP.
 
 Run the heuristic.
 
-### `fixprop_flips` <B k="carry">64</B> · `mip.heuristics.fix_propagate.flips=N`
+### `fix_propagate_flips` <B k="carry">64</B> · `mip.heuristics.fix_propagate.flips=N`
 
 The undone contradictions, retries and backtracks one walk may spend together. Provisional and not
 fitted.
 
-### `fixprop_backtrack` <B k="carry">true</B> · `mip.heuristics.fix_propagate.backtrack=true|false`
+### `fix_propagate_backtrack` <B k="carry">true</B> · `mip.heuristics.fix_propagate.backtrack=true|false`
 
 Backtrack when a column contradicts at both values, instead of ending the walk.
 
-### `fixprop_repair` <B k="off">false</B> · `mip.heuristics.fix_propagate.repair=true|false`
+### `fix_propagate_repair` <B k="off">false</B> · `mip.heuristics.fix_propagate.repair=true|false`
 
 Repair a fixing that contradicts before undoing it, after fix-propagate-repair (Salvagnin, Roberti &
 Fischetti 2025). The fixing is kept, and a WalkSAT-style walk shifts the intervals of the columns
 already fixed until every row's activity range meets its sides; the box is then propagated again,
 and walked again from where a contradiction stops that propagation, up to eight times. Only when
 the walk fails is the fixing undone and its other value tried. Each walk counts against
-`fixprop_flips`. `stats.fixprop_repairs` and `stats.fixprop_repaired` count the walks and the
+`fix_propagate_flips`. `stats.fixprop_repairs` and `stats.fixprop_repaired` count the walks and the
 fixings they kept.
 
-### `fixprop_before_cuts` <B k="off">false</B> · `mip.heuristics.fix_propagate.before_cuts=true|false`
+### `fix_propagate_before_cuts` <B k="off">false</B> · `mip.heuristics.fix_propagate.before_cuts=true|false`
 
 Walk from the root LP's own point, right after the root LP and before the root cut loop, so the root
 is branched with the walk's point in place. When that point already proves the root optimal, the cut
 loop does not run. When the walk finds no point, it walks again from the cut loop's point after the
 loop, as it does with the option off.
 
-`stats.fixprop_walks`, `stats.fixprop_found`, `stats.fixprop_flips` and `stats.fixprop_backtracks`
+`stats.fixprop_walks`, `stats.fixprop_found`, `stats.fix_propagate_flips` and `stats.fixprop_backtracks`
 report what it did, and `stats.fixprop_stop` and `stats.fixprop_locks_stop` why each walk ended:
 `lp-infeasible` when the final LP proved that no continuous point completes the fixings,
 `lp-unfinished` when it stopped at its bound or the time limit. A build with the `stats` feature also
@@ -97,7 +97,7 @@ prints what the walks cost (`stats.fixprop_secs`, `stats.fixprop_lp_iters`).
 
     let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
     let mut opts = Options::default();
-    opts.mip.fixprop_flips = 256;
+    opts.mip.fix_propagate_flips = 256;
     let sol = einheit::solve_with(&lp, &opts);
     ```
   </TabItem>

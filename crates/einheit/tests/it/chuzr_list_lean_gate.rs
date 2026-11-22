@@ -1,4 +1,4 @@
-//! **The lean merit-cutoff list — correctness gate.** With [`Options::chuzr_list_lean`] on, the
+//! **The lean merit-cutoff list — correctness gate.** With [`Options::row_choice_lean_list`] on, the
 //! dual leaving-row choice's list (ADR 0094 (the dual leaving-row choice reads a merit-cutoff list)) is kept three ways cheaper, each byte-identical:
 //! an `x_B` or weight epoch **refreshes** the list under its current cutoff (the gap sweep and
 //! the refill, no re-selection), falling back to the full rebuild only when nothing reaches it;
@@ -54,14 +54,14 @@ const FIXTURES: &[&str] = &[
 fn base() -> Options {
     Options {
         presolve: PresolveMode::Off,
-        slipstream_route: false,
+        slipstream_by_size: false,
         ..Options::default()
     }
 }
 
 fn solve_arm(lp: &Model, lean: bool, extra: impl FnOnce(&mut Options)) -> Solution {
     let mut opts = Options {
-        chuzr_list_lean: lean,
+        row_choice_lean_list: lean,
         ..base()
     };
     extra(&mut opts);
@@ -124,8 +124,8 @@ fn cache_lp(name: &str) -> Option<Model> {
 /// The seat's own view: presolve on, the route off — what the scans and the ABBAs run.
 fn seat(lean: bool) -> Options {
     Options {
-        chuzr_list_lean: lean,
-        slipstream_route: false,
+        row_choice_lean_list: lean,
+        slipstream_by_size: false,
         ..Options::default()
     }
 }
@@ -168,7 +168,7 @@ fn tied_compatible_rows_at_the_cutoff_stay_reachable() {
 fn the_lean_list_holds_under_the_gather_sweep_and_devex() {
     for name in ["80bau3b.mps", "degen3.mps", "node-lp-mcsched-s0-d10.mps"] {
         let lp = load(name);
-        let gather = |o: &mut Options| o.chuzr_sweep = ChuzrSweep::Gather;
+        let gather = |o: &mut Options| o.row_choice_sweep = ChuzrSweep::Gather;
         let carry = solve_arm(&lp, false, gather);
         let lean = solve_arm(&lp, true, gather);
         assert_bit_identical(&format!("{name} (gather sweep)"), &carry, &lean);

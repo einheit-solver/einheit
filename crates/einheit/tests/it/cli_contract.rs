@@ -567,7 +567,7 @@ fn cut_aggregation_rules_setting_reaches_the_options_and_is_reported() {
         "mip.racers=1",
         "--stats",
     ]);
-    assert_eq!(nearest["stats.cut_aggregation_rules"], "nearest");
+    assert_eq!(nearest["stats.aggregation_rules"], "nearest");
     let signed = run(&[
         "--set",
         "mip.cuts.root.enabled=true",
@@ -577,7 +577,7 @@ fn cut_aggregation_rules_setting_reaches_the_options_and_is_reported() {
         "mip.racers=1",
         "--stats",
     ]);
-    assert_eq!(signed["stats.cut_aggregation_rules"], "signed");
+    assert_eq!(signed["stats.aggregation_rules"], "signed");
     assert_eq!(signed["objective"], nearest["objective"]);
     for bad in ["sign", "on", ""] {
         let set = format!("mip.cuts.aggregation.rules={bad}");

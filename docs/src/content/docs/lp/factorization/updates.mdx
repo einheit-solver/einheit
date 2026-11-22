@@ -32,14 +32,14 @@ product-form eta — **zero U fill per update**, where retriangularization is wh
 fill in the first place.
 
 It replaces the update kernel *and* the U legs of the four triangular solves together. When it is
-on, `u_back_colscatter` has no effect (the scheme's U leg is already a column scatter).
+on, `u_back_column_scatter` has no effect (the scheme's U leg is already a column scatter).
 `stats.append_updates` counts how often it ran.
 
 `lp.simplex.factorization.update.scheme` accepts `"carry"`, `"append"` or `"packed"`. It is a named value
 rather than a switch so that a misspelled scheme is rejected instead of silently running the
 default.
 
-## `ft_update_column_u` <B k="carry">true</B> · `lp.simplex.factorization.update.column_driven.enabled = false` <B k="identical">byte-identical</B>
+## `column_driven_update` <B k="carry">true</B> · `lp.simplex.factorization.update.column_driven.enabled = false` <B k="identical">byte-identical</B>
 
 Drop the leaving column from the above-bump rows by enumerating the maintained **column** store,
 rather than scanning every above-window row: `O(nnz leaving column)` instead of `O(nnz above-window)`.
@@ -49,7 +49,7 @@ Everything else about the update — spike solve, bump elimination, rotation, bu
 untouched, and per-row content is preserved, so the flip is byte-identical. It falls back to the
 row-driven scan when the maintained store is stale.
 
-## `adj_guard_consumption` <B k="carry">true</B> · `lp.simplex.factorization.update.column_driven.consumption_guard = false` <B k="identical">byte-identical</B>
+## `column_driven_consumption_guard` <B k="carry">true</B> · `lp.simplex.factorization.update.column_driven.consumption_guard = false` <B k="identical">byte-identical</B>
 
 Use a relaxed live-nnz guard (`window_nnz × 1.4 ≤ live nnz(U)`) for the decision to *patch* rather
 than *invalidate* the adjacency store, instead of the older `window_nnz × 3 ≤ arena length` form.
@@ -74,7 +74,7 @@ Both on, both off, or the column-driven delete alone: `lp.simplex.factorization.
 The non-vacuity observable is `stats.adj_guard_relaxed_patches` — patches the older guard would have
 declined. It is `> 0` on the default configuration and `== 0` only with both flags off.
 
-## `u_back_colscatter` <B k="off">false</B> · `lp.simplex.factorization.u_back_column_scatter` <B k="path">path change</B>
+## `u_back_column_scatter` <B k="off">false</B> · `lp.simplex.factorization.u_back_column_scatter` <B k="path">path change</B>
 
 Run the dense FTRAN U-back-solve as a column-elimination scatter instead of the row dot-product
 form. The column-major accumulation reassociates the U-solve sum by ≤ 1 ulp per step, which can flip

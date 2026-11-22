@@ -19,8 +19,8 @@
 //! are both mechanisms of the carry scheme's FT update (the bump retriangularization and its
 //! maintained column store). The packed scheme is a different update with its own column-wise `U`,
 //! and it runs neither, so on a no-flag solve both counters read `0` by construction — not because
-//! their defaults failed to arrive. Their defaults (`u_anchor`, `ft_update_column_u`,
-//! `adj_guard_consumption`, all on) still reach the binary and still decide how the carry scheme
+//! their defaults failed to arrive. Their defaults (`column_driven_anchor`, `column_driven_update`,
+//! `column_driven_consumption_guard`, all on) still reach the binary and still decide how the carry scheme
 //! runs, which is what the canaries now pin.
 //!
 //! Asserts only `> 0` / `== 0`, never a specific count. `#[ignore]` (slow solves) — runs in the
@@ -106,7 +106,7 @@ fn packed_scheme_no_flag_delivery() {
 }
 
 /// **ADR 0036 (the maintained column store is labelled by anchor, not by U-position) — the delivery
-/// canary, inside the carry scheme.** `main.rs` reads `u_anchor`'s default independently of the FT
+/// canary, inside the carry scheme.** `main.rs` reads `column_driven_anchor`'s default independently of the FT
 /// scheme, so a CLI default that drifted from `Options::default()` would still be invisible to every
 /// test that builds `Options` directly.
 ///

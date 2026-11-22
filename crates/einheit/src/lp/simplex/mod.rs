@@ -58,7 +58,7 @@ const REFACTOR_RESIDUAL_TOL: f64 = 1e-7;
 /// order of one FTRAN), and skipped entirely while the eta chain is too short to have drifted (see
 /// [`Solver::refactorize_if_drifted`]). Since
 /// ADR 0020 (the alpha cross-check is the dual spine's drift signal) the **dual simplex defaults
-/// away from this sweep** to the O(1) alpha cross-check ([`Options::drift_check_alpha`],
+/// away from this sweep** to the O(1) alpha cross-check ([`Options::drift_check`],
 /// [`NUMERICAL_TROUBLE_TOL`]); the residual sweep remains the primal loops' guard and the dual's
 /// `lp.simplex.solves.drift_check = false` setting.
 // How often (in pivots) to measure the FTRAN residual. **Every pivot** — on ill-conditioned bases
@@ -67,7 +67,7 @@ const REFACTOR_RESIDUAL_TOL: f64 = 1e-7;
 // existential, so we check every iteration; the residual is a sparse `B·col` product (cost on the
 // order of one FTRAN), and skipped entirely while the eta chain is too short to have drifted (see
 // [`Solver::refactorize_if_drifted`]). Since ADR 0020 (the alpha cross-check is the dual spine's drift signal) the **dual spine defaults away from this
-// sweep** to the O(1) alpha cross-check ([`Options::drift_check_alpha`], [`NUMERICAL_TROUBLE_TOL`]);
+// sweep** to the O(1) alpha cross-check ([`Options::drift_check`], [`NUMERICAL_TROUBLE_TOL`]);
 // the residual sweep remains the primal loops' guard and the dual's `lp.simplex.solves.drift_check = false` A-arm.
 const RESIDUAL_CHECK_EVERY: u64 = 1;
 
@@ -85,7 +85,7 @@ const RESIDUAL_CHECK_MIN_ETAS: usize = 4;
 /// `||α_col| − |α_row|| > tol · min(|α_col|, |α_row|)`, which matches HiGHS's `diff / min > tol`
 /// on every edge: both-zero → no trouble (NaN compare in HiGHS, `0 > 0` here — the zero pivot is
 /// refused downstream by `ZERO_PIVOT` anyway); one-zero → trouble (∞ in HiGHS, `diff > 0` here).
-/// Used by the dual spine when [`Options::drift_check_alpha`] is on, in place of the per-pivot
+/// Used by the dual spine when [`Options::drift_check`] is on, in place of the per-pivot
 /// [`SimplexCore::ftran_residual`] sweep.
 const NUMERICAL_TROUBLE_TOL: f64 = 1e-7;
 
@@ -104,7 +104,7 @@ const PIVOT_ESCALATION_UPDATE_WINDOW: usize = 10;
 const DSE_MIN_WEIGHT: f64 = 1e-4;
 
 /// **The eta-chain memory guard** the count budget becomes when the drift-triggered rebuild is
-/// armed (`Options::eta_drift_rebuild`): a bound on the eta file's length, not a cadence — the
+/// armed (`Options::rebuild_on_drift`): a bound on the eta file's length, not a cadence — the
 /// rebuild is decided by the synthetic clock (ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)) and by the periodic `x_B` resync's
 /// measured drift, and this guard only stops a chain that neither has stopped. The field's
 /// update limit is of this order (HiGHS refactorizes after 5000 updates at the latest). The
@@ -312,14 +312,14 @@ pub(crate) const XB_RESYNC_MARGIN: usize = 10;
 pub(crate) const XB_RESYNC_PERIOD: u64 = 64;
 
 /// **Adaptive long-chain cadence — the largest run of firings the guard will skip**
-/// ([`Options::xb_resync_adaptive`]). The guard doubles its skip run after every firing that
+/// ([`Options::resync_margin_adaptive`]). The guard doubles its skip run after every firing that
 /// replaced a quiet drift and drops it to zero after one that did not, so this caps how far a
 /// quiet model can back off: at `1024` a model whose drift never wakes the guard settles at
 /// roughly one firing in a thousand.
 ///
 /// The cap is what bounds how stale the *decision* can get, not how stale `x_B` can get — a skipped
 /// firing leaves the refactorize-time recompute at the end of the eta chain untouched, so a skip's
-/// exposure is exactly the exposure of `xb_resync_margin = 0`, which reaches the same optimum. The
+/// exposure is exactly the exposure of `resync_margin_pivots = 0`, which reaches the same optimum. The
 /// adaptive form is strictly tighter than that setting: it still fires on every pivot of the window
 /// once a measurement says the drift is not quiet.
 ///
@@ -332,7 +332,7 @@ pub(crate) const XB_RESYNC_PERIOD: u64 = 64;
 /// cap bounds how stale a decision can get — the risk a single-band corpus is least able to see.
 // The cap is what bounds how stale the *decision* can get, not how stale `x_B` can get — a
 // skipped firing leaves the refactorize-time recompute at the end of the eta chain untouched, so
-// a skip's exposure is exactly the exposure of `xb_resync_margin = 0`, which reached the same
+// a skip's exposure is exactly the exposure of `resync_margin_pivots = 0`, which reached the same
 // optimum on 39 Tempo cells, 150 greenbea configurations and nine ill-conditioned Netlib models
 // (2026-09-10). The adaptive form is strictly tighter than that arm: it still fires on every
 // pivot of the window once a measurement says the drift is not quiet.
@@ -653,7 +653,7 @@ pub(crate) fn solve_pipeline(
     // structure. A network-like model routes to primal + start-crash, everything else to the dual
     // carry — a pure routing choice (same optimum either way), stamped on the Solution. Off, this is
     // byte-identical to the pre-inc2 dispatch (`route` is `None`, `use_opts` is `opts`).
-    let route = opts.node_shape_select.then(|| node_shape_route(lp));
+    let route = opts.method_by_shape.then(|| node_shape_route(lp));
     let routed; // owns the primal+crash opts on the crash route; lives as long as `use_opts`
     let use_opts = match route {
         Some(NodeShapeRoute::Crash) => {
@@ -1093,7 +1093,7 @@ impl InstanceRouting {
     fn stamp(&self, sol: &mut Solution) {
         sol.adaptive_dse_batch = self.dse_batch;
         sol.adaptive_refactor_clock = self.refactor_clock;
-        sol.slipstream_route = self.slipstream;
+        sol.slipstream_by_size = self.slipstream;
         sol.adaptive_compound = self.compound;
         sol.adaptive_ft_chain = self.ft_chain;
     }
@@ -1118,7 +1118,7 @@ fn route_instance(lp: &Model, opts: &Options, basis: &dyn Basis) -> InstanceRout
     let compound_armed = opts.adaptive_compound_enabled();
     let dims = (opts.adaptive_dse_batch_enabled()
         || opts.adaptive_refactor_clock_enabled()
-        || opts.slipstream_route
+        || opts.slipstream_by_size
         || compound_armed
         || opts.adaptive_ft_chain_enabled())
     .then(|| crate::lp::adaptive::instance::ModelDims::of(lp));
@@ -1148,13 +1148,13 @@ fn route_instance(lp: &Model, opts: &Options, basis: &dyn Basis) -> InstanceRout
     // decision has to reach the composition through `opts`. A routed solve therefore runs against
     // an amended *copy*; the carry path never clones, and a routed-OUT copy is field-identical to
     // the carry because both members' compiled defaults are `false`.
-    let slipstream_route = opts.slipstream_route.then(|| {
+    let slipstream_by_size = opts.slipstream_by_size.then(|| {
         crate::lp::adaptive::instance::slipstream(dims.as_ref().expect("armed ⇒ derived"))
     });
-    let mut routed = slipstream_route.map(|engage| {
+    let mut routed = slipstream_by_size.map(|engage| {
         let mut routed = opts.clone();
-        routed.chuzr_set = engage;
-        routed.xfold_sparse = engage;
+        routed.slipstream_candidate_set = engage;
+        routed.slipstream_sparse_basic_update = engage;
         routed
     });
     // `compound`: the dual pricer, chosen once before the solve and used for all of it. Like the
@@ -1177,16 +1177,16 @@ fn route_instance(lp: &Model, opts: &Options, basis: &dyn Basis) -> InstanceRout
     // armed together this is the α that lands), the scheme half is an `Options` member and goes
     // through the amended copy exactly as the slipstream route's do. A `Carry` route amends
     // nothing and hints the compiled default, so it is the shipped pair, not a copy of it.
-    if opts.eta_drift_rebuild {
+    if opts.rebuild_on_drift {
         // the drift-triggered rebuild decides the chain's end; the count budget is a memory guard.
         basis.set_eta_budget_hint(Some(ETA_CHAIN_GUARD));
     }
-    if let Some(rho) = opts.eta_work_clock {
+    if let Some(rho) = opts.rebuild_work_clock {
         // the work clock decides the chain's end; the count budget is a memory guard.
         basis.set_work_clock_hint(Some(rho));
         basis.set_eta_budget_hint(Some(ETA_CHAIN_GUARD));
     }
-    if opts.amortized_clock {
+    if opts.rebuild_amortized_clock {
         // the amortized clock runs a chain past the count budget while the rebuild would not pay.
         basis.set_amortized_clock_hint(true);
     }
@@ -1205,7 +1205,7 @@ fn route_instance(lp: &Model, opts: &Options, basis: &dyn Basis) -> InstanceRout
         opts: routed,
         dse_batch: predicted,
         refactor_clock: predicted_clock,
-        slipstream: slipstream_route,
+        slipstream: slipstream_by_size,
         compound: predicted_compound,
         ft_chain: predicted_chain,
     }
@@ -1927,8 +1927,8 @@ impl<'a> Solver<'a> {
         // factorization but `SparseLu`; default off so the shipped path is byte-for-byte unchanged).
         // thread the sampled col-class density observation the same way (default off — the
         // time-strided carry ships; same scan budget either way, so `false` is byte-identical).
-        basis_fact.set_col_obs_sampled(opts.col_obs_sampled);
-        basis_fact.set_u_back_colscatter(opts.u_back_colscatter);
+        basis_fact.set_col_obs_sampled(opts.density_sampling);
+        basis_fact.set_u_back_colscatter(opts.u_back_column_scatter);
         // thread the opt-in append Forrest-Tomlin-update scheme the same way (default off —
         // the carry's bump retriangularization ships; the scheme is the raced challenger).
         basis_fact.set_ft_scheme_append(opts.ft_scheme_append);
@@ -1938,30 +1938,30 @@ impl<'a> Solver<'a> {
         basis_fact.set_ft_scheme_packed(opts.ft_scheme_packed);
         // Commit B: arm the column-driven FT-update delete bookkeeping (default off — the
         // row-driven carry ships; byte-identical when on).
-        basis_fact.set_ft_update_column_u(opts.ft_update_column_u);
+        basis_fact.set_ft_update_column_u(opts.column_driven_update);
         // arm the consumption-aware adjacency guard (no-op unless the column-driven delete is
         // also on — it is the every-update consumer the relaxed guard is tuned for). The orphan form
         // (guard on, delete off) is inert; the CLI rejects it loudly, and this documents the invariant
         // for any programmatic caller so a silently-inert config can't hide (the flag-pinning rule).
         debug_assert!(
-            !opts.adj_guard_consumption || opts.ft_update_column_u,
-            "adj_guard_consumption requires ft_update_column_u — the relaxed patch guard is inert \
+            !opts.column_driven_consumption_guard || opts.column_driven_update,
+            "column_driven_consumption_guard requires column_driven_update — the relaxed patch guard is inert \
              without the column-driven delete it is tuned for"
         );
-        basis_fact.set_adj_guard_consumption(opts.adj_guard_consumption);
+        basis_fact.set_adj_guard_consumption(opts.column_driven_consumption_guard);
         // arm the anchored column store (default off — the sorted U-position store ships).
         // It supersedes the width guard rather than composing with it: under the anchored labels the
-        // patch has no width term left to trade, so `adj_guard_consumption` becomes inert.
+        // patch has no width term left to trade, so `column_driven_consumption_guard` becomes inert.
         debug_assert!(
-            !opts.u_anchor || opts.ft_update_column_u,
-            "u_anchor requires ft_update_column_u — the anchored store's payoff IS the \
+            !opts.column_driven_anchor || opts.column_driven_update,
+            "column_driven_anchor requires column_driven_update — the anchored store's payoff IS the \
              column-driven above-window pass it keeps warm"
         );
-        basis_fact.set_u_anchor(opts.u_anchor);
+        basis_fact.set_u_anchor(opts.column_driven_anchor);
         // the shifted-row append reads the nonzeros the elimination already walked past
         // (default off — the second window gather is the carry). Independent of every other FT seam:
         // the elimination runs unconditionally, so there is no arming flag to pin alongside it.
-        basis_fact.set_ft_shift_rides_elim(opts.ft_shift_rides_elim);
+        basis_fact.set_ft_shift_rides_elim(opts.shift_in_elimination);
 
         // The weighted leaving rules are dual-only; the row-weight vector is allocated only when both
         // the dual driver and a weighted pricer are selected, so every other path (the primal default,
@@ -1980,13 +1980,13 @@ impl<'a> Solver<'a> {
         // The maintained CHUZR sweep and the candidate set share one violation cache; either
         // arm turns the touch sites on. Resolved once so the hot sites test one bool.
         let chuzr_sweep_maintained =
-            opts.driver == Driver::Dual && opts.chuzr_sweep == ChuzrSweep::Maintained;
+            opts.driver == Driver::Dual && opts.row_choice_sweep == ChuzrSweep::Maintained;
         // An explicitly armed candidate set (the slipstream member) wins over the merit-cutoff
         // list, so the set's pins and its race arm keep their meaning under the list's default;
         // both ride the cache.
-        let chuzr_set_enabled = opts.driver == Driver::Dual && opts.chuzr_set;
+        let chuzr_set_enabled = opts.driver == Driver::Dual && opts.slipstream_candidate_set;
         let chuzr_list_enabled =
-            opts.driver == Driver::Dual && opts.chuzr_cutoff_list && !chuzr_set_enabled;
+            opts.driver == Driver::Dual && opts.row_choice_cutoff_list && !chuzr_set_enabled;
         let chuzr_viol_enabled = chuzr_set_enabled || chuzr_sweep_maintained || chuzr_list_enabled;
 
         // Internal cost: minimize. Flip sign for a maximization model.
@@ -2134,7 +2134,7 @@ impl<'a> Solver<'a> {
                 rho_buf: SparseVec::zeros(m),
                 rho_row: None,
                 xb_epoch: 0,
-                bfrt_flip_sparse: opts.bfrt_flip_sparse,
+                long_step_flip_sparse: opts.long_step_flip_sparse,
                 bfrt_rhs: vec![0.0; m],
                 bfrt_col: vec![0.0; m],
                 bfrt_touched: Vec::new(),
@@ -3266,8 +3266,8 @@ mod chuzr_sweep_taboo_tests {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
             presolve: PresolveMode::Off,
-            slipstream_route: false,
-            chuzr_sweep: sweep,
+            slipstream_by_size: false,
+            row_choice_sweep: sweep,
             ..Options::default()
         }));
         let mut s = Solver::new(

@@ -85,7 +85,7 @@ fn opts(sub_mip: bool, node_limit: Option<u64>) -> mip::Options {
         sub_mip,
         // No heuristics queue on the lone racer: its jobs run a sub-MIP whatever `sub_mip` says,
         // and the tests compare the root's inline sub-MIP on and off.
-        heur_one_racer: false,
+        heuristic_queue_one_racer: false,
         // Fix-and-propagate would find the optimum on its own; the test needs the poor point (or no
         // point) to be what the sub-MIP starts from.
         fix_propagate: false,

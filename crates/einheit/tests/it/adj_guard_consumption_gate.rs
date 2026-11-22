@@ -1,5 +1,5 @@
 //! **Consumption-aware adjacency guard — correctness gate.** With
-//! [`Options::adj_guard_consumption`] on (and [`Options::ft_update_column_u`] on — the every-update
+//! [`Options::column_driven_consumption_guard`] on (and [`Options::column_driven_update`] on — the every-update
 //! consumer it is tuned for), the FT commit's patch-vs-invalidate decision uses the relaxed
 //! live-nnz guard (`window_nnz × 1.4 ≤ live nnz(U)`) instead of the shipped
 //! `window_nnz × 3 ≤ arena idx.len()`. The guard only changes *when* `u_col_adj` is patched vs
@@ -24,14 +24,14 @@ use einheit::model::mps::parse_mps;
 fn solve_arm(lp: &Model, paired: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
-        ft_update_column_u: paired,
-        adj_guard_consumption: paired,
+        column_driven_update: paired,
+        column_driven_consumption_guard: paired,
         // PIN IT (ADR 0036 (the maintained column store is labelled by anchor, not by U-position)). The anchored column store is the default since the flip, and its
         // `patch_adj` never evaluates the width guard at all — it has no width term to trade. So an
         // unpinned arm would run a configuration in which THIS gate's subject does not exist, and
         // the ON counter would read 0 by construction. ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)'s guard is live only under
         // `lp.simplex.factorization.update.column_driven.anchor = false`, which is the configuration this gate is about.
-        u_anchor: false,
+        column_driven_anchor: false,
         // PIN THE SCHEME TOO. Since ADR 0074 (the packed FT-update scheme is the shipped default)
         // the default FT update is the packed scheme, which has its own column-wise U and runs
         // neither the column-driven delete nor this guard. Unpinned, both arms would solve under
@@ -191,15 +191,15 @@ fn paired_fires_and_is_bit_identical_on_hard_instances() {
         // that re-grounded this arm). Both arms pin the carry scheme.
         let opts_off = Options {
             presolve: PresolveMode::On,
-            ft_update_column_u: false,
-            adj_guard_consumption: false,
-            u_anchor: false,
+            column_driven_update: false,
+            column_driven_consumption_guard: false,
+            column_driven_anchor: false,
             ft_scheme_packed: false,
             ..Options::default()
         };
         let opts_on = Options {
-            ft_update_column_u: true,
-            adj_guard_consumption: true,
+            column_driven_update: true,
+            column_driven_consumption_guard: true,
             ..opts_off.clone()
         };
         let off = solve(&lp, &opts_off);

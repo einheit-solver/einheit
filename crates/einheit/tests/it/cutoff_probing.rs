@@ -1,4 +1,4 @@
-//! Cutoff probing (`Options::cutoff_probing`): each time the incumbent improves, the lead probes
+//! Cutoff probing (`Options::probing_cutoff`): each time the incumbent improves, the lead probes
 //! the binaries with the objective cutoff as a row, and a probe set that leaves no better point
 //! proves the incumbent optimal.
 //!
@@ -47,10 +47,10 @@ fn aggregated() -> Model {
     lp
 }
 
-fn opts(racers: usize, cutoff_probing: bool) -> mip::Options {
+fn opts(racers: usize, probing_cutoff: bool) -> mip::Options {
     mip::Options {
         racers,
-        cutoff_probing,
+        probing_cutoff,
         ..mip::Options::default()
     }
 }
@@ -83,7 +83,7 @@ fn cutoff_probing_proves_the_incumbent_from_the_probes() {
     let lp = aggregated();
     let o = mip::Options {
         root_cuts: false,
-        heur_queue: false,
+        heuristic_queue: false,
         ..opts(1, true)
     };
     let sol = mip::solve(&lp, &o);

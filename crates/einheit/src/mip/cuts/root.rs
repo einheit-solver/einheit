@@ -166,13 +166,13 @@ pub struct RootCutStops {
     /// [`RunOn::gain`].
     pub run_on_gain: f64,
     /// [`RunOn::work`].
-    pub run_on_work: f64,
+    pub run_on_work_factor: f64,
     /// The pool's nonzero budget as a share of the model's nonzeros; `f64::INFINITY` lifts it.
-    pub pool_nnz_share: f64,
+    pub pool_share: f64,
     /// The loop's wall budget in root-LP solve times.
-    pub effort_lps: f64,
+    pub effort_factor: f64,
     /// The least wall budget, seconds.
-    pub effort_floor_secs: f64,
+    pub floor_secs: f64,
     /// The most of the time limit the loop may spend.
     pub time_share: f64,
 }
@@ -188,10 +188,10 @@ impl Default for RootCutStops {
             run_on: false,
             run_on_window: RUN_ON_WINDOW,
             run_on_gain: RUN_ON_GAIN,
-            run_on_work: RUN_ON_WORK,
-            pool_nnz_share: POOL_NNZ_SHARE,
-            effort_lps: EFFORT_LPS,
-            effort_floor_secs: EFFORT_FLOOR_SECS,
+            run_on_work_factor: RUN_ON_WORK,
+            pool_share: POOL_NNZ_SHARE,
+            effort_factor: EFFORT_LPS,
+            floor_secs: EFFORT_FLOOR_SECS,
             time_share: TIME_SHARE,
         }
     }
@@ -424,7 +424,7 @@ pub struct RootCutParams<'a> {
     pub derivation: Derivation,
     /// The pool's nonzero budget as a share of the model's nonzeros ([`POOL_NNZ_SHARE`]);
     /// `f64::INFINITY` lifts it.
-    pub pool_nnz_share: f64,
+    pub pool_share: f64,
     /// Separate hull cuts for these indicator sides, over the model's bounds
     /// ([`separate_indicator`]); `None` separates none.
     pub indicators: Option<&'a Sides>,
@@ -463,7 +463,7 @@ impl Default for RootCutParams<'_> {
             gmi: true,
             gmi_rounds: u32::MAX,
             derivation: Derivation::Dyadic,
-            pool_nnz_share: POOL_NNZ_SHARE,
+            pool_share: POOL_NNZ_SHARE,
             indicators: None,
             cliques: None,
             zero_half: false,
@@ -1028,7 +1028,7 @@ pub(crate) fn root_cut_loop_with(
     let mut key = dir * root.objective;
     let mut warm: Vec<BasisStatus> = Vec::with_capacity(n + m);
     // The pool's nonzero budget, and what the kept cuts use of it.
-    let nnz_budget = params.pool_nnz_share * lp.nnz() as f64;
+    let nnz_budget = params.pool_share * lp.nnz() as f64;
     let mut pool_nnz = 0usize;
     // The time the next re-solve is expected to take, and the last round's separation time.
     let mut reserve = Duration::from_secs_f64(root_lp_secs.max(0.0));

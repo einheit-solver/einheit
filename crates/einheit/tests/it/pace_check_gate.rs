@@ -100,7 +100,7 @@ fn dual_solve_arming(
             // check has nothing to trip on under the shipped default — pinned to the pre-flip
             // carry so this gate keeps judging the pace-check mechanism itself.
             dual: DualConfig {
-                perturb_bound_flip: false,
+                perturb_on_boundflip_phase1: false,
                 ..DualConfig::default()
             },
             presolve: PresolveMode::Off,

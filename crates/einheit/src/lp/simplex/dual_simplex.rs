@@ -598,10 +598,10 @@ pub(super) struct DualSimplex {
     // prices on reduced costs of the costs before the strip.
     pub(super) d_predates_strip: bool,
     /// Phase-1 rounds and handoff phase 2s that started while `d_predates_strip` was set (`0` with
-    /// `Options::phase1_strip_recompute` on), and the strips the option answered by marking the
+    /// `Options::costshift_strip_recompute` on), and the strips the option answered by marking the
     /// reduced costs stale.
     // Phase-1 rounds and handoff phase 2s that started while `d_predates_strip` was set (the
-    // carry's stale entries; `0` with `Options::phase1_strip_recompute` on), and the strips the
+    // carry's stale entries; `0` with `Options::costshift_strip_recompute` on), and the strips the
     // lever answered by marking the reduced costs stale. The lever's observables.
     pub(super) phase1_stale_entries: u64,
     pub(super) phase1_strip_recomputes: u64,
@@ -746,12 +746,12 @@ pub(super) struct DualSimplex {
     // carry; the lever's guard-only firing observable. Surfaced on [`Solution::dse_exact_writes`].
     pub(super) dse_exact_writes: u64,
     /// **Bound-flip perturbation — costs perturbed at the phase-1→2 handoff**
-    /// (`DualConfig::perturb_bound_flip`,
+    /// (`DualConfig::perturb_on_boundflip_phase1`,
     /// ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)). `0` when the
     /// option is off or the near-optimal gate skipped it; the count of nonbasic costs the
     /// perturbation touched otherwise. Surfaced on [`Solution::perturb_bound_flip_applied`].
     // **Bound-flip perturbation — costs perturbed at the phase-1→2 handoff**
-    // (`DualConfig::perturb_bound_flip`, ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)). `0` when the lever is off or the near-optimal
+    // (`DualConfig::perturb_on_boundflip_phase1`, ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)). `0` when the lever is off or the near-optimal
     // gate skipped it; the count of nonbasic costs the perturbation touched otherwise. The
     // lever's firing observable. Surfaced on [`Solution::perturb_bound_flip_applied`].
     pub(super) perturb_bound_flip_applied: u64,
@@ -991,10 +991,10 @@ pub(super) struct DualSimplex {
     // `stats.phase1_coldstart_shiftable`.
     pub(super) phase1_coldstart_flippable: u64,
     pub(super) phase1_coldstart_shiftable: u64,
-    /// **`Options::phase1_route_shift_share` firing observable** — `true` iff the route sent this
+    /// **`Options::phase1_auto_shift_share` firing observable** — `true` iff the route sent this
     /// solve to the cost-shift phase 1 instead of the default bound-flip phase 1. Surfaced as
     /// `stats.phase1_routed_costshift`.
-    // **`Options::phase1_route_shift_share` firing observable** — `true` iff the route sent this
+    // **`Options::phase1_auto_shift_share` firing observable** — `true` iff the route sent this
     // solve to the cost-shift phase 1 instead of the bound-flip carry. Surfaced as
     // `stats.phase1_routed_costshift`.
     pub(super) phase1_routed_costshift: bool,
@@ -1035,12 +1035,12 @@ pub(super) struct DualSimplex {
     /// The [`SimplexCore::xb_epoch`] this set was built against; mismatch ⇒ rebuild
     /// (`u64::MAX` = never built).
     pub(super) chuzr_set_epoch: u64,
-    /// Resolved once at construction: `Options::chuzr_set && Driver::Dual`. Gates the apply_step
+    /// Resolved once at construction: `Options::slipstream_candidate_set && Driver::Dual`. Gates the apply_step
     /// touches and the CHUZR candidate set together — `false` is byte-for-byte the default.
-    // Resolved once at construction: `Options::chuzr_set && Driver::Dual`. Gates the
+    // Resolved once at construction: `Options::slipstream_candidate_set && Driver::Dual`. Gates the
     // apply_step touches and the CHUZR set arm together — `false` is the byte-for-byte carry.
     pub(super) chuzr_set_enabled: bool,
-    /// **the merit-cutoff CHUZR list** ([`Options::chuzr_cutoff_list`]), resolved once at
+    /// **the merit-cutoff CHUZR list** ([`Options::row_choice_cutoff_list`]), resolved once at
     /// construction with the dual driver. Yields to an explicitly armed candidate set (the
     /// slipstream member keeps its pins); otherwise the shape the choice runs on.
     pub(super) chuzr_list_enabled: bool,
@@ -1053,7 +1053,7 @@ pub(super) struct DualSimplex {
     /// The rows [`chuzr_note_row`](Solver::chuzr_note_row) saw since the last choice — drained
     /// against the cutoff before the next scan. Bounded by `m` (the mark dedupes).
     pub(super) chuzr_dirty: Vec<u32>,
-    /// Lean list ([`Options::chuzr_list_lean`]): the positive-edge band's compatible rows as
+    /// Lean list ([`Options::row_choice_lean_list`]): the positive-edge band's compatible rows as
     /// `(merit, row)`, merit descending, walked by the scan only while the stored merit reaches
     /// `psi` times the list's best; the rows tied at the cutoff (a rebuild's scratch); and the
     /// infeasible rows' `(merit, row)` pairs a refresh sweeps (kept for capacity).
@@ -1215,7 +1215,7 @@ pub(super) struct DualSimplex {
     /// `0` by construction with the cap off. A `Cell` because the ratio test runs on `&self`.
     pub(super) crossing_cap_clamps: std::cell::Cell<u64>,
     /// BFRT calls whose first-group absorption stop was decided before the heap
-    /// ([`DualRatioConfig::g1_absorb_skip`]).
+    /// ([`DualRatioConfig::absorb_first_group_before_sort`]).
     pub(super) bfrt_g1_absorb_skips: std::cell::Cell<u64>,
     pub(super) crossing_cap_wide_ties: std::cell::Cell<u64>,
     pub(super) absorbed_crossings: u64,

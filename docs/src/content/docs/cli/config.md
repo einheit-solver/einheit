@@ -113,7 +113,7 @@ mode = "off"
 enabled = false
 
 [lp.simplex.solves]
-drift_check_alpha = true
+drift_check = true
 
 [lp.simplex.factorization]
 markowitz_limit = "exact"  # the exhaustive pivot search, not the capped one

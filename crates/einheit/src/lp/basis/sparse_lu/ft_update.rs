@@ -86,7 +86,7 @@ impl SparseLu {
         cur.extend_from_slice(&adj.off);
         // The anchored store labels a row by its **base row id** (`u_perm[k]`), the carry by its
         // U-position `k`. Branch outside the fill loop, not inside it.
-        if self.u_anchor {
+        if self.column_driven_anchor {
             for k in 0..m {
                 let label = self.u_perm[k] as u32;
                 let (ix, vx) = self.u_rows.row(k);
@@ -143,7 +143,7 @@ impl SparseLu {
         // both sides is not a weaker check — under the anchored discipline the intra-list order is
         // semantically inert (the only consumers scatter to distinct rows or sort `topo`), so a
         // sequence comparison would be asserting a property the design does not claim.
-        let anchored = self.u_anchor;
+        let anchored = self.column_driven_anchor;
         let key = |idx: &[u32], val: &[f64]| -> Vec<(u32, u64)> {
             let mut pairs: Vec<(u32, u64)> = idx
                 .iter()
@@ -518,7 +518,7 @@ impl SparseLu {
         // executes the carry's instructions and nothing else. A `bool` field tested per position
         // would have taxed the carry for a default-off lever — and, worse, taxed it *equally in both
         // arms* of a same-binary ABBA, where it cancels and cannot be seen.
-        let rides_elim = self.ft_shift_rides_elim;
+        let rides_elim = self.shift_in_elimination;
         if rides_elim {
             let mut shift_nz = std::mem::take(&mut self.ft_shift_nz);
             shift_nz.clear(); // pooled: capacity is retained across updates, never reallocated
@@ -617,18 +617,18 @@ impl SparseLu {
         // first update after a refactorize invalidation and then never again for that chain. (The
         // measurement that refused warming was taken under the carry's patch cost, where
         // warming shifted work into a class-3 sweep 5-12x bigger; that sweep does not exist here.)
-        if (self.adj_warm_on_cold || self.u_anchor)
-            && self.ft_update_column_u
+        if (self.adj_warm_on_cold || self.column_driven_anchor)
+            && self.column_driven_update
             && !self.u_col_adj_valid.get()
         {
             self.rebuild_u_col_adj();
         }
-        if self.u_anchor {
+        if self.column_driven_anchor {
             // Non-vacuity, release-visible: zero cycles when the lever is off (a predictable branch
             // on a `bool` field), so the "instrumentation compiles out" bar is met by construction.
             self.anchor_updates.set(self.anchor_updates.get() + 1);
         }
-        let col_driven = self.ft_update_column_u && self.u_col_adj_valid.get();
+        let col_driven = self.column_driven_update && self.u_col_adj_valid.get();
         if col_driven {
             let mut drop_rows = std::mem::take(&mut self.ft_col_drop);
             drop_rows.clear();
@@ -642,7 +642,7 @@ impl SparseLu {
         // update); without this the store lapses cold on dense-dominated instances (the sparse path
         // rarely consumes it there) and the lever falls back to the row-driven scan. Byte-identical
         // either way — the patch keeps `u_col_adj` equal to a rebuild.
-        if self.ft_update_column_u {
+        if self.column_driven_update {
             self.u_col_adj_hot.set(true);
         }
         // wide-bump-probe: capture the width factors before the guard consumes them — the
@@ -668,7 +668,7 @@ impl SparseLu {
         // guards were trading against; without it the patch costs `O(nnz(u_rows[s]) + nnz(spike) +
         // nnz(bump row))`, which is bounded by the spike, not by the bump. Nothing to decline, so the
         // store never lapses cold and every update keeps the column-driven above-window path.
-        let patch_adj = if self.u_anchor {
+        let patch_adj = if self.column_driven_anchor {
             self.u_col_adj_valid.get()
         } else {
             self.u_col_adj_valid.get() && self.u_col_adj_hot.get() && {
@@ -677,7 +677,7 @@ impl SparseLu {
                 // over-approximates the live nnz, which only makes the guard more permissive.
                 let window_nnz: usize = ((s + 1)..=t).map(|k| self.u_rows.row_idx(k).len()).sum();
                 let adj = self.u_col_adj.borrow();
-                if self.ft_update_column_u && self.adj_guard_consumption {
+                if self.column_driven_update && self.column_driven_consumption_guard {
                     // consumption-aware guard: the column-driven delete consumes the store EVERY
                     // update, so a wide-bump decline forces Commit B's per-update fallback (not just an
                     // occasional rebuild) — patch far more aggressively. Trade on LIVE nnz (`adj.live`,
@@ -747,7 +747,7 @@ impl SparseLu {
         let wbp_sweep_t0 = std::time::Instant::now();
         if patch_adj {
             let mut adj = self.u_col_adj.borrow_mut();
-            if self.u_anchor {
+            if self.column_driven_anchor {
                 // Class 4 (anchored) — the old bump-pivot row leaves every column it is in. Its
                 // anchor is `bump_base` (`u_perm[s] == bump_base` by construction), and it keeps
                 // that anchor through the bump, so the row is named the same way before and after.
@@ -813,7 +813,7 @@ impl SparseLu {
             // The captured labels are U-positions under the carry and base row ids (anchors) under
             // the anchored store; `u_rows` is descriptor-indexed by U-position either way, so the
             // anchored arm looks the row's position up. Branch outside the loop.
-            if self.u_anchor {
+            if self.column_driven_anchor {
                 for &j in &drop_rows {
                     let ok = self
                         .u_rows
@@ -1228,7 +1228,7 @@ impl SparseLu {
     #[inline]
     fn adj_insert(&self, col: usize, u_pos: u32, base: u32, v: f64) {
         let mut adj = self.u_col_adj.borrow_mut();
-        if self.u_anchor {
+        if self.column_driven_anchor {
             adj.push(col, base, v);
         } else {
             adj.insert_sorted(col, u_pos, v);

@@ -19,7 +19,7 @@ every time. The estimator is never shared across solve classes.
 The reachability solve reorders the triangular arithmetic, so this is a path change.
 `stats.col_ftran_sparse_routes` counts how often the sparse route was taken.
 
-## `drift_check_alpha` <B k="carry">true</B> · `lp.simplex.solves.drift_check = false` <B k="path">path change</B>
+## `drift_check` <B k="carry">true</B> · `lp.simplex.solves.drift_check = false` <B k="path">path change</B>
 
 Which per-pivot **drift signal** the dual loop uses:
 
@@ -38,7 +38,7 @@ density threshold. Re-routing changes how `‖ρ‖²` is summed, which feeds th
 decision, which changes the pivot order — hence the path-change classification. It only bites under
 `lp.simplex.method.dual.pricing.use = "steepest"`, where the validation-BTRAN traffic is heavy enough to matter.
 
-## `chuzr_set` <B k="off">false</B> · `lp.simplex.method.dual.slipstream.candidate_set` <B k="identical">byte-identical</B>
+## `slipstream_candidate_set` <B k="off">false</B> · `lp.simplex.method.dual.slipstream.candidate_set` <B k="identical">byte-identical</B>
 
 Scan a maintained candidate set of possibly-infeasible rows — membership fed by every `x_B` write's
 support, superset semantics, ascending scan with in-place compaction — instead of sweeping all `m`
@@ -90,7 +90,7 @@ The solves are where a sparse LU either pays off or does not, so the routing set
 most worth measuring on your own models: which route wins depends on the shape of the basis, not on
 the size of the model.
 
-`drift_check_alpha` is the exception — it is a correctness instrument, not a speed one. It compares
+`drift_check` is the exception — it is a correctness instrument, not a speed one. It compares
 the pivot the update predicted against the one the solve produced, and it is what turns a silent
 numerical failure into a rebuild.
 
@@ -98,14 +98,14 @@ numerical failure into a rebuild.
 
 ```rust
 // Options fields
-pub u_back_colscatter: bool,     // false
+pub u_back_column_scatter: bool,     // false
 pub ft_scheme_packed: bool,      // true   — the shipped update scheme
 pub ft_scheme_append: bool,      // false
-pub ft_update_column_u: bool,    // true
-pub adj_guard_consumption: bool, // true
-pub chuzr_set: bool,             // false
+pub column_driven_update: bool,    // true
+pub column_driven_consumption_guard: bool, // true
+pub slipstream_candidate_set: bool,             // false
 pub ftran_col_routing: bool,     // true
-pub drift_check_alpha: bool,     // true
+pub drift_check: bool,     // true
 
 // Basis construction
 SparseLu::new(m)                       // Markowitz capped at 8, eta budget 200, clock α=2

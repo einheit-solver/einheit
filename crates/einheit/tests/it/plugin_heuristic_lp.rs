@@ -124,7 +124,7 @@ fn bare(heuristics: Vec<Heuristic>) -> mip::Options {
         feasible_rounding: false,
         dive: false,
         sub_mip: false,
-        heur_queue: false,
+        heuristic_queue: false,
         probing: false,
         // The rows as written: the tests name a row's side and read the LP's optimum on them.
         coefficient_strengthening: false,

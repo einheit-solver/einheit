@@ -14,12 +14,12 @@ The MILP solver is a preview. Restarts and their defaults may change in any rele
 
 After the root's cut loop and heuristics, with an integer point known, the search fixes columns from
 the root LP's reduced costs (see [Reduced-cost fixing](/milp/search/reduced-cost-fixing/)) and
-propagates. When at least `restart_share` of the free integer columns are fixed, the search starts
+propagates. When at least `restart_min_fixed_share` of the free integer columns are fixed, the search starts
 over on the model with those fixings, presolved again. The incumbent and the root's cuts are kept;
 the pseudocosts start fresh, and the restarted search does not probe again.
 
 [Probing in race mode](/milp/propagation/probing/) restarts the search the same way when its
-bounds fix `probing_restart_share` of the free integer columns, with `restart` off.
+bounds fix `probing_restart_min_fixed_share` of the free integer columns, with `restart` off.
 
 ## When it matters
 
@@ -34,10 +34,10 @@ kept, and the tree is then built on the smaller model. When the root fixes littl
 Restart after the root when the fixings reach the share. Skipped on a search with a plugin separator
 or lazy-constraint check.
 
-### `restart_share` <B k="carry">0.2</B> · `mip.restart.min_fixed_share=F`
+### `restart_min_fixed_share` <B k="carry">0.2</B> · `mip.restart.min_fixed_share=F`
 
 The share of the free integer columns the root fixings must fix, in `(0, 1]`. Provisional and not
-fitted. The probing race reads its own share, `probing_restart_share`.
+fitted. The probing race reads its own share, `probing_restart_min_fixed_share`.
 
 ### `restart_late` <B k="carry">always</B> · `mip.restart.late=always|flat|never`
 
@@ -83,7 +83,7 @@ Restarts per search at most. A `mip::Options` field only.
     let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
     let mut opts = Options::default();
     opts.mip.restart = true;
-    opts.mip.restart_share = 0.1;
+    opts.mip.restart_min_fixed_share = 0.1;
     let sol = einheit::solve_with(&lp, &opts);
     ```
   </TabItem>
