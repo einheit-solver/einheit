@@ -1590,6 +1590,12 @@ pub(crate) fn run(
         // whether a singular crash basis was abandoned to the all-logical start (the wedge
         // fix). `1` only when a mis-routed crash's basis factorized singular. The safety gate reads it.
         println!("stats.crash_abandoned={}", u8::from(sol.crash_abandoned));
+        // whether primal phase 1 ended without a certified ray and the dual driver decided the
+        // model from there. `1` only under the primal driver.
+        println!(
+            "stats.phase1_dual_handoff={}",
+            u8::from(sol.phase1_dual_handoff)
+        );
         println!(
             "stats.warm_restart_abandoned={}",
             u8::from(sol.warm_restart_abandoned)

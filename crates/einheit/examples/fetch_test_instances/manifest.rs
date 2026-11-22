@@ -122,6 +122,14 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         transform: Transform::Emps,
         used_by: "dual_small_pivot_gate.rs (vol1_declares_infeasible_without_the_repair_loop)",
     },
+    InstanceSpec {
+        name: "cplex2",
+        dest: "infeas/cplex2.mps",
+        url: "https://netlib.org/lp/infeas/cplex2",
+        sha256: "9228a2861af534efa477901f106fb250fe7baa03dc5234f6c28408d4b73bab76",
+        transform: Transform::Emps,
+        used_by: "primal_phase1_dual_handoff_gate.rs (cplex2_is_proved_infeasible_under_the_primal_driver)",
+    },
     // --- Meszaros: still emps-packed after gunzip, hence emps.rs ------------------------------
     // The smallest cell on which the merit-cutoff CHUZR list diverged from the sweep before its
     // weight-touch fix (3,146 → 3,154 pivots): a degenerate pivot moves no basic value, so the

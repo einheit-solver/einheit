@@ -990,6 +990,7 @@ fn run_dual(
     ratio: Box<dyn RatioTest + Send>,
     orchestrator: Box<dyn SolveOrchestrator + Send>,
 ) -> Solution {
+    let started = std::time::Instant::now();
     let routing = route_instance(lp, opts, &*basis);
     let opts = routing.opts.as_ref().unwrap_or(opts);
     let mut sol = construct_and_run(
@@ -1001,7 +1002,47 @@ fn run_dual(
         orchestrator,
         DualCaps::resolve(opts),
     );
+    if sol.phase1_dual_handoff {
+        sol = dual_after_primal_phase1(lp, opts, sol, started.elapsed().as_secs_f64());
+    }
     routing.stamp(&mut sol);
+    sol
+}
+
+/// A primal-driver solve whose phase 1 ended on an infeasible point with no ray that proves it
+/// (`Solution::phase1_dual_handoff`): the dual driver decides the model instead, as it proves
+/// infeasibility with a ray it verifies or reaches the optimum, the way the dual hands its own
+/// cleanup to the primal. It runs cold, on the factorization and orchestrator `solve_with_basis`
+/// builds (the primal-side pricing and ratio test are the primal loop's and the dual reads
+/// neither), under what is left of the iteration cap and the time limit (`spent` seconds are
+/// gone). The primal's pivots count in the result. Its state is not shared: the solver allocates
+/// the dual driver's state only for a dual solve.
+fn dual_after_primal_phase1(lp: &Model, opts: &Options, primal: Solution, spent: f64) -> Solution {
+    let time_limit = match opts.time_limit {
+        Some(t) if t <= spent => return primal,
+        Some(t) => Some(t - spent),
+        None => None,
+    };
+    if primal.iters >= opts.max_iters {
+        return primal;
+    }
+    let dual_opts = Options {
+        driver: Driver::Dual,
+        max_iters: opts.max_iters - primal.iters,
+        time_limit,
+        ..opts.clone()
+    };
+    let mut sol = construct_and_run(
+        lp,
+        &dual_opts,
+        Box::new(SparseLu::new(lp.num_rows())),
+        Box::new(Devex::new()),
+        dual_opts.primal_ratio_test.rule(),
+        Box::new(Serial),
+        DualCaps::resolve(&dual_opts),
+    );
+    sol.iters += primal.iters;
+    sol.phase1_dual_handoff = true;
     sol
 }
 
@@ -2207,6 +2248,7 @@ impl<'a> Solver<'a> {
                 crash_seated: 0, // set by construct_crash_start when lp.simplex.method.primal.start_crash arms it
                 startup_no_repair: false, // armed only around a donated-basis startup factorize
                 crash_abandoned: false, // set if a singular crash basis is abandoned
+                phase1_dual_handoff: false,
                 warm_restart_abandoned: false, // set if a singular warm restore is abandoned
                 phases: PhaseBreakdown::default(),
             },
@@ -3743,5 +3785,67 @@ mod dual_tie_take_tests {
             }
         }
         assert!(checked > 100_000);
+    }
+}
+
+#[cfg(test)]
+mod phase1_handoff_tests {
+    use super::*;
+    use crate::model::ModelBuilder;
+
+    /// min x + y  s.t.  x + y ≥ 1,  0 ≤ x, y ≤ 10 — optimum 1.
+    fn small() -> Model {
+        let mut b = ModelBuilder::new().named("PHASE1_HANDOFF");
+        let x = b.add_var("x", 1.0, 0.0, 10.0);
+        let y = b.add_var("y", 1.0, 0.0, 10.0);
+        b.add_constraint("cover", &[(x, 1.0), (y, 1.0)], 1.0, f64::INFINITY);
+        b.build().expect("the model is valid")
+    }
+
+    fn handed(iters: u64) -> Solution {
+        let mut primal = Solution::structurally_infeasible();
+        primal.status = Status::IterationLimit;
+        primal.iters = iters;
+        primal.phase1_dual_handoff = true;
+        primal
+    }
+
+    /// The dual driver decides the model a primal phase 1 handed over, and the result counts the
+    /// primal's pivots and says it was handed over.
+    #[test]
+    fn the_dual_driver_decides_a_handed_over_solve() {
+        let lp = small();
+        let opts = Options {
+            driver: Driver::Primal,
+            ..Options::default()
+        };
+        let sol = dual_after_primal_phase1(&lp, &opts, handed(7), 0.0);
+        assert_eq!(sol.status, Status::Optimal);
+        assert!((sol.objective - 1.0).abs() < 1e-9, "{}", sol.objective);
+        assert!(sol.phase1_dual_handoff);
+        assert!(sol.iters >= 7, "the primal's pivots count ({})", sol.iters);
+    }
+
+    /// A spent iteration cap or time limit ends the solve where the primal stopped: the hand-off
+    /// never runs past the caller's limits.
+    #[test]
+    fn a_spent_limit_keeps_the_primal_result() {
+        let lp = small();
+        let capped = Options {
+            driver: Driver::Primal,
+            max_iters: 7,
+            ..Options::default()
+        };
+        let sol = dual_after_primal_phase1(&lp, &capped, handed(7), 0.0);
+        assert_eq!(sol.status, Status::IterationLimit);
+        assert_eq!(sol.iters, 7);
+        let timed = Options {
+            driver: Driver::Primal,
+            time_limit: Some(1.0),
+            ..Options::default()
+        };
+        let sol = dual_after_primal_phase1(&lp, &timed, handed(7), 1.5);
+        assert_eq!(sol.status, Status::IterationLimit);
+        assert_eq!(sol.iters, 7);
     }
 }

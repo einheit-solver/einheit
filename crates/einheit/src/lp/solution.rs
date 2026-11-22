@@ -1220,6 +1220,11 @@ pub struct Solution {
     /// safety gate reads it to prove the abandon path fired on a wedge-shape instance. Set once at
     /// solve start, never per-pivot.
     pub crash_abandoned: bool,
+    /// **The primal driver's hand-off to the dual.** `true` when primal phase 1 ended on an
+    /// infeasible point whose phase-1 rays did not prove infeasibility, and the solve was finished
+    /// by the dual driver from that basis, as the dual hands its cleanup to the primal. `false` on
+    /// every other solve.
+    pub phase1_dual_handoff: bool,
     /// **warm-restart abandon observable.** `true` when a warm re-solve ([`reoptimize`] or the
     /// persistent handle) restored a parent basis that factorized **singular** and abandoned it to
     /// the all-logical start — the cold dual from `B = −I` — instead of running the exact
@@ -1574,7 +1579,8 @@ impl Solution {
             composition: String::new(),
             // Presolve-proven infeasible — no crash construction ran.
             crash_seated: 0,
-            crash_abandoned: false,        // no crash ran
+            crash_abandoned: false, // no crash ran
+            phase1_dual_handoff: false,
             warm_restart_abandoned: false, // not a warm re-solve
             // Presolve-proven infeasible — the selector never ran (inc2).
             node_shape_route: NodeShapeRoute::Off,

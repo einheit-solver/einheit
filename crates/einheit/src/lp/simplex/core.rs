@@ -567,6 +567,9 @@ pub(super) struct SimplexCore<'a> {
     /// solve. Surfaced on [`Solution::crash_abandoned`] so the safety gate can prove the abandon
     /// path fired on the wedge instances (and stayed dark elsewhere). Set once at solve start.
     pub(super) crash_abandoned: bool,
+    /// Primal phase 1 ended without a certified ray and the dual driver finished the solve from
+    /// its basis. Surfaced on [`Solution::phase1_dual_handoff`].
+    pub(super) phase1_dual_handoff: bool,
     /// **warm-restart abandon observable.** `true` when a warm re-solve's restored parent basis
     /// factorized singular and was abandoned to the all-logical start (the cold dual from
     /// `B = −I`, cost-shift phase 1 and all), instead of the exact rank-completion repair whose

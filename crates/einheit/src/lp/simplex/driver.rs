@@ -483,6 +483,7 @@ impl<'a> Solver<'a> {
             var_status,
             crash_seated: self.core.crash_seated, // non-vacuity counter (0 unless the crash ran)
             crash_abandoned: self.core.crash_abandoned, // abandon observable
+            phase1_dual_handoff: self.core.phase1_dual_handoff,
             warm_restart_abandoned: self.core.warm_restart_abandoned,
             node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
             scaling_applied: false,                // solve_scaled stamps it when the scaler fires
@@ -692,6 +693,7 @@ impl<'a> Solver<'a> {
             var_status: Vec::new(),
             crash_seated: self.core.crash_seated, // non-vacuity counter (0 unless the crash ran)
             crash_abandoned: self.core.crash_abandoned, // abandon observable
+            phase1_dual_handoff: self.core.phase1_dual_handoff,
             warm_restart_abandoned: self.core.warm_restart_abandoned,
             node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
             scaling_applied: false,                // solve_scaled stamps it when the scaler fires
@@ -2211,6 +2213,7 @@ impl<'a> Solver<'a> {
                     var_status,
                     crash_seated: self.core.crash_seated, // non-vacuity counter (0 unless the crash ran)
                     crash_abandoned: self.core.crash_abandoned, // abandon observable
+                    phase1_dual_handoff: self.core.phase1_dual_handoff,
                     warm_restart_abandoned: self.core.warm_restart_abandoned,
                     node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
                     scaling_applied: false, // solve_scaled stamps it when the scaler fires
@@ -2421,6 +2424,7 @@ impl<'a> Solver<'a> {
                     var_status,
                     crash_seated: self.core.crash_seated, // non-vacuity counter (0 unless the crash ran)
                     crash_abandoned: self.core.crash_abandoned, // abandon observable
+                    phase1_dual_handoff: self.core.phase1_dual_handoff,
                     warm_restart_abandoned: self.core.warm_restart_abandoned,
                     node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
                     scaling_applied: false, // solve_scaled stamps it when the scaler fires

@@ -148,6 +148,9 @@ impl<'a> Solver<'a> {
             Some(Status::Infeasible)
         } else {
             self.core.infeasible_point = true;
+            // The cold entry hands a primal-driver solve that ends here to the dual driver
+            // (`Solution::phase1_dual_handoff`, read in `run_dual`).
+            self.core.phase1_dual_handoff = self.core.opts.driver == Driver::Primal;
             Some(Status::IterationLimit)
         }
     }
