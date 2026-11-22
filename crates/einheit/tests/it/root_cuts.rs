@@ -1791,15 +1791,18 @@ fn node_cuts_that_back_off_prove_the_same_optimum_and_run_fewer_loops() {
         1000.0,
         &[164.0, 170.0, 175.0, 182.0],
         &[14.0, 12.0, 13.0, 11.0],
-        11,
+        13,
     );
     let limited = |backoff| mip::Options {
         node_limit: Some(20_000),
         symmetry_leaders_not_binary: false,
-        // Local-MIP and feasibility jump search for a first point until another component's
-        // point arrives, so whether they find one depends on timing. When they find none, this
-        // search proves the model in about 2,000 nodes and its loops add rows, so the fixture
-        // reads nothing of the rule; 3 of 40 runs did so on a loaded box.
+        // No first point from a component whose effort is measured in wall time, so the two
+        // searches walk the same tree on any box: the closed-root phase's RENS runs within 50
+        // root-LP solve times, tens of milliseconds on this root, and Local-MIP and feasibility
+        // jump search until another component's point arrives. With eleven rolls and the closed
+        // root on, a loaded box let RENS find nothing in about one run in ten, and that search
+        // proved the model in 2,220 nodes with rows added, which reads nothing of the rule.
+        closed_root: false,
         local_mip: false,
         feasibility_jump: false,
         ..opts(1, 1, backoff)
