@@ -417,6 +417,7 @@ pub(crate) fn apply_toml(
     applied: &mut Vec<&'static str>,
 ) -> Result<(), String> {
     let mut table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
+    crate::config_version::take(&mut table)?;
     for mip in MIP_TABLES {
         table.remove(mip);
     }
@@ -431,6 +432,7 @@ pub(crate) fn apply_project(
     applied: &mut Vec<&'static str>,
 ) -> Result<(), String> {
     let mut table = project.settings.clone();
+    crate::config_version::take(&mut table)?;
     for mip in MIP_TABLES {
         table.remove(mip);
     }
@@ -760,6 +762,33 @@ mod tests {
                 "`{key}` is a setting and also a table"
             );
         }
+    }
+
+    /// A file may state its schema version at its top level; the LP reader takes it off before
+    /// applying the settings, and refuses a version newer than this build reads, applying nothing.
+    #[test]
+    fn a_file_states_its_config_version() {
+        use crate::config_version::{CURRENT, KEY};
+        let body = "[lp.simplex.presolve]\nmode = \"off\"\n";
+        let mut plain = Settings::default();
+        apply_toml(&mut plain, body, &mut Vec::new()).unwrap();
+        let mut versioned = Settings::default();
+        apply_toml(
+            &mut versioned,
+            &format!("{KEY} = {CURRENT}\n{body}"),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(debug(&versioned), debug(&plain));
+        let mut newer = Settings::default();
+        let why = apply_toml(
+            &mut newer,
+            &format!("{KEY} = {}\n{body}", CURRENT + 1),
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(why.contains("newer than this einheit reads"), "{why}");
+        assert_eq!(debug(&newer), debug(&Settings::default()));
     }
 
     #[test]

@@ -67,6 +67,26 @@ A setting of a component that its strategy does not choose is refused when the s
 would never be read. A strategy left unset may be decided while the model is solved (the dual pricing
 rule is), so the settings of each of its components are accepted.
 
+### The file's version
+
+A file can state the version of the settings schema it was written for, as a top-level key before
+any table:
+
+```toml
+config_version = 0
+
+[lp.simplex.presolve]
+mode = "off"
+```
+
+The key is optional. A file without it is read as the current version, which is 0. A file that
+states a newer version than the binary reads is refused, because its settings may mean something
+this binary does not know. `--set` takes no version; it always uses the current names.
+
+The settings are being reorganised while the version is 0, and a renamed setting is refused with its
+new name. Once the names are settled, the version becomes 1, and a later rename comes with a new
+version and a translation, so a file that states its version keeps loading.
+
 ## Worked examples
 
 Complete files, not fragments. Each one loads as it stands:

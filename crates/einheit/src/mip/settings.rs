@@ -243,6 +243,7 @@ impl Tree {
     /// nothing.
     pub(crate) fn read_toml(&mut self, text: &str) -> Result<(), String> {
         let mut table: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
+        crate::config_version::take(&mut table)?;
         for lp in LP_TABLES {
             table.remove(lp);
         }
@@ -256,6 +257,8 @@ impl Tree {
         project: &crate::plugin::discover::Project,
     ) -> Result<(), String> {
         let mut table = project.settings.clone();
+        crate::config_version::take(&mut table)
+            .map_err(|why| format!("the project file `{}`: {why}", project.path.display()))?;
         for lp in LP_TABLES {
             table.remove(lp);
         }
@@ -1163,6 +1166,27 @@ mod tests {
         let mut t = Tree::default();
         assert!(t.read_toml("[mip.branching]\nuse = [\"a\"]\n").is_err());
         assert_eq!(t, Tree::default());
+    }
+
+    /// A file may state its schema version at its top level; the MIP reader takes it off before
+    /// reading the settings, and refuses a version newer than this build reads.
+    #[test]
+    fn a_file_states_its_config_version() {
+        use crate::config_version::{CURRENT, KEY};
+        let body = "[mip.branching]\nuse = \"most-fractional\"\n";
+        let mut plain = Tree::default();
+        plain.read_toml(body).unwrap();
+        let mut versioned = Tree::default();
+        versioned
+            .read_toml(&format!("{KEY} = {CURRENT}\n{body}"))
+            .unwrap();
+        assert_eq!(versioned, plain);
+        let mut newer = Tree::default();
+        let why = newer
+            .read_toml(&format!("{KEY} = {}\n{body}", CURRENT + 1))
+            .unwrap_err();
+        assert!(why.contains("newer than this einheit reads"), "{why}");
+        assert_eq!(newer, Tree::default());
     }
 
     /// A setting that holds an option's value is recorded by its key, in order, from a file and

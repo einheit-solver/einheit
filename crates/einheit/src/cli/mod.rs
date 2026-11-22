@@ -58,6 +58,8 @@ pub mod lp;
 mod mip;
 mod plugins;
 mod renamed;
+#[cfg(test)]
+mod shape_rules;
 
 /// Which solver the invocation runs — chosen by an explicit subcommand or by [`detect`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

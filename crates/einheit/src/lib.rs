@@ -126,6 +126,9 @@
 #[cfg(feature = "cli")]
 pub mod cli;
 
+#[cfg(any(feature = "cli", feature = "mip"))]
+mod config_version;
+
 #[cfg(feature = "form")]
 pub mod form;
 
