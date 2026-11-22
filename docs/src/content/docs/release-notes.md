@@ -1,8 +1,6 @@
 ---
 title: Release notes
 description: What changed in each einheit release — new features, changed defaults, performance, fixes and removals.
-sidebar:
-  order: 2
 ---
 
 This page lists the changes in each einheit release that affect users of the command-line solver,

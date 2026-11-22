@@ -99,7 +99,7 @@ just python-wheel   # release wheel into crates/einheit-py/target/wheels/
 - [einheit.tech](https://einheit.tech) — the project site, and how einheit measures against the field
 - [docs.einheit.tech](https://docs.einheit.tech) — the guide, input formats, configuration, and the
   Rust and Python API reference
-- [Release notes](https://docs.einheit.tech/reference/release-notes/) — what changed in each release
+- [Release notes](https://docs.einheit.tech/release-notes/) — what changed in each release
 
 ## Contributing
 

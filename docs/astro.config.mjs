@@ -197,7 +197,6 @@ const topics = [
             items: [
               { label: 'Environment variables', slug: 'reference/env' },
               { label: 'Glossary', slug: 'reference/glossary' },
-              { label: 'Release notes', slug: 'reference/release-notes' },
             ],
           },
     ],
@@ -412,6 +411,15 @@ const topics = [
     // list maintained here would be a second copy of them that nothing checks.
     items: [rustdocSidebarGroup, pythonApiGroup],
   },
+  {
+    // A tab of its own rather than an entry under Reference, so a reader looking for what changed
+    // finds it from every page's header. One page, generated at each release from the fragments
+    // in changelog.d/; its table of contents lists the versions.
+    id: 'releases',
+    label: 'Release notes',
+    link: '/release-notes/',
+    items: [{ label: 'Release notes', slug: 'release-notes' }],
+  },
 ];
 
 /**
@@ -458,6 +466,8 @@ export default defineConfig({
     '/modeling/diet/': '/guides/modeling/diet/',
     '/modeling/transportation/': '/guides/modeling/transportation/',
     '/modeling/blending/': '/guides/modeling/blending/',
+    // The release notes page started under Reference; the 0.4.0 to 0.7.0 GitHub releases linked it there.
+    '/reference/release-notes/': '/release-notes/',
   },
   /**
    * Math is written as LaTeX and rendered to HTML at BUILD time by KaTeX. No

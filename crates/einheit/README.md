@@ -98,7 +98,7 @@ relaxation: integer variables are relaxed to their bounds, not branched on.
 
 - Documentation: <https://docs.einheit.tech> — installation, guides, the option reference, and the
   API reference
-- Release notes: <https://docs.einheit.tech/reference/release-notes/>
+- Release notes: <https://docs.einheit.tech/release-notes/>
 - Website: <https://einheit.tech>
 
 ## License

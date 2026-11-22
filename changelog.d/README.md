@@ -1,7 +1,7 @@
 # Release-notes fragments
 
 Every change that affects a user of einheit adds one fragment to this directory. At a release, the
-fragments are collected into the [release notes](https://docs.einheit.tech/reference/release-notes/)
+fragments are collected into the [release notes](https://docs.einheit.tech/release-notes/)
 and deleted. The release notes are also the body of the GitHub release.
 
 ## Write a fragment

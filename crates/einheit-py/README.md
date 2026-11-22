@@ -122,7 +122,7 @@ between releases.
 
 - Documentation: <https://docs.einheit.tech> — installation, the PuLP and Pyomo guides, and the
   API reference
-- Release notes: <https://docs.einheit.tech/reference/release-notes/>
+- Release notes: <https://docs.einheit.tech/release-notes/>
 - Website: <https://einheit.tech>
 
 ## License

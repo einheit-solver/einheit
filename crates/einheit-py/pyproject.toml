@@ -10,7 +10,7 @@ license = "MIT"
 [project.urls]
 Homepage = "https://einheit.tech"
 Documentation = "https://docs.einheit.tech"
-Changelog = "https://docs.einheit.tech/reference/release-notes/"
+Changelog = "https://docs.einheit.tech/release-notes/"
 
 # Optional modeling-layer backends. `pip install einheit[pyomo]` pulls Pyomo so
 # `import einheit.pyomo` registers the SolverFactory("einheit") backend;
