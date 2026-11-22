@@ -1817,6 +1817,35 @@ fn a_closed_root_loop_through_unmoved_rounds_proves_the_same_optimum() {
     );
 }
 
+/// Arm 8j: the default search proves neos859080 (MIPLIB 2017, infeasible) infeasible in a few
+/// hundred nodes at one racer. Its first root cut round leaves the bound where the root LP has
+/// it, and a closed-root loop that cuts on through stalled rounds
+/// ([`mip::Options::closed_root_unmoved_stall_rounds`]) raises the root bound from 1 to 2 with
+/// four cuts; from that root the tree runs past 100,000 nodes without a proof. The default keeps
+/// the closed loop's shipped stops, which keep the proof.
+#[test]
+fn the_default_search_proves_neos859080_infeasible() {
+    let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    path.push("tests/fixtures/neos859080.mps");
+    let text = std::fs::read_to_string(&path).expect("read neos859080.mps");
+    let lp = einheit::model::parse_mps(&text).expect("parse neos859080.mps");
+    let opts = mip::Options {
+        // One racer, so the node count is the search's own; the cap is far above the 88 nodes
+        // the default takes and far below where the streak's tree runs.
+        racers: 1,
+        node_limit: Some(20_000),
+        ..mip::Options::default()
+    };
+    let sol = mip::solve(&lp, &opts);
+    assert_eq!(
+        sol.status,
+        mip::Status::Infeasible,
+        "neos859080 is not proved infeasible within 20,000 nodes ({} nodes, closed loop kept: {})",
+        sol.nodes,
+        sol.closed_root_loop
+    );
+}
+
 /// Arm 8e: a racer whose cut loops below the root add no row separates less and less often
 /// ([`mip::Options::node_cut_backoff`]). On the battery the search proves the optimum the search
 /// without root cuts proves, at one racer and repeatedly at four, and where loops add rows, rows
@@ -1897,10 +1926,6 @@ fn node_cuts_that_back_off_prove_the_same_optimum_and_run_fewer_loops() {
         closed_root: false,
         local_mip: false,
         feasibility_jump: false,
-        // The closed-root loop on its shipped stops (a streak of 1, no floor): with the default
-        // streak and floor this root differs, and so does the tree the rule is read on.
-        closed_root_unmoved_stall_rounds: 0,
-        closed_root_floor_secs: 0.0,
         ..opts(1, 1, backoff)
     };
     let plain = mip::solve(&rolls, &limited(false).with_brancher(plateau()));

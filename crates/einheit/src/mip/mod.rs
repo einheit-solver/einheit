@@ -408,15 +408,15 @@ pub struct Options {
     /// The stalled rounds in a row that end the closed-root loop an unmoved first round let in
     /// (the first-round path). `0` keeps the shipped loop's count, which ends it on its first
     /// stalled round. On a root whose first rounds leave the bound where it is and later rounds
-    /// raise it (neos-911970), a streak lets the loop reach those rounds. Default **`10`**, the
-    /// root's stall count in SCIP's separation loop, on by default since
-    /// ADR 0268 (the closed-root loop cuts through unmoved rounds by default).
+    /// raise it (neos-911970), a streak lets the loop reach those rounds; on neos859080, an
+    /// infeasible model, the bound it raises costs the tree its proof. Default **`0`**, since
+    /// ADR 0272 (the closed-root loop's streak and floor are off by default).
     pub closed_root_unmoved_stall_rounds: u32,
     /// The least wall budget, in seconds, of the closed-root loop an unmoved first round let in.
     /// Its budget is [`submip::CLOSED_ROOT_EFFORT_LPS`] root-LP solve times within
     /// [`submip::CLOSED_ROOT_TIME_SHARE`] of the time left, so a root whose LP takes milliseconds
-    /// gets milliseconds; this raises it, still within the share. Default **`10`** seconds, since
-    /// ADR 0268 (the closed-root loop cuts through unmoved rounds by default).
+    /// gets milliseconds; this raises it, still within the share. Default **`0`**, no floor, since
+    /// ADR 0272 (the closed-root loop's streak and floor are off by default).
     pub closed_root_floor_secs: f64,
     /// How the restarted root's cut loop stops when the search restarts in the closed shape
     /// after a closed-root loop that followed a shipped loop which had moved the bound
@@ -1247,8 +1247,8 @@ impl Default for Options {
             closed_root_loop: true,
             closed_root_trigger: ClosedRootTrigger::FirstRound,
             closed_root_capped_stall_rounds: 10,
-            closed_root_unmoved_stall_rounds: 10,
-            closed_root_floor_secs: 10.0,
+            closed_root_unmoved_stall_rounds: 0,
+            closed_root_floor_secs: 0.0,
             closed_root_restart_stop: ClosedRootRestart::Shipped,
             probing_cutoff: true,
             fix_propagate_flips: fixprop::MAX_FLIPS,
