@@ -123,9 +123,11 @@ pub(super) struct PrimalSimplex {
     pub(super) cycle_bad: Vec<(usize, usize)>,
     /// Cycles broken (`Solution::primal_cycle_breaks`).
     pub(super) cycle_breaks: u64,
-    /// The true bounds of the basic variables phase 2 widened at a stall, `(variable, lo, hi)`;
-    /// empty when none are widened.
+    /// The true bounds of the basic variables phase 1 or phase 2 widened at a stall,
+    /// `(variable, lo, hi)`; empty when none are widened.
     pub(super) stall_bounds: Vec<(usize, f64, f64)>,
-    /// Stalls phase 2 broke by widening bounds (`Solution::primal_stall_perturbations`).
+    /// Whether the widened bounds are phase 1's, which restores them before it returns.
+    pub(super) phase1_widened: bool,
+    /// Stalls phase 1 and phase 2 broke by widening bounds (`Solution::primal_stall_perturbations`).
     pub(super) stall_perturbations: u64,
 }

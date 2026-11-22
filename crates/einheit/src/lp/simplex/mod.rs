@@ -2292,6 +2292,7 @@ impl<'a> Solver<'a> {
                 cycle_bad: Vec::new(),
                 cycle_breaks: 0,
                 stall_bounds: Vec::new(),
+                phase1_widened: false,
                 stall_perturbations: 0,
             },
             // The dual backend's strategies + the state they maintain (Phase 4), likewise.

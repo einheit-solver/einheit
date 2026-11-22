@@ -203,7 +203,7 @@ mod price_accumulate_gate;
 mod primal_cleanup_cycle_gate;
 mod primal_cleanup_stall;
 mod primal_fixed_screen_gate;
-mod primal_phase1_dual_handoff_gate;
+mod primal_phase1_stall_gate;
 mod propagation;
 mod pseudocost_fleet;
 mod race_by_work_gate;

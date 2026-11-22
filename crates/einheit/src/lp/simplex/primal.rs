@@ -29,6 +29,36 @@ impl<'a> Solver<'a> {
     pub(super) fn phase1(&mut self) -> Option<Status> {
         // phase 2's cycle mask is about its own objective; phase 1 prices every variable.
         self.cycle_unmask();
+        let status = self.phase1_loop();
+        // The widened bounds never outlive phase 1: whatever it returns is read against the true
+        // ones (a feasible exit is re-read in the loop before it returns `None`).
+        if self.primal.phase1_widened {
+            self.phase1_restore_bounds();
+        }
+        status
+    }
+
+    /// Put back the bounds phase 1 widened at a stall and recompute the basic values from the
+    /// true boxes.
+    fn phase1_restore_bounds(&mut self) {
+        self.primal.phase1_widened = false;
+        self.restore_stall_bounds();
+        self.core.recompute_basic_values();
+    }
+
+    /// The phase-1 loop. **A stall at a degenerate vertex** is broken as phase 2 breaks it: after as
+    /// many pivots in a row as the basis has rows that leave the sum of infeasibilities where it
+    /// was, the basic variables' bounds are widened by a small random amount (once per call, and
+    /// only when phase 2 has not widened them already), which gives the ratio test a strict step.
+    /// On Netlib's `klein2` phase 1 otherwise held the sum at 1,918.5 for 4,500 pivots and never
+    /// left it. The true bounds come back before phase 1 reads feasibility or a certificate off
+    /// them.
+    fn phase1_loop(&mut self) -> Option<Status> {
+        let mut stalled = 0usize;
+        let mut last_inf = f64::INFINITY;
+        // once per call: a second widening after the first was restored could alternate with the
+        // restore forever (widened feasible, restored infeasible, stalled again).
+        let mut widened_once = false;
         loop {
             // `primal_infeasibility` already measures each violation against the relative bar
             // (`bound_violation_tol`); a strictly-positive sum means some variable is still violating
@@ -38,12 +68,30 @@ impl<'a> Solver<'a> {
             if self.core.singular_basis {
                 return Some(Status::IterationLimit); // mid-solve singular refactorize
             }
-            if self.primal_infeasibility() <= 0.0 {
+            let inf = self.primal_infeasibility();
+            if inf <= 0.0 {
+                if self.primal.phase1_widened {
+                    // feasible on the widened bounds: read the point against the true ones.
+                    self.phase1_restore_bounds();
+                    continue;
+                }
                 return None; // feasible — hand off to phase 2
             }
             if self.hit_resource_limit() {
                 return Some(Status::IterationLimit);
             }
+            if inf < last_inf - 1e-12 * last_inf.abs().max(1.0) {
+                stalled = 0;
+            } else {
+                stalled += 1;
+                if stalled >= self.core.m && !widened_once && self.primal.stall_bounds.is_empty() {
+                    self.perturb_stall_bounds();
+                    self.primal.phase1_widened = true;
+                    widened_once = true;
+                    stalled = 0;
+                }
+            }
+            last_inf = inf;
             // the iteration's own passes: the infeasibility read, the phase-1 cost vector and
             // the gather of its basic costs (the pricing and the solves count themselves).
             self.core.charge(self.core.ntot + 3 * self.core.m);
@@ -112,8 +160,7 @@ impl<'a> Solver<'a> {
     ///
     /// HiGHS's pillars 1+2 (read the verdict only off a fresh refactorization with no update since)
     /// map to the `eta_count() > 0` gate; pillar 3 (strip bound shifts/perturbations before declaring)
-    /// is a no-op today — primal phase 1 carries no shift — but becomes mandatory once primal
-    /// phase 1 gains a perturbation, so the strip belongs here.
+    /// puts back the bounds phase 1 widened at a stall, and the loop prices on from the true ones.
     fn phase1_handle_no_progress(&mut self) -> Option<Status> {
         // Pillars 1+2: if any eta updates have accumulated since the last from-scratch factor, the
         // data may be drifted. Reinvert, resync the basic values, and retry on exact data — no
@@ -129,6 +176,12 @@ impl<'a> Solver<'a> {
             return None; // continue: re-price / retry on the fresh basis
         }
 
+        // Pillar 3: a minimum on bounds phase 1 widened is not the model's. Put the true bounds
+        // back and price on from there.
+        if self.primal.phase1_widened {
+            self.phase1_restore_bounds();
+            return None;
+        }
         // Fresh factors. Recompute the basic values to be certain the infeasibility test reads exact
         // data (cheap — one FTRAN of the RHS), then confirm the model is still infeasible. If a fresh
         // resync cleared the violation, we are actually feasible: hand off to phase 2 (return `None`,

@@ -128,7 +128,23 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         url: "https://netlib.org/lp/infeas/cplex2",
         sha256: "9228a2861af534efa477901f106fb250fe7baa03dc5234f6c28408d4b73bab76",
         transform: Transform::Emps,
-        used_by: "primal_phase1_dual_handoff_gate.rs (cplex2_is_proved_infeasible_under_the_primal_driver)",
+        used_by: "primal_phase1_stall_gate.rs (the_stalled_models_are_proved_infeasible_in_primal_phase_1)",
+    },
+    InstanceSpec {
+        name: "klein2",
+        dest: "infeas/klein2.mps",
+        url: "https://netlib.org/lp/infeas/klein2",
+        sha256: "5dfe71026e7d1ba330d0b4c3f1b2a693c9eeb640fda83946650ee4d3f8a91813",
+        transform: Transform::Emps,
+        used_by: "primal_phase1_stall_gate.rs (the_stalled_models_are_proved_infeasible_in_primal_phase_1)",
+    },
+    InstanceSpec {
+        name: "klein3",
+        dest: "infeas/klein3.mps",
+        url: "https://netlib.org/lp/infeas/klein3",
+        sha256: "bc129362b85072f59f5ae9f0b7c5c8cf0d00f536a013de2e776b4d6dddd67f84",
+        transform: Transform::Emps,
+        used_by: "primal_phase1_stall_gate.rs (the_stalled_models_are_proved_infeasible_in_primal_phase_1)",
     },
     // --- Meszaros: still emps-packed after gunzip, hence emps.rs ------------------------------
     // The smallest cell on which the merit-cutoff CHUZR list diverged from the sweep before its

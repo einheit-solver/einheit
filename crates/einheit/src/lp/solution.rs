@@ -987,9 +987,9 @@ pub struct Solution {
     /// would revisit a basis on the iteration right after another revisit, whose entering variable
     /// is then masked from pricing until the next pivot. Zero on a solve that does not cycle.
     pub primal_cycle_breaks: u64,
-    /// How many times the primal phase 2 widened the basic variables' bounds after as many
-    /// zero-length pivots in a row as the basis has rows: a stall at a degenerate vertex. Zero on a
-    /// solve that does not stall.
+    /// How many times the primal phase 1 or phase 2 widened the basic variables' bounds after as
+    /// many pivots in a row as the basis has rows that left its objective where it was: a stall at
+    /// a degenerate vertex. Zero on a solve that does not stall.
     pub primal_stall_perturbations: u64,
     /// **degeneracy characterization** — committed dual phase-2 pivots that made **no dual
     /// objective progress because the entering column's reduced cost was already zero** (`|d̄_q| ≤
