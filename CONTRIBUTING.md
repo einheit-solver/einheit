@@ -60,6 +60,10 @@ would redistribute the font from this repository on your behalf, breaching the l
 - Keep the change focused. One coherent fix or feature per PR reviews far better than a batch.
 - If you are fixing a bug, add a test that fails without your fix. A regression that is not pinned
   by a test can come back.
+- If a user can observe the change, add a release-notes fragment: run `uvx scriv create` and fill
+  in the file it creates in `changelog.d/`. [`changelog.d/README.md`](changelog.d/README.md)
+  explains the categories. A change a user cannot observe, such as a refactor or a test, needs no
+  fragment; say so with a `Changelog: none` line in a commit message.
 - Write a clear description: what changed and why. It becomes the commit message, or close to it.
 
 A merged contribution may land as an equivalent commit rather than as a fast-forward of your

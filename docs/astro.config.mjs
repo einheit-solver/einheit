@@ -197,6 +197,7 @@ const topics = [
             items: [
               { label: 'Environment variables', slug: 'reference/env' },
               { label: 'Glossary', slug: 'reference/glossary' },
+              { label: 'Release notes', slug: 'reference/release-notes' },
             ],
           },
     ],
