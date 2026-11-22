@@ -14,7 +14,7 @@ the triggers that decide when.
 A rebuild also fires on a drift signal and on a singular update; the
 [overview](/lp/factorization/) shows all four together.
 
-## Eta budget <B k="carry">200</B> · `lp.simplex.factorization.eta_budget = K`
+## Eta budget <B k="carry">200</B> · `lp.simplex.factorization.rebuild.eta_budget = K`
 
 The accumulated update count at which a from-scratch rebuild is forced regardless of any other
 signal — a memory ceiling and a hard stop if the drift check somehow lags. Clamped to ≥ 1.
@@ -23,13 +23,13 @@ signal — a memory ceiling and a hard stop if the drift check somehow lags. Cla
 SparseLu::new(m).eta_budget(120)
 ```
 
-## Refactorize clock <B k="carry">2.0</B> · `lp.simplex.factorization.refactor_clock = A | "off"`
+## Refactorize clock <B k="carry">2.0</B> · `lp.simplex.factorization.rebuild.fill_clock = A | "off"`
 
 Rebuild when the accumulated eta-file nonzeros exceed `A × base_fill`, where `base_fill` is the fill
 cached at the last rebuild. **Work units, not wall clocks** — deterministic and `O(1)` per pivot,
 so it does not make the solve timing-dependent.
 
-`lp.simplex.factorization.refactor_clock = "off"` disarms it, leaving the count budget and the drift trigger as the only
+`lp.simplex.factorization.rebuild.fill_clock = "off"` disarms it, leaving the count budget and the drift trigger as the only
 rebuild signals. That is the only route back to the pre-clock behaviour.
 
 ```rust

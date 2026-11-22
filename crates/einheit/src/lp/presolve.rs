@@ -787,7 +787,7 @@ pub struct DefaultPresolve {
     // affected Sprint members (greenbea 38% > scfxm2 25% > 25fv47 13% > degen3 2.3% > csched007 1.7%),
     // so a KEEP instance cashes its full win with no redundant pass. `None` (the default) leaves the
     // configured aggregator ungated. Only active when [`aggregator`](Self::aggregator) is on.
-    aggregator_row_gate: Option<f64>,
+    pub(crate) aggregator_row_gate: Option<f64>,
     /// **drain cursor** (`true` — **the compiled default** since
     /// ADR 0018 (The multi-substitution drain resumes at a cursor (no rescan-from-0))): resume the
     /// multi-substitution drain at the last substituted row instead of rescanning from row 0 per
@@ -807,7 +807,7 @@ pub struct DefaultPresolve {
     // settles 7 rows FURTHER reduced). `false` (via [`drain_cursor`](Self::drain_cursor) /
     // `lp.simplex.presolve.drain = "rescan"`) is the pre-carry, the A arm of history. No effect in
     // single-substitution mode.
-    drain_cursor: bool,
+    pub(crate) drain_cursor: bool,
     /// **implied-bound width bar.** `Some(bar)` suppresses **materializing** an implied bound
     /// (bound-propagation phase only) that would turn a previously **infinite** column side finite
     /// while leaving a box wider than `bar`. Such a bound is redundant for the solver — it is
@@ -830,7 +830,7 @@ pub struct DefaultPresolve {
     // construction — the bound simply never exists, so nothing can have used it. Singleton-row
     // folds are NOT affected (those are real constraints, not implications). `None` (default) is
     // the byte-identical carry.
-    implied_width_bar: Option<f64>,
+    pub(crate) implied_width_bar: Option<f64>,
     /// **revert-path substitution mode** (`false` by default, byte-identical). The aggregator
     /// gate's revert path re-runs presolve pinned to `DefaultPresolve::default()`'s
     /// **single-substitution** fixpoint: one doubleton substitution per outer pass, every rule
@@ -851,7 +851,7 @@ pub struct DefaultPresolve {
     // drain — the machinery already same-optimum-gated on the aggressive path — still under the
     // strict carry fill rules, so the revert arm's zero-fill-risk character is unchanged. A
     // same-optimum (order-may-differ) semantics change, gated two-arm.
-    revert_multi_sub: bool,
+    pub(crate) revert_multi_sub: bool,
     /// **parallel-row merge** (`false` by default, byte-identical). Generalizes the
     /// dependent-equation rule to ALL row types: two live rows with identical support and
     /// proportional coefficients (`a_i = λ·a_j`) constrain the same linear form, so row `i` folds
@@ -872,7 +872,7 @@ pub struct DefaultPresolve {
     // those). When on, this rule **replaces** the
     // equality-only dependent-equation pass (equality pairs are the point-intersection
     // special case). Same-optimum class, gated two-arm.
-    parallel_rows: bool,
+    pub(crate) parallel_rows: bool,
     /// **Duplicate-column merge** (`false` by default, byte-identical). The *column* half of
     /// duplicate elimination: two live columns with identical row support and proportional
     /// coefficients (`a_k = λ·a_j`) whose objective coefficients are proportional by the **same**
@@ -893,9 +893,9 @@ pub struct DefaultPresolve {
     // total. Objective proportionality is required exactly because a mismatch makes one direction
     // strictly better (that is the *dominated*-column case, a different rule, deliberately not
     // built here). Same-optimum class (the split picks one of many optima), gated two-arm.
-    dup_cols: bool,
+    pub(crate) dup_cols: bool,
     /// Absorb zero-cost singleton columns into their row's bounds. Default `false`.
-    absorb_slack_cols: bool,
+    pub(crate) absorb_slack_cols: bool,
     /// **dominated columns** (`fix_dominated_columns`, private): fix a column whose reduced cost
     /// cannot change sign over the implied row-dual box at the bound that sign favours. `false` in
     /// `default()` / the presets; `true` in [`shipped()`](Self::shipped).
@@ -903,14 +903,14 @@ pub struct DefaultPresolve {
     // cannot change sign over the implied row-dual box at the bound that sign favours. `false` in
     // `default()` / the presets (the byte-identical carry); `true` in
     // [`shipped()`](Self::shipped).
-    dominated_cols: bool,
+    pub(crate) dominated_cols: bool,
     /// **dominated columns, the pairwise form** (`fix_dominated_pairs`, private; the MIP mode
     /// only): fix a column another column dominates, where the dominator's bound in the moving
     /// direction is infinite or implied by one row. `false` everywhere, the shipped preset
     /// included: its MILP gate read the twenty-member cross-section inside its null, with one
     /// member three times as fast and another three times as slow.
     dominated_pairs: bool,
-    free_singleton: bool,
+    pub(crate) free_singleton: bool,
     /// **implied column-bound layer** (`false` — byte-identical to presolve without it). Keeps
     /// propagation-derived column bounds in a SEPARATE layer (`impl_col_lower`/`impl_col_upper`)
     /// instead of materializing them into the model's own bounds, and consumes that layer in the
@@ -942,22 +942,22 @@ pub struct DefaultPresolve {
     // ignored under **either** non-`Off` mode: `Admit` seats exactly as the carry does (so there
     // is no suppression decision to make) and `Full` shields every infinite side unconditionally
     // (so a width test would only weaken it).
-    implied_layer: ImpliedLayer,
-    /// **Lone-infinite implied bounds** (`lp.simplex.presolve.implied_lone_infinite`): with the
+    pub(crate) implied_layer: ImpliedLayer,
+    /// **Lone-infinite implied bounds** (`lp.simplex.presolve.implied.lone_infinite`): with the
     /// layer on, record a member's implied bound even when that member is the row's ONE unbounded
     /// contributor on that side, kept in the layer and never materialized. Without it, the residual
     /// reads `±∞` as soon as any member, itself included, is unbounded, so a `[0, ∞)` column whose
     /// lower bound is implied by its own row is never admitted as implied free. `true` in
     /// [`Self::shipped`] since
     /// ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's).
-    // **Lone-infinite implied bounds** (`lp.simplex.presolve.implied_lone_infinite`): with the layer on,
+    // **Lone-infinite implied bounds** (`lp.simplex.presolve.implied.lone_infinite`): with the layer on,
     // record a member's implied bound even when that member is the row's ONE unbounded
     // contributor on that side — HiGHS's single-infinite-contributor rule, kept in the layer and
     // never materialized. The carry's residual reads `±∞` as soon as any member, itself
     // included, is unbounded, so a `[0, ∞)` column whose lower bound is implied by its own row
     // (gen1: 251 such columns, every row's sole negative member) is never admitted as implied
     // free. `true` in [`Self::shipped`] since ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's); `false` is the pre-flip carry.
-    implied_lone_infinite: bool,
+    pub(crate) implied_lone_infinite: bool,
     /// Size floor for the duplicate-column merge: the rule engages only when the INPUT model has at
     /// least this many rows (`None` ⇒ the compiled [`DUP_COLS_MIN_ROWS`], 1200). Below it, the
     /// rule's candidate scan costs more than its merges save. Same class as the DSE-sustain `m ≥
@@ -1117,7 +1117,7 @@ pub struct FillRules {
     /// rejected them. Under `cap = 0` almost no doubleton equality is removed. `false` in
     /// `default()` / `strict()`; **`true` in [`shipped()`](DefaultPresolve::shipped) since
     /// ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default)**
-    /// (`lp.simplex.presolve.doubleton_capped` restores the cap).
+    /// (`lp.simplex.presolve.doubleton_fill_cap = true` restores the cap).
     // **doubleton fill exemption.** When `true`, a **doubleton** substitution (a 2-nonzero
     // equality row) bypasses the matrix-wide [`cap`](Self::cap) — matching HiGHS's
     // doubleton-equation reduction, which applies no net-fill cap to doubleton equations (a
@@ -1127,7 +1127,7 @@ pub struct FillRules {
     // 88, ours (capped at `cap = 0` on the
     // gate's REVERT path) removes almost none. `false` in `default()` / `strict()`; **`true` in
     // [`shipped()`](DefaultPresolve::shipped) since ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default)** (Cruise 0.8641;
-    // `lp.simplex.presolve.doubleton_capped` restores the pre-flip carry).
+    // `lp.simplex.presolve.doubleton_fill_cap = true` restores the pre-flip carry).
     pub doubleton_uncapped: bool,
     /// **per-side implied-free admission.** The substitution pivot's implied box is derived from
     /// its equality row and the deps' boxes, one side at a time: the lower side is implied when the
@@ -1142,7 +1142,7 @@ pub struct FillRules {
     /// Per side, the row folds into `n`'s substitution (its cost transfers to the deps) and the row
     /// leaves the model; the empty column that can be left behind is fixed by the empty-column rule
     /// this flag also arms. `false` in `default()` / `strict()`; `true` in
-    /// [`shipped()`](DefaultPresolve::shipped) (`lp.simplex.presolve.implied_free_two_sided`
+    /// [`shipped()`](DefaultPresolve::shipped) (`lp.simplex.presolve.implied.free = "two_sided"`
     /// restores the two-sided form).
     // **per-side implied-free admission.** The substitution pivot's implied box is derived
     // from its equality row and the deps' boxes, one side at a time: the lower side is implied
@@ -1158,7 +1158,7 @@ pub struct FillRules {
     // transfers to the deps) and the row leaves the model; the empty column that can be left
     // behind is fixed by the empty-column rule this flag also arms. `false` in `default()` /
     // `strict()`; `true` in [`shipped()`](DefaultPresolve::shipped)
-    // (`lp.simplex.presolve.implied_free_two_sided` restores the pre-flip carry).
+    // (`lp.simplex.presolve.implied.free = "two_sided"` restores the pre-flip carry).
     pub implied_free_per_side: bool,
 }
 
@@ -1179,6 +1179,40 @@ impl FillRules {
 impl Default for FillRules {
     fn default() -> Self {
         Self::strict()
+    }
+}
+
+/// What a configured presolver runs, read by the command line so that `einheit config` prints the
+/// shipped value of each presolve setting instead of a second copy of it.
+impl DefaultPresolve {
+    /// Whether the longer equality substitution (the aggregator) runs.
+    pub(crate) fn aggregates(&self) -> bool {
+        self.aggregator
+    }
+
+    /// The equality substitution's net new-nonzero cap and its per-row fill cap.
+    pub(crate) fn fill_caps(&self) -> (isize, usize) {
+        (self.fill.cap, self.fill.max_row_fill)
+    }
+
+    /// Whether doubleton substitutions are exempt from the matrix-wide fill cap.
+    pub(crate) fn exempts_doubletons(&self) -> bool {
+        self.fill.doubleton_uncapped
+    }
+
+    /// Whether a substitution pivot is admitted as implied free on each side separately.
+    pub(crate) fn implied_free_by_side(&self) -> bool {
+        self.fill.implied_free_per_side
+    }
+
+    /// Whether rows whose dual is provably one-signed are turned into equations.
+    pub(crate) fn pins_duals(&self) -> bool {
+        self.dual_pin
+    }
+
+    /// Whether the dual pin runs on every pass rather than the first.
+    pub(crate) fn pins_duals_every_pass(&self) -> bool {
+        self.dual_pin_all_passes
     }
 }
 
@@ -1512,7 +1546,7 @@ impl DefaultPresolve {
     /// (its `Admit` mode returned a wrong optimum on some models and was reverted — correctness is
     /// absolute). It is what `solve_with_presolve` and the CLI run by default.
     /// [`default`](Self::default) stays strict for tests; the gate machinery is kept and reachable
-    /// via [`aggregator_row_gate`](Self::aggregator_row_gate) (`lp.simplex.presolve.agg_gate`).
+    /// via [`aggregator_row_gate`](Self::aggregator_row_gate) (`lp.simplex.presolve.aggregator.gate`).
     // **The shipped default presolve config (ADR ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))).** The
     // aggressive aggregator at HiGHS-grade fill (cap 5 / row-fill 20), multi-substitution on,
     // **ungated** (ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day): the keep-gate is retired from the shipped config — its
@@ -1522,7 +1556,7 @@ impl DefaultPresolve {
     // ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) returned a wrong optimum on sierra/d2q06c and was reverted the same day —
     // correctness is absolute). It is what `solve_with_presolve` and the CLI run by default.
     // [`default`](Self::default) stays strict for tests; the gate machinery is kept and
-    // reachable via [`aggregator_row_gate`](Self::aggregator_row_gate) (`lp.simplex.presolve.agg_gate`).
+    // reachable via [`aggregator_row_gate`](Self::aggregator_row_gate) (`lp.simplex.presolve.aggregator.gate`).
     #[must_use]
     pub fn shipped() -> Self {
         // ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's), 2026-09-03. The aggregator's fill discipline is the
@@ -1531,8 +1565,8 @@ impl DefaultPresolve {
         // zero-rhs rows each fold ~39 members into its 1,536-member row: net fill ≤ 0, row fill
         // 39, refused by the previous (5, 20). Tempo ABBA 0.9151: gen1 2.4 s → 0.14 s, gen4
         // 6.3 s → 2.6 s, greenbea 0.90; pilot87 1.23, cycle 1.26, csched007 1.12 are the filed
-        // debt. `lp.simplex.presolve.fill_cap = 5`, `lp.simplex.presolve.row_fill = 20` and
-        // `lp.simplex.presolve.implied_lone_infinite = "off"` are the pre-flip carry.
+        // debt. `lp.simplex.presolve.aggregator.fill_cap = 5`, `lp.simplex.presolve.aggregator.row_fill = 20` and
+        // `lp.simplex.presolve.implied.lone_infinite = "off"` are the pre-flip carry.
         Self::with_aggregator_fill(10, usize::MAX)
             .implied_lone_infinite(true)
             .multi_substitution(true)
@@ -1546,7 +1580,7 @@ impl DefaultPresolve {
             // in ≥ 4 rows, which was CMS750_4's whole 10× (14875 → 13377 rows, 9691 → 4007 pivots)
             // and traininstance6's 624 → 117. Cruise 0.8641 within-run; the three regressing cells
             // (25fv47 / greenbea / degen3, +6–15% pivots) are our dual's response to a smaller model,
-            // filed as (ADR 0046 (the suite decides, not a leg or a cell; the verdict tier is the goal's): reported and filed, not a veto). `lp.simplex.presolve.doubleton_capped`
+            // filed as (ADR 0046 (the suite decides, not a leg or a cell; the verdict tier is the goal's): reported and filed, not a veto). `lp.simplex.presolve.doubleton_fill_cap = true`
             // is the pre-flip carry.
             .doubleton_uncapped(true)
             // the implied-free test judges each side of the pivot's box on its own, so an
@@ -1556,7 +1590,7 @@ impl DefaultPresolve {
             // activity is unbounded on the side that needs nothing: maros-r7's 984 rows and 2803
             // columns (3136 → 2152 rows, the field's reduction), where einheit's dual then takes
             // 0.62 s on the reduced model against 2.47 s on the input.
-            // `lp.simplex.presolve.implied_free_two_sided` is the pre-flip carry.
+            // `lp.simplex.presolve.implied.free = "two_sided"` is the pre-flip carry.
             .implied_free_per_side(true)
             // the dominated-column rule (Achterberg et al. 2020 §4.4): a column whose reduced
             // cost cannot change sign over the implied row-dual box is fixed at the bound that
@@ -1588,7 +1622,7 @@ impl DefaultPresolve {
             // certified-redundant bound is read as absent in a column's dual constraint, and the
             // dual pin gets a second turn after propagation. The three reach the field's second
             // presolve round on atrato (1946 → 987 rows, 4687 → 1286 pivots).
-            // `--set lp.simplex.presolve.implied_layer=off --set lp.simplex.presolve.dual_pin=off` is the pre-flip carry.
+            // `--set lp.simplex.presolve.implied.layer=off --set lp.simplex.presolve.dual_pin=off` is the pre-flip carry.
             .implied_layer(ImpliedLayer::Admit)
             .dual_pin(true)
     }
@@ -7948,8 +7982,8 @@ mod tests {
     // **ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator)) + ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) faithfulness pin.** The shipped compiled default presolver
     // ([`DefaultPresolve::shipped`], run by `solve_with_presolve` and the CLI's bare `lp.simplex.presolve.mode = "on"`)
     // MUST equal the exact shipped config —
-    // `lp.simplex.presolve.mode = "on"` with `lp.simplex.presolve.fill_cap = 10`, no `lp.simplex.presolve.row_fill`, `lp.simplex.presolve.multi_sub`
-    // and `lp.simplex.presolve.implied_lone_infinite = "on"`, i.e. aggregator on at the field's fill discipline
+    // `lp.simplex.presolve.mode = "on"` with `lp.simplex.presolve.aggregator.fill_cap = 10`, no `lp.simplex.presolve.aggregator.row_fill`, `lp.simplex.presolve.multi_sub`
+    // and `lp.simplex.presolve.implied.lone_infinite = "on"`, i.e. aggregator on at the field's fill discipline
     // (ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's): net-fill cap 10, no per-row cap, lone-infinite implied bounds),
     // multi-substitution on, **no keep-gate** (ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) retired the 0.20 bar), implied layer
     // **Off** (the Admit half was reverted — wrong optimum on sierra/d2q06c). If any
@@ -7965,16 +7999,16 @@ mod tests {
         // unbounded member's implied bound is recorded in the layer.
         assert_eq!(
             s.fill.cap, 10,
-            "net-fill cap = --set lp.simplex.presolve.fill_cap=10"
+            "net-fill cap = --set lp.simplex.presolve.aggregator.fill_cap=10"
         );
         assert_eq!(
             s.fill.max_row_fill,
             usize::MAX,
-            "no per-row fill cap (--set lp.simplex.presolve.row_fill=20 is the pre-flip carry)"
+            "no per-row fill cap (--set lp.simplex.presolve.aggregator.row_fill=20 is the pre-flip carry)"
         );
         assert!(
             s.implied_lone_infinite,
-            "lone-infinite implied bounds on (--set lp.simplex.presolve.implied_lone_infinite=off is the pre-flip carry)"
+            "lone-infinite implied bounds on (--set lp.simplex.presolve.implied.lone_infinite=off is the pre-flip carry)"
         );
         assert!(
             s.multi_substitution,
@@ -8003,7 +8037,7 @@ mod tests {
         assert!(
             s.fill.doubleton_uncapped,
             "ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default): the doubleton exemption (HiGHS rule 9) ships ON; \
-             --set lp.simplex.presolve.doubleton_capped=true is the pre-flip carry"
+             --set lp.simplex.presolve.doubleton_fill_cap=true is the pre-flip carry"
         );
     }
 

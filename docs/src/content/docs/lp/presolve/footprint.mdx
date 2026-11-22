@@ -27,13 +27,13 @@ keep small.
 
 ```console
 # The conservative pre-aggressive baseline.
-$ einheit lp m.mps --set lp.simplex.presolve.strict=true
+$ einheit lp m.mps --set lp.simplex.presolve.mode=strict
 
 # Aggressive but ungated — fire the aggregator everywhere it is enabled.
-$ einheit lp m.mps --set lp.simplex.presolve.agg_gate=0
+$ einheit lp m.mps --set lp.simplex.presolve.aggregator.gate=0
 
 # A net fill cap of 10, a row cap of 40, and no gate.
-$ einheit lp m.mps --set lp.simplex.presolve.fill_cap=10 --set lp.simplex.presolve.row_fill=40 --set lp.simplex.presolve.agg_gate=0
+$ einheit lp m.mps --set lp.simplex.presolve.aggregator.fill_cap=10 --set lp.simplex.presolve.aggregator.row_fill=40 --set lp.simplex.presolve.aggregator.gate=0
 
 # Merge only parallel equality rows.
 $ einheit lp m.mps --set lp.simplex.presolve.parallel_rows=off

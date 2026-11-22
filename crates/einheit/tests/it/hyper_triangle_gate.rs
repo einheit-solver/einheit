@@ -1,5 +1,5 @@
 //! **Per-triangle routing — correctness gate.** `SparseLu::set_hyper_triangle(Some(f))`
-//! (`lp.simplex.solves.hyper_triangle = F | "off"`) routes every input-sparse solve's first triangle sparse and decides
+//! (`lp.simplex.solves.hyper.triangle = F | "off"`) routes every input-sparse solve's first triangle sparse and decides
 //! the second on the first leg's count: the base-frame dense sweep past `f·m`, the reachability
 //! pass otherwise. Two properties, on the two Netlib fixtures that ship with the crate:
 //!

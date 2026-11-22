@@ -367,7 +367,7 @@ fn rides_elim_is_bit_identical_on_a_hard_instance() {
         // ADR 0074 (the packed FT-update scheme is the shipped default): the default update is the
         // packed scheme, which has no shifted-row append pass, so an unpinned pair of arms runs the
         // lever in neither and the non-vacuity arm below reads 0 (the nightly failure that
-        // re-grounded this arm). The lever lives in the carry scheme, `lp.simplex.factorization.update_scheme = "carry"`, and both
+        // re-grounded this arm). The lever lives in the carry scheme, `lp.simplex.factorization.update.scheme = "carry"`, and both
         // arms pin it.
         let opts_off = Options {
             presolve: PresolveMode::On,

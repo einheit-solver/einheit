@@ -361,7 +361,7 @@ pub struct Solution {
     pub xfold_sparse_folds: u64,
     /// How many **periodic short-chain `x_B` resyncs** fired — the every-`XB_RESYNC_PERIOD`
     /// (compiled 64) from-scratch basic-values recompute off the margin window above. The
-    /// `lp.simplex.resync.period` sweep seam's non-vacuity observable: an arm that claims to change the
+    /// `lp.simplex.resync.period.pivots` sweep seam's non-vacuity observable: an arm that claims to change the
     /// cadence must move this counter. Diagnostics only.
     pub xb_periodic_resyncs: u64,
     /// **Adaptive periodic cadence — periodic firing opportunities passed over**
@@ -448,13 +448,13 @@ pub struct Solution {
     /// **packed FT update scheme** — how many per-pivot basis updates ran the packed-store
     /// kernel under [`Options::ft_scheme_packed`](crate::lp::simplex::Options::ft_scheme_packed).
     /// The shipped default since ADR 0074 (the packed FT-update scheme is the shipped default),
-    /// so this reads `> 0` on a normal solve and `0` only under `lp.simplex.factorization.update_scheme = "carry"` or `append`;
+    /// so this reads `> 0` on a normal solve and `0` only under `lp.simplex.factorization.update.scheme = "carry"` or `append`;
     /// the packed gate's non-vacuity arm asserts that polarity. Diagnostics only.
     pub packed_updates: u64,
     /// **anchored column store** — how many per-pivot FT commits ran under the anchored
     /// discipline (base-row labels, unordered lists, swap-with-last delete). Since the ADR 0036 (the maintained column store is labelled by anchor, not by U-position) flip
     /// the store is the **default**, so this reads `> 0` on a normal solve and `0` only under
-    /// `lp.simplex.factorization.u_anchor = false`; the gate's non-vacuity arm asserts that polarity. Diagnostics only.
+    /// `lp.simplex.factorization.update.column_driven.anchor = false`; the gate's non-vacuity arm asserts that polarity. Diagnostics only.
     pub anchor_updates: u64,
     /// **shifted-row append off elim's walk** — how many FT updates read the elimination's list of
     /// shifted-row spike nonzeros instead of re-gathering the bump window. A guard-only counter:
@@ -514,12 +514,12 @@ pub struct Solution {
     pub dse_recomputes: u64,
     /// **batched-recompute firing counter** — of the [`dse_recomputes`](Self::dse_recomputes)
     /// above, how many ran through the blocked B⁻ᵀ row-norms kernel
-    /// (`lp.simplex.method.dual.pricing.steepest.recompute_batched`) rather than the `m`-BTRAN
+    /// (`lp.simplex.method.dual.pricing.steepest.recompute`) rather than the `m`-BTRAN
     /// per-row path. `0` on the per-row path, `> 0` only when the batched path fired (the event
     /// counter `dse_recomputes` bumps for either kernel, so it can't tell them apart). Diagnostics
     /// only.
     // **batched-recompute firing counter** — of the [`dse_recomputes`](Self::dse_recomputes)
-    // above, how many ran through the blocked B⁻ᵀ row-norms kernel (`lp.simplex.method.dual.pricing.steepest.recompute_batched`) rather
+    // above, how many ran through the blocked B⁻ᵀ row-norms kernel (`lp.simplex.method.dual.pricing.steepest.recompute`) rather
     // than the `m`-BTRAN per-row carry. `0` under the carry, `> 0` only when the batched path fired:
     // the discriminating non-vacuity observable for the same-optimum gate + Sprint ABBA (the event
     // counter `dse_recomputes` bumps for either kernel, so it can't tell them apart). Diagnostics only.
@@ -621,33 +621,33 @@ pub struct Solution {
     /// `lp.simplex.method.dual.ratio_test.crossing_cap`: the BFRT collects whose tie was wide enough for the cap to run its
     /// budgeted pass (`CROSSING_CAP_TIE_WIDTH` or more breakpoints in the tie band). `0` off.
     pub crossing_cap_wide_ties: u64,
-    /// `lp.simplex.method.dual.ratio_test.absorb_crossings`: sign crossings shifted back to zero at the pass. `0` off.
+    /// `lp.simplex.method.dual.ratio_test.absorb.crossings`: sign crossings shifted back to zero at the pass. `0` off.
     pub absorbed_crossings: u64,
     /// **The sparse candidate collection's firing counter**
-    /// (`lp.simplex.method.dual.ratio_test.absorb_collect_sparse`): absorption passes that walked
+    /// (`lp.simplex.method.dual.ratio_test.absorb.collect_sparse`): absorption passes that walked
     /// the update's collected candidates instead of the touched support. `0` with the option off.
-    // **The sparse candidate collection's firing observable** (`lp.simplex.method.dual.ratio_test.absorb_collect_sparse`):
+    // **The sparse candidate collection's firing observable** (`lp.simplex.method.dual.ratio_test.absorb.collect_sparse`):
     // absorption passes that walked the update's collected candidates instead of the touched
     // support. `0` under the carry.
     pub absorb_sparse_candidate_walks: u64,
     /// **The standing-candidate walk's firing counter**
-    /// (`lp.simplex.method.dual.ratio_test.absorb_collect_sparse`): absorption passes on a zero
+    /// (`lp.simplex.method.dual.ratio_test.absorb.collect_sparse`): absorption passes on a zero
     /// dual step that walked the standing candidates instead of the support. `0` with the option
     /// off.
-    // **The standing-candidate walk's firing observable** (`lp.simplex.method.dual.ratio_test.absorb_collect_sparse`):
+    // **The standing-candidate walk's firing observable** (`lp.simplex.method.dual.ratio_test.absorb.collect_sparse`):
     // absorption passes on a zero dual step that walked the standing candidates instead of the
     // support. `0` under the carry.
     pub absorb_standing_walks: u64,
     /// The pivot at which a from-scratch recompute read the flip storm (it flipped more boxed
     /// columns than the pivots since the previous recompute); `None` when no recompute did.
-    /// Read on every dual solve — under `lp.simplex.method.dual.ratio_test.absorb_gate = "storm"` it is the pivot the
+    /// Read on every dual solve — under `lp.simplex.method.dual.ratio_test.absorb.gate = "storm"` it is the pivot the
     /// absorption armed at, under `always` and the off switch a diagnostic of whether the storm
     /// signature fired.
     pub absorb_armed_at: Option<u64>,
-    /// `lp.simplex.method.dual.ratio_test.absorb_once`: crossings left standing for the recompute because their column had
+    /// `lp.simplex.method.dual.ratio_test.absorb.once`: crossings left standing for the recompute because their column had
     /// already been absorbed in this recompute interval. `0` off.
     pub absorb_once_deferred: u64,
-    /// `lp.simplex.method.dual.ratio_test.absorb_bounded`: crossings left standing for the recompute because their column's
+    /// `lp.simplex.method.dual.ratio_test.absorb.bounded`: crossings left standing for the recompute because their column's
     /// accumulated absorbed shift had reached the optimality tolerance. `0` off.
     pub absorb_bounded_deferred: u64,
     /// The pricer a warm child on the persistent handle ran (`Options::reopt_edge_weight`);
@@ -760,14 +760,14 @@ pub struct Solution {
     /// `dual_strip_flips` / `dual_strip_reshifts`: boxed nonbasics flipped to their other bound and
     /// one-sided/free nonbasics re-shifted by the rounds. Guard-only counters: all zero under the
     /// default bound-flip phase 1 (phase-1 costs are never shifted there), under
-    /// `lp.simplex.method.dual.phase1.cost_shift_strip = false`, and on a cost-shift solve whose
+    /// `lp.simplex.method.dual.phase1.costshift.strip = false`, and on a cost-shift solve whose
     /// strip exposed nothing. Diagnostics only.
     // **dual-side strip on the cost-shift phase-1 path** (`Options::costshift_dual_strip`).
     // `dual_strip_rounds`: strip → repair → re-solve rounds taken after the shifted dual optimum;
     // `dual_strip_flips` / `dual_strip_reshifts`: boxed nonbasics flipped to their other bound and
     // one-sided/free nonbasics re-shifted by the rounds. Guard-only observables: all zero under
     // the bound-flip carry (phase-1 costs are never shifted there), under
-    // `lp.simplex.method.dual.phase1.cost_shift_strip = false`, and on a cost-shift solve whose strip exposed nothing — the
+    // `lp.simplex.method.dual.phase1.costshift.strip = false`, and on a cost-shift solve whose strip exposed nothing — the
     // same-optimum gate's non-vacuity arm. Diagnostics only.
     pub dual_strip_rounds: u64,
     pub dual_strip_flips: u64,
@@ -808,7 +808,7 @@ pub struct Solution {
     /// **DSE abandonment — did the switch fire?** `true` when the affordability criterion was
     /// sustained long enough that the solve gave up on steepest-edge and priced the rest of its
     /// pivots with the Devex reference framework. A guard-only observable: `false` whenever
-    /// `lp.simplex.method.dual.pricing.steepest.abandon` is off, so a gate's non-vacuity arm can assert `on && !off` and cannot pass on
+    /// `lp.simplex.method.dual.pricing.steepest.fallback = "devex"` is off, so a gate's non-vacuity arm can assert `on && !off` and cannot pass on
     /// a switch that never engaged. Diagnostics only.
     pub dse_abandoned: bool,
     /// The iteration at which [`dse_abandoned`](Self::dse_abandoned) latched, `0` if it
@@ -1316,7 +1316,7 @@ pub struct Solution {
     pub adaptive_refactor_clock: Option<crate::lp::adaptive::instance::RefactorClockRoute>,
     /// **How the slipstream size route decided this solve.** `None` unless the route was armed
     /// ([`Options::slipstream_route`](crate::lp::simplex::Options::slipstream_route), i.e.
-    /// `lp.simplex.method.dual.slipstream.enabled`); `Some(true)` means the members engaged,
+    /// `lp.simplex.method.dual.slipstream.mode = "by_size"`); `Some(true)` means the members engaged,
     /// `Some(false)` that the model sat below the break-even and the solve ran the defaults.
     ///
     /// The route's own non-vacuity observable — a gate proves the route fired, and decided *both*
@@ -1324,7 +1324,7 @@ pub struct Solution {
     /// claim, carried by their own counters ([`xfold_sparse_folds`](Self::xfold_sparse_folds)).
     // **increment 6 — how the slipstream size route decided this solve.** `None` unless the
     // route was armed ([`Options::slipstream_route`](crate::lp::simplex::Options::slipstream_route),
-    // i.e. `lp.simplex.method.dual.slipstream.enabled`); `Some(true)` means the members engaged, `Some(false)` that the model
+    // i.e. `lp.simplex.method.dual.slipstream.mode = "by_size"`); `Some(true)` means the members engaged, `Some(false)` that the model
     // sat below the break-even and the solve ran the carry.
     pub slipstream_route: Option<bool>,
     /// **Which compound (dual pricer) the route chose for this solve.** `None` means the
@@ -1340,7 +1340,7 @@ pub struct Solution {
     /// construction) reports a fired unit and a byte-identical default solve. A test must pair this
     /// with [`devex_iters`](Self::devex_iters) — nonzero on a `Soft` solve, zero on a `Hard` one
     /// (the only other way that counter moves is the default-off
-    /// `lp.simplex.method.dual.pricing.steepest.abandon` switch) — to claim the pricer actually
+    /// `lp.simplex.method.dual.pricing.steepest.fallback = "devex"` switch) — to claim the pricer actually
     /// moved.
     // **Recording a route is a firing canary only** — it proves the unit ran, never that the
     // pricer changed, and the two come apart in exactly the case that matters:
@@ -1348,7 +1348,7 @@ pub struct Solution {
     // `edge_weight`, so a route that answers `Hard` everywhere (which the placeholder tree
     // does by construction) reports a fired unit and a byte-identical carry solve. A gate must
     // pair this with [`devex_iters`](Self::devex_iters) — nonzero on a `Soft` solve, zero on a
-    // `Hard` one (the only other way that counter moves is the default-off `lp.simplex.method.dual.pricing.steepest.abandon` switch)
+    // `Hard` one (the only other way that counter moves is the default-off `lp.simplex.method.dual.pricing.steepest.fallback = "devex"` switch)
     // — to claim the pricer actually moved, the same non-vacuity rule the training labels are
     // screened on.
     pub adaptive_compound: Option<crate::lp::adaptive::instance::CompoundRoute>,

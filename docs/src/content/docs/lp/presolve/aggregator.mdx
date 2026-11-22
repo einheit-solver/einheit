@@ -13,7 +13,7 @@ has the most controls.
 
 ## Aggregator controls
 
-## `aggregator` <B k="carry">on</B> · `lp.simplex.presolve.aggregator`
+## `aggregator` <B k="carry">on</B> · `lp.simplex.presolve.aggregator.enabled`
 
 The longer aggregator / free-column equality substitution, beyond doubletons. It is on in the
 shipped configuration; the flag matters when you have already selected a strict base and want it
@@ -36,7 +36,7 @@ every acceptance. The rescan was an accidental quadratic — over a quarter of o
 wall. A row behind the cursor that a later cancellation makes eligible is caught by the next outer
 fixpoint pass, so the reduction power converges to the same family.
 
-## `aggregator_row_gate` <B k="off">None</B> · `lp.simplex.presolve.agg_gate = F`
+## `aggregator_row_gate` <B k="off">None</B> · `lp.simplex.presolve.aggregator.gate = F`
 
 An optional per-instance gate, **not armed in the shipped configuration**. The aggressive pass runs
 on every instance.
@@ -49,11 +49,11 @@ conservative doubleton-only one. The gate is deliberately *post-hoc*: no static 
 
 It shipped at `Some(0.20)` to protect instances the aggressive reduction did not help. Once
 doubleton substitutions were exempted from the fill cap, those instances solved **faster** with the
-gate off, so it was disarmed. `lp.simplex.presolve.agg_gate = 0.20` restores the previous default.
+gate off, so it was disarmed. `lp.simplex.presolve.aggregator.gate = 0.20` restores the previous default.
 
 Only consulted when the aggregator is on.
 
-## `revert_multi_sub` <B k="carry">multi</B> · `lp.simplex.presolve.revert_sub = "multi" | "single"`
+## `revert_multi_sub` <B k="carry">multi</B> · `lp.simplex.presolve.aggregator.revert_sub = "multi" | "single"`
 
 Whether the gate's **revert arm** inherits the multi-substitution drain. With `single`, the revert
 arm re-runs a one-substitution-per-pass fixpoint — on one measured model that is a drip: 201 passes
@@ -74,7 +74,7 @@ pairs pays exactly one scan.
 The regime it was built for is models with many duplicated rows: one measured instance carries 523
 duplicate *inequality* pairs that an equality-only rule cannot see.
 
-## `implied_width_bar` <B k="off">None</B> · `lp.simplex.presolve.implied_width_bar = W`
+## `implied_width_bar` <B k="off">None</B> · `lp.simplex.presolve.implied.width_bar = W`
 
 Suppress **materialising** a propagation-derived bound that would turn a previously **infinite**
 column side finite while leaving a box wider than `W`.
@@ -91,7 +91,7 @@ are real constraints, not implications.
 ## When it matters
 
 These are the settings to reach for when presolve is doing too much or too little on a specific
-model, and the [fill discipline](/lp/presolve/fill/) has not explained it. `lp.simplex.presolve.agg_gate`
+model, and the [fill discipline](/lp/presolve/fill/) has not explained it. `lp.simplex.presolve.aggregator.gate`
 is the escape hatch that keeps the aggressive result only when it actually shrank the model; it
 is off by default because the models it protected now solve faster without it.
 

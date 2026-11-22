@@ -41,10 +41,10 @@ A snapshot, part way through 25fv47:
 
 Under the dual simplex the objective is the dual objective, which approaches the optimum from the
 other side. The line leaves the objective out when the solve may run on the LP dual
-(`lp.simplex.dualize`), since that objective is the dual form's, not the model's. The line appears
+(`lp.simplex.dualize.mode`), since that objective is the dual form's, not the model's. The line appears
 only on a terminal: `--display pretty` into a pipe prints the summary without it. A solve
 that reports no progress shows no line: a `--dive`'s warm re-solves, and the dual form solved
-by the primal loop (`lp.simplex.dualize_loop = "primal"`).
+by the primal loop (`lp.simplex.dualize.loop = "primal"`).
 
 `--display plain` prints the plain report on a terminal too, and `--display pretty` prints the
 summary into a pipe (without colour). Colour is also off when `NO_COLOR` is set or `TERM=dumb`.

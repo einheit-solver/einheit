@@ -5,8 +5,8 @@
 //! can be parsed and echo `stats.slipstream=1` while routing NO member (an ABBA then measures
 //! carry-vs-carry), or a member's compiled default can flip and silently drag the off-switch along.
 //! So this test pins, on the real binary: argv order lets an explicit member flag win, and
-//! `lp.simplex.method.dual.slipstream.enabled = false` reaches the pre-flip carry. That
-//! `lp.simplex.method.dual.slipstream.force` engages the members outright is pinned in
+//! `lp.simplex.method.dual.slipstream.mode = "off"` reaches the pre-flip carry. That
+//! `lp.simplex.method.dual.slipstream.mode = "always"` engages the members outright is pinned in
 //! `slipstream_route_gate`.
 //!
 //! The post-flip discipline (`default-flip-drift-trap-16`) is what
@@ -69,7 +69,7 @@ fn stat_line(stdout: &str, key: &str) -> String {
 /// counter is asserted consistent (fires ⇒ flag was on), not necessarily positive on this small
 /// fixture — the ladder A/B carries the positive-fire evidence on real instances.
 ///
-/// The A arm is `lp.simplex.method.dual.slipstream.enabled = false`: post-flip a no-flag run is the routed configuration, and while
+/// The A arm is `lp.simplex.method.dual.slipstream.mode = "off"`: post-flip a no-flag run is the routed configuration, and while
 /// afiro routes out (so the two would agree here), naming the off-switch is what keeps this a
 /// carry-vs-member comparison on any fixture rather than on this one.
 #[test]
@@ -77,13 +77,13 @@ fn xfold_sparse_preserves_the_answer() {
     let (carry, _, ok_a) = run_lp(&[
         "--fingerprint",
         "--set",
-        "lp.simplex.method.dual.slipstream.enabled=false",
+        "lp.simplex.method.dual.slipstream.mode=off",
     ]);
     assert!(ok_a);
     let (arm, _, ok_b) = run_lp(&[
         "--fingerprint",
         "--set",
-        "lp.simplex.method.dual.slipstream.sparse_x_fold=true",
+        "lp.simplex.method.dual.slipstream.sparse_x_fold=on",
     ]);
     assert!(ok_b);
     assert_eq!(
@@ -99,7 +99,7 @@ fn xfold_sparse_preserves_the_answer() {
     assert_eq!(
         stat(&carry, "xfold_sparse_folds"),
         "0",
-        "`--set lp.simplex.method.dual.slipstream.enabled=false` is the PRE-FLIP carry and must never take the sparse fold; the carry \
+        "`--set lp.simplex.method.dual.slipstream.mode=off` is the PRE-FLIP carry and must never take the sparse fold; the carry \
          itself now does, which is pinned in `the_carry_takes_the_sparse_fold`"
     );
 }
@@ -110,7 +110,7 @@ fn xfold_sparse_preserves_the_answer() {
 ///
 /// 80bau3b is used rather than afiro because the fold only fires on pivots whose entering FTRAN
 /// armed a support: afiro solves in 3 iterations and arms none, while 80bau3b folds on 2,893 of its
-/// 2,897 pivots. `lp.simplex.method.dual.slipstream.sparse_x_fold = false` is the A arm of any re-race and must fold zero times.
+/// 2,897 pivots. `lp.simplex.method.dual.slipstream.sparse_x_fold = "off"` is the A arm of any re-race and must fold zero times.
 #[test]
 fn the_carry_takes_the_sparse_fold() {
     let (carry, stderr, ok) = run_lp_on("80bau3b.mps", &[]);
@@ -129,14 +129,14 @@ fn the_carry_takes_the_sparse_fold() {
         "80bau3b.mps",
         &[
             "--set",
-            "lp.simplex.method.dual.slipstream.sparse_x_fold=false",
+            "lp.simplex.method.dual.slipstream.sparse_x_fold=off",
         ],
     );
     assert!(ok_off, "the off-switch must solve");
     assert_eq!(
         stat(&off, "xfold_sparse_folds"),
         "0",
-        "`--set lp.simplex.method.dual.slipstream.sparse_x_fold=false` is the pre-flip carry and must never take the fold"
+        "`--set lp.simplex.method.dual.slipstream.sparse_x_fold=off` is the pre-flip carry and must never take the fold"
     );
 }
 
@@ -147,24 +147,23 @@ fn the_carry_takes_the_sparse_fold() {
 /// what belongs here is that the switch reaches a distinct, member-free configuration at all.
 #[test]
 fn the_off_switch_reaches_the_pre_flip_carry() {
-    let (stdout, stderr, ok) =
-        run_lp(&["--set", "lp.simplex.method.dual.slipstream.enabled=false"]);
+    let (stdout, stderr, ok) = run_lp(&["--set", "lp.simplex.method.dual.slipstream.mode=off"]);
     assert!(ok, "the off-switch must solve; stderr:\n{stderr}");
     assert_eq!(stat(&stdout, "slipstream"), "0");
     assert_eq!(stat(&stdout, "chuzr_set_scans"), "0");
     assert_eq!(stat(&stdout, "xfold_sparse_folds"), "0");
 }
 
-/// **Argv order: an explicit member flag wins over the selector.** `--set lp.simplex.method.dual.slipstream.enabled=true --set lp.simplex.method.dual.slipstream.candidate_set=false`
+/// **Argv order: an explicit member flag wins over the selector.** `--set lp.simplex.method.dual.slipstream.mode=by_size --set lp.simplex.method.dual.slipstream.candidate_set=off`
 /// keeps the arm identity but removes the member; the inverse order re-enables it. This is the
 /// documented sugar-at-position semantics.
 #[test]
 fn explicit_member_flag_wins_by_position() {
     let (stdout, _, ok) = run_lp(&[
         "--set",
-        "lp.simplex.method.dual.slipstream.enabled=true",
+        "lp.simplex.method.dual.slipstream.mode=by_size",
         "--set",
-        "lp.simplex.method.dual.slipstream.candidate_set=false",
+        "lp.simplex.method.dual.slipstream.candidate_set=off",
     ]);
     assert!(ok);
     assert_eq!(stat(&stdout, "slipstream"), "1");
@@ -172,20 +171,20 @@ fn explicit_member_flag_wins_by_position() {
 
     let (stdout, _, ok) = run_lp(&[
         "--set",
-        "lp.simplex.method.dual.slipstream.candidate_set=false",
+        "lp.simplex.method.dual.slipstream.candidate_set=off",
         "--set",
-        "lp.simplex.method.dual.slipstream.enabled=true",
+        "lp.simplex.method.dual.slipstream.mode=by_size",
     ]);
     assert!(ok);
     let scans: u64 = stat(&stdout, "chuzr_set_scans").parse().unwrap();
     assert!(
         scans > 0,
-        "later --set lp.simplex.method.dual.slipstream.enabled=true must re-enable the member"
+        "later --set lp.simplex.method.dual.slipstream.mode=by_size must re-enable the member"
     );
 }
 
-/// **The off-switch wins at argv position, and `lp.simplex.method.dual.slipstream.enabled` re-arms after it.** Post-flip these
-/// are the two orderings that matter: `--set lp.simplex.method.dual.slipstream.enabled=true --set lp.simplex.method.dual.slipstream.enabled=false` must land on the carry (the
+/// **The off-switch wins at argv position, and `lp.simplex.method.dual.slipstream.mode = "by_size"` re-arms after it.** Post-flip these
+/// are the two orderings that matter: `--set lp.simplex.method.dual.slipstream.mode=by_size --set lp.simplex.method.dual.slipstream.mode=off` must land on the carry (the
 /// later setting wins, so a script that appends the off-switch gets it), and `false` then `true`
 /// must land back on the shipped routed configuration — which on afiro is the
 /// routed-out `2`, not `0`.
@@ -193,9 +192,9 @@ fn explicit_member_flag_wins_by_position() {
 fn the_last_slipstream_flag_on_the_argv_wins() {
     let (stdout, _, ok) = run_lp(&[
         "--set",
-        "lp.simplex.method.dual.slipstream.enabled=true",
+        "lp.simplex.method.dual.slipstream.mode=by_size",
         "--set",
-        "lp.simplex.method.dual.slipstream.enabled=false",
+        "lp.simplex.method.dual.slipstream.mode=off",
     ]);
     assert!(ok);
     assert_eq!(stat(&stdout, "slipstream"), "0");
@@ -203,14 +202,14 @@ fn the_last_slipstream_flag_on_the_argv_wins() {
 
     let (stdout, _, ok) = run_lp(&[
         "--set",
-        "lp.simplex.method.dual.slipstream.enabled=false",
+        "lp.simplex.method.dual.slipstream.mode=off",
         "--set",
-        "lp.simplex.method.dual.slipstream.enabled=true",
+        "lp.simplex.method.dual.slipstream.mode=by_size",
     ]);
     assert!(ok);
     assert_eq!(
         stat(&stdout, "slipstream"),
         "2",
-        "a later --set lp.simplex.method.dual.slipstream.enabled=true must re-arm the route, not leave the arm off"
+        "a later --set lp.simplex.method.dual.slipstream.mode=by_size must re-arm the route, not leave the arm off"
     );
 }

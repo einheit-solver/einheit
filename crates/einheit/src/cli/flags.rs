@@ -8,13 +8,14 @@
 //! **Flags apply in command-line order.** clap validates the command line; the occurrences are
 //! then replayed onto [`Settings::default`] in the order they were typed. A later flag overrides an
 //! earlier one exactly as it would when read left to right, including the flags that set several
-//! fields at once (`lp.simplex.method.dual.slipstream.enabled`, `lp.simplex.presolve.fill_cap`).
+//! fields at once (`lp.simplex.method.dual.slipstream.mode = "by_size"`, `lp.simplex.presolve.aggregator.fill_cap`).
 //!
 //! **Every default is the shipped configuration.** [`Settings::default`] seeds the solver options
 //! from `Options::default()`, and the `[default: …]` that `--help` prints is read off that same
-//! value, so the help text cannot state a default the binary does not run. An option whose default
-//! lives inside the library's construction (a basis or presolve knob the CLI only overrides when
-//! named) prints no `[default]`; with no flag it runs the compiled default.
+//! value, so the help text cannot state a default the binary does not run. A basis or presolve knob
+//! the CLI only overrides when named reads its printed default off the library's shipped
+//! configuration (`SparseLu::shipped`, `DefaultPresolve::shipped`, the simplex constants), so the
+//! default is declared once, in the library.
 //!
 //! **The flag surface is a contract.** Scripts and correctness tests spell these flags out, and a
 //! flag that is renamed, dropped or quietly re-defaulted can make such a test pass without testing
@@ -70,7 +71,7 @@ pub(crate) struct Settings {
     pub(crate) presolve_flags: PresolveFlags,
     pub(crate) presolve_dump: Option<String>,
     pub(crate) dualize: bool,
-    /// `lp.ipm.enabled`: the interior-point method solves the model instead of the simplex.
+    /// `lp.use = "ipm"`: the interior-point method solves the model instead of the simplex.
     pub(crate) ipm: bool,
     /// The interior-point method's settings (`lp.ipm.*`).
     pub(crate) ipm_opts: crate::lp::ipm::IpmOptions,
@@ -81,8 +82,17 @@ pub(crate) struct Settings {
     pub(crate) dse_explicit: bool,
     pub(crate) dualize_explicit: bool,
     pub(crate) ft_scheme_explicit: bool,
-    /// A slipstream member knob (`lp.simplex.method.dual.slipstream.candidate_set`, `lp.simplex.method.dual.slipstream.sparse_x_fold`) was named.
-    pub(crate) member_pinned: bool,
+    /// The slipstream member `candidate_set` was set on or off, which pins what the size route
+    /// would decide.
+    pub(crate) candidate_set_pinned: bool,
+    /// `lp.simplex.method.dual.phase1.use = "auto"`: phase 1 is chosen per model.
+    pub(crate) phase1_auto: bool,
+    /// `lp.simplex.method.dual.phase1.auto.shift_share`, the share the `auto` phase 1 reads.
+    pub(crate) phase1_auto_share: Option<f64>,
+    /// The slipstream member `sparse_x_fold` was set on or off.
+    pub(crate) sparse_x_fold_pinned: bool,
+    /// A part of the column-driven factor update (`anchor`, `consumption_guard`) was set on.
+    pub(crate) column_driven_part_on: bool,
     /// The slipstream arm identity reported on `stats.slipstream`.
     pub(crate) slipstream: bool,
 
@@ -101,7 +111,7 @@ pub(crate) struct Settings {
     pub(crate) adj_warm_on_cold: bool,
     pub(crate) abover_touched_only: bool,
     pub(crate) factorize_backend: Option<String>,
-    /// `Some(None)` is `lp.simplex.factorization.refactor_clock = "off"`, the disarmed clock.
+    /// `Some(None)` is `lp.simplex.factorization.rebuild.fill_clock = "off"`, the disarmed clock.
     pub(crate) refactor_clock: Option<Option<f64>>,
     pub(crate) btran_cost_model: bool,
     pub(crate) recip_pivots: bool,
@@ -184,7 +194,11 @@ impl Default for Settings {
             dse_explicit: false,
             dualize_explicit: false,
             ft_scheme_explicit: false,
-            member_pinned: false,
+            candidate_set_pinned: false,
+            phase1_auto: false,
+            phase1_auto_share: None,
+            sparse_x_fold_pinned: false,
+            column_driven_part_on: false,
             slipstream: opts.slipstream_route,
             markowitz_limit: None,
             eta_budget: None,
@@ -245,26 +259,39 @@ impl Settings {
     /// Runs after every flag has been applied and before the model is read, so a refused
     /// combination fails in milliseconds rather than after a parse.
     pub(crate) fn finish(&mut self) -> Result<(), String> {
-        // A guard that is inert without the knob it is tuned for is rejected rather than accepted:
-        // an arm that pins the guard alone would otherwise measure the default against itself.
-        if self.opts.adj_guard_consumption && !self.opts.ft_update_column_u {
-            return Err(
-                "lp.simplex.factorization.adj_guard_consumption requires lp.simplex.factorization.update_column_u — \
-                 the relaxed patch guard is tuned for that every-update consumer and is inert \
-                 without it; set both, or neither, or set adj_guard_consumption = false for the \
-                 column-driven delete alone"
-                    .to_string(),
-            );
+        // The anchored store and the consumption guard are parts of the column-driven update and do
+        // nothing without it. Turning the update off turns its parts off with it; a part named on
+        // beside it is refused, because an arm that pins a part alone would measure the default
+        // against itself.
+        if !self.opts.ft_update_column_u {
+            if self.column_driven_part_on && (self.opts.u_anchor || self.opts.adj_guard_consumption)
+            {
+                return Err(
+                    "lp.simplex.factorization.update.column_driven: a part of the column-driven \
+                     update (`anchor`, `consumption_guard`) is set on while `enabled` is false; \
+                     the part does nothing without the update"
+                        .to_string(),
+                );
+            }
+            self.opts.u_anchor = false;
+            self.opts.adj_guard_consumption = false;
         }
-        // The anchored store's payoff is the column-driven pass it keeps warm; the same rule.
-        if self.opts.u_anchor && !self.opts.ft_update_column_u {
-            return Err(
-                "lp.simplex.factorization.u_anchor requires lp.simplex.factorization.update_column_u — the anchored \
-                 store's whole payoff is the column-driven above-window pass it keeps warm. It is \
-                 on by default, so the full pre-carry sets update_column_u, adj_guard_consumption \
-                 and u_anchor all to false"
-                    .to_string(),
-            );
+        // The `auto` phase 1 routes by its share, which has no default to fall back on.
+        match (self.phase1_auto, self.phase1_auto_share) {
+            (true, Some(share)) => self.opts.phase1_route_shift_share = Some(share),
+            (true, None) => {
+                return Err("lp.simplex.method.dual.phase1.use = auto routes by \
+                            lp.simplex.method.dual.phase1.auto.shift_share; set the share too"
+                    .to_string());
+            }
+            (false, Some(_)) => {
+                return Err(
+                    "lp.simplex.method.dual.phase1.auto.shift_share is the share the \
+                            `auto` phase 1 reads; set lp.simplex.method.dual.phase1.use = auto too"
+                        .to_string(),
+                );
+            }
+            (false, None) => {}
         }
         // An explicit pin on a knob a route would decide outranks the route, so the route stands
         // down with an EXPLICIT `Some(false)`. `None` would hand the decision back to the compiled
@@ -286,7 +313,7 @@ impl Settings {
         if self.dive.is_some() {
             if self.dualize {
                 return Err(
-                    "--dive cannot run on the dual form (lp.simplex.dualize = on): a dualized root \
+                    "--dive cannot run on the dual form (lp.simplex.dualize.mode = on): a dualized root \
                             carries no primal basis to warm-start the children from"
                         .to_string(),
                 );
@@ -297,7 +324,7 @@ impl Settings {
             && !crate::lp::adaptive::instance::DUALIZE_FITTED
         {
             return Err(
-                "lp.simplex.adaptive.dualize: the dualize tree is the pre-fit placeholder \
+                "lp.simplex.dualize.mode = auto: the dualize tree is the pre-fit placeholder \
                         (DUALIZE_FITTED is false); fit it first"
                     .to_string(),
             );
@@ -306,7 +333,7 @@ impl Settings {
             self.opts.adaptive_ft_chain = Some(false);
         }
         // Naming a slipstream member pins what the size route would decide.
-        if self.member_pinned {
+        if self.candidate_set_pinned || self.sparse_x_fold_pinned {
             self.opts.slipstream_route = false;
         }
         Ok(())
@@ -330,7 +357,6 @@ mod group {
     pub(super) const FACTOR: &str = "Basis factorization and update";
     pub(super) const SOLVES: &str = "Triangular solves";
     pub(super) const RESYNC: &str = "Basic-solution resync";
-    pub(super) const ADAPTIVE: &str = "Instance-adaptive routes";
     pub(super) const DIVE: &str = "Warm-start dives";
     pub(super) const IPM: &str = "Interior-point method";
 }
@@ -379,8 +405,6 @@ fn on_off(on: bool) -> String {
     if on { "on" } else { "off" }.to_string()
 }
 
-const ON_OFF: &[&[&str]] = &[&["on"], &["off"]];
-
 /// `--x` / `--no-x` over a `bool`.
 macro_rules! toggle {
     ($long:literal, $key:expr, $group:expr, $help:literal, $($f:ident).+) => {
@@ -425,6 +449,46 @@ macro_rules! tristate {
             shape: Shape::Switch(|s| s.$($f).+ = Some(true)),
             negate: Some(|s| s.$($f).+ = Some(false)),
             default: |s| s.$($f).+.map(on_off),
+        }
+    };
+}
+
+/// `--x` / `--no-x` over an `Option<bool>` whose `None` is the library's shipped value, which
+/// `shipped` reads for the printed default.
+macro_rules! tristate_shipped {
+    ($long:literal, $key:expr, $group:expr, $help:literal, $($f:ident).+, $shipped:expr) => {
+        Flag {
+            default: |s| Some(on_off(s.$($f).+.unwrap_or_else(|| $shipped))),
+            ..tristate!($long, $key, $group, $help, $($f).+)
+        }
+    };
+}
+
+/// `--x on|off` over an `Option<bool>` whose `None` is the library's shipped value, which
+/// `shipped` reads for the printed default.
+macro_rules! on_off_shipped {
+    ($long:literal, $key:expr, $group:expr, $help:literal, $($f:ident).+, $shipped:expr) => {
+        Flag {
+            default: |s| Some(on_off(s.$($f).+.unwrap_or_else(|| $shipped))),
+            ..on_off_value!($long, $key, $group, $help, $($f).+)
+        }
+    };
+}
+
+/// [`choice!`] over an `Option` field whose `None` is the library's shipped value, which
+/// `shipped` reads for the printed default.
+macro_rules! choice_shipped {
+    ($long:literal, $key:expr, $group:expr, $help:literal, $($f:ident).+, $shipped:expr,
+     [$($name:literal $(| $alias:literal)* => $value:expr),+ $(,)?]) => {
+        Flag {
+            default: |s| {
+                let current = s.$($f).+.or_else(|| Some($shipped));
+                $(if current == $value {
+                    return Some($name.to_string());
+                })+
+                None
+            },
+            ..choice!($long, $key, $group, $help, $($f).+, [$($name $(| $alias)* => $value),+])
         }
     };
 }
@@ -682,16 +746,6 @@ pub(crate) static FLAGS: &[Flag] = &[
         },
     },
     // ---------------------------------------------------------------------------------- Method
-    Flag {
-        common: true,
-        ..toggle!(
-            "ipm",
-            Some("lp.ipm.enabled"),
-            group::METHOD,
-            "Solve the LP by the interior-point method instead of the simplex method",
-            ipm
-        )
-    },
     choice!(
         "ipm-system",
         Some("lp.ipm.system"),
@@ -707,65 +761,123 @@ pub(crate) static FLAGS: &[Flag] = &[
             "column" => crate::lp::ipm::KktChoice::Column,
         ]
     ),
-    toggle!(
-        "ipm-crossover-dual-push",
-        Some("lp.ipm.crossover_dual_push"),
-        group::IPM,
-        "After the crossover's primal push, push basic variables at a bound out of the basis; \
-         read only with lp.ipm.crossover_complementary off and lp.ipm.crossover_push on",
-        ipm_opts.crossover_dual_push
-    ),
-    toggle!(
-        "ipm-crossover-complementary",
-        Some("lp.ipm.crossover_complementary"),
-        group::IPM,
-        "Clean up from the complementary push's basis (the interior point made complementary, \
-         then dual and primal pushes) in place of the primal push's",
-        ipm_opts.crossover_complementary
-    ),
-    toggle!(
-        "ipm-crossover-push",
-        Some("lp.ipm.crossover_push"),
-        group::IPM,
-        "Push superbasic variables to their bounds before the crossover's simplex cleanup; read \
-         only with lp.ipm.crossover_complementary off",
-        ipm_opts.crossover_push
-    ),
-    toggle!(
-        "ipm-crossover",
-        Some("lp.ipm.crossover"),
-        group::IPM,
-        "Turn the interior-point solution into an optimal basic solution",
-        ipm_opts.crossover
-    ),
     Flag {
-        common: true,
-        ..choice!(
-            "driver",
-            Some("lp.simplex.method.use"),
-            group::METHOD,
-            "Which simplex algorithm solves the LP; `primal` is the cross-check",
-            opts.driver,
-            [
-                "primal" => simplex::Driver::Primal,
-                "dual" => simplex::Driver::Dual,
-            ]
-        )
+        long: "ipm-crossover",
+        key: Some("lp.ipm.crossover.mode"),
+        group: group::IPM,
+        help: "How the crossover turns the interior-point solution into an optimal basic \
+               solution: the dual simplex from a ranked guess raced against one from the \
+               complementary push's basis (the interior point made complementary, then dual and \
+               primal pushes), against one from the primal push's basis, against one from the \
+               primal and dual pushes' basis, or from the guess alone; `off` keeps the interior \
+               point",
+        common: false,
+        shape: Shape::Value {
+            name: "complementary|push|push_dual|guess|off",
+            choices: &[
+                &["complementary"],
+                &["push"],
+                &["push_dual"],
+                &["guess"],
+                &["off"],
+            ],
+            set: |s, v| {
+                let o = &mut s.ipm_opts;
+                o.crossover = v != "off";
+                o.crossover_complementary = v == "complementary";
+                if v != "complementary" {
+                    o.crossover_push = v == "push" || v == "push_dual";
+                    o.crossover_dual_push = v == "push_dual";
+                }
+                Ok(())
+            },
+        },
+        negate: None,
+        default: |s| {
+            let o = &s.ipm_opts;
+            Some(
+                if !o.crossover {
+                    "off"
+                } else if o.crossover_complementary {
+                    "complementary"
+                } else if !o.crossover_push {
+                    "guess"
+                } else if o.crossover_dual_push {
+                    "push_dual"
+                } else {
+                    "push"
+                }
+                .to_string(),
+            )
+        },
     },
     Flag {
+        long: "driver",
+        key: Some("lp.simplex.method.use"),
+        group: group::METHOD,
+        help: "Which simplex algorithm solves the LP: the dual, the primal (the cross-check), or \
+               chosen by the model's shape (`by_shape`: network-like models to the primal from a \
+               crash basis, the rest to the dual)",
         common: true,
-        ..choice!(
-            "presolve",
-            Some("lp.simplex.presolve.mode"),
-            group::METHOD,
-            "Reduce the model before solving; `auto` presolves only models with many rows",
-            presolve,
-            [
-                "on" => PresolveMode::On,
-                "off" => PresolveMode::Off,
-                "auto" => PresolveMode::Auto,
-            ]
-        )
+        shape: Shape::Value {
+            name: "dual|primal|by_shape",
+            choices: &[&["dual"], &["primal"], &["by_shape"]],
+            set: |s, v| {
+                s.opts.node_shape_select = v == "by_shape";
+                match v {
+                    "dual" => s.opts.driver = simplex::Driver::Dual,
+                    "primal" => s.opts.driver = simplex::Driver::Primal,
+                    _ => {}
+                }
+                Ok(())
+            },
+        },
+        negate: None,
+        default: |s| {
+            Some(
+                if s.opts.node_shape_select {
+                    "by_shape"
+                } else if s.opts.driver == simplex::Driver::Primal {
+                    "primal"
+                } else {
+                    "dual"
+                }
+                .to_string(),
+            )
+        },
+    },
+    Flag {
+        long: "presolve",
+        key: Some("lp.simplex.presolve.mode"),
+        group: group::METHOD,
+        help: "Reduce the model before solving: the shipped presolve, none, the shipped presolve \
+               only on models with many rows, or the conservative doubleton-only reduction",
+        common: true,
+        shape: Shape::Value {
+            name: "on|off|auto|strict",
+            choices: &[&["on"], &["off"], &["auto"], &["strict"]],
+            set: |s, v| {
+                s.presolve_flags.strict = v == "strict";
+                s.presolve = match v {
+                    "off" => PresolveMode::Off,
+                    "auto" => PresolveMode::Auto,
+                    _ => PresolveMode::On,
+                };
+                Ok(())
+            },
+        },
+        negate: None,
+        default: |s| {
+            Some(
+                match (s.presolve_flags.strict, s.presolve) {
+                    (true, PresolveMode::On) => "strict",
+                    (_, PresolveMode::Off) => "off",
+                    (_, PresolveMode::Auto) => "auto",
+                    (_, PresolveMode::On) => "on",
+                }
+                .to_string(),
+            )
+        },
     },
     Flag {
         common: true,
@@ -793,13 +905,18 @@ pub(crate) static FLAGS: &[Flag] = &[
         long: "edge-weight",
         key: Some("lp.simplex.method.dual.pricing.use"),
         group: group::METHOD,
-        help: "The dual simplex's leaving-row rule (dual driver only); `dse` is accepted for \
-               `steepest`",
+        help: "The dual simplex's leaving-row rule (dual driver only): `auto` chooses steepest \
+               edge or Devex per model; `dse` is accepted for `steepest`",
         common: false,
         shape: Shape::Value {
-            name: "dantzig|steepest|devex",
-            choices: &[&["dantzig"], &["steepest", "dse"], &["devex"]],
+            name: "dantzig|steepest|devex|auto",
+            choices: &[&["dantzig"], &["steepest", "dse"], &["devex"], &["auto"]],
             set: |s, v| {
+                if v == "auto" {
+                    s.opts.adaptive_compound = Some(true);
+                    s.edge_weight_explicit = false;
+                    return Ok(());
+                }
                 s.opts.edge_weight = match v {
                     "dantzig" => simplex::EdgeWeightMode::DualDantzig,
                     "devex" => simplex::EdgeWeightMode::DualDevex,
@@ -813,6 +930,9 @@ pub(crate) static FLAGS: &[Flag] = &[
         },
         negate: None,
         default: |s| {
+            if s.opts.adaptive_compound == Some(true) && !s.edge_weight_explicit {
+                return Some("auto".to_string());
+            }
             Some(
                 match s.opts.edge_weight {
                     simplex::EdgeWeightMode::DualDantzig => "dantzig",
@@ -823,41 +943,88 @@ pub(crate) static FLAGS: &[Flag] = &[
             )
         },
     },
-    choice!(
-        "dual-phase1",
-        Some("lp.simplex.method.dual.phase1.use"),
-        group::METHOD,
-        "How the dual simplex reaches a dual-feasible basis from a cold start",
-        opts.dual_phase1,
-        [
-            "costshift" | "cost-shift" => simplex::DualPhase1Mode::CostShift,
-            "boundflip" | "bound-flip" => simplex::DualPhase1Mode::BoundFlip,
-        ]
-    ),
     Flag {
-        long: "dualize",
-        key: Some("lp.simplex.dualize"),
+        long: "dual-phase1",
+        key: Some("lp.simplex.method.dual.phase1.use"),
         group: group::METHOD,
-        help: "Solve the LP dual of the presolved model and map the solution back",
+        help: "How the dual simplex reaches a dual-feasible basis from a cold start: bound \
+               flipping, cost shifting, or chosen per model by the share of dual \
+               infeasibilities a cost shift would remove (`auto`)",
         common: false,
         shape: Shape::Value {
-            name: "on|off",
-            choices: ON_OFF,
+            name: "boundflip|costshift|auto",
+            choices: &[
+                &["boundflip", "bound-flip"],
+                &["costshift", "cost-shift"],
+                &["auto"],
+            ],
             set: |s, v| {
-                s.dualize_explicit = true;
-                s.dualize = v == "on";
+                s.phase1_auto = v == "auto";
+                match v {
+                    "costshift" | "cost-shift" => {
+                        s.opts.dual_phase1 = simplex::DualPhase1Mode::CostShift;
+                    }
+                    "boundflip" | "bound-flip" => {
+                        s.opts.dual_phase1 = simplex::DualPhase1Mode::BoundFlip;
+                    }
+                    _ => {}
+                }
                 Ok(())
             },
         },
         negate: None,
-        default: |s| Some(on_off(s.dualize)),
+        default: |s| {
+            Some(
+                if s.phase1_auto {
+                    "auto"
+                } else if s.opts.dual_phase1 == simplex::DualPhase1Mode::CostShift {
+                    "costshift"
+                } else {
+                    "boundflip"
+                }
+                .to_string(),
+            )
+        },
+    },
+    Flag {
+        long: "dualize",
+        key: Some("lp.simplex.dualize.mode"),
+        group: group::METHOD,
+        help: "Solve the LP dual of the presolved model and map the solution back: always, never, \
+               or chosen per model",
+        common: false,
+        shape: Shape::Value {
+            name: "on|off|auto",
+            choices: &[&["on"], &["off"], &["auto"]],
+            set: |s, v| {
+                if v == "auto" {
+                    s.opts.adaptive_dualize = Some(true);
+                    s.dualize_explicit = false;
+                    s.dualize = false;
+                } else {
+                    s.dualize_explicit = true;
+                    s.dualize = v == "on";
+                }
+                Ok(())
+            },
+        },
+        negate: None,
+        default: |s| {
+            Some(
+                if s.opts.adaptive_dualize == Some(true) && !s.dualize_explicit {
+                    "auto".to_string()
+                } else {
+                    on_off(s.dualize)
+                },
+            )
+        },
     },
     choice!(
         "dualize-loop",
-        Some("lp.simplex.dualize_loop"),
+        Some("lp.simplex.dualize.loop"),
         group::METHOD,
-        "With lp.simplex.dualize on, which loop solves the dual form: the dual simplex from its slack \
-         basis, or the small-basis child's primal loop from the z basis (no phase 1)",
+        "Which loop solves the dual form: the dual simplex from its slack basis, or the \
+         small-basis child's primal loop from the z basis (no phase 1)",
         opts.dualize_loop,
         ["dual" => simplex::DualizeLoop::Dual, "primal" => simplex::DualizeLoop::Primal]
     ),
@@ -881,29 +1048,21 @@ pub(crate) static FLAGS: &[Flag] = &[
             "harris" => simplex::PrimalRatioTest::Harris
         ]
     ),
-    toggle!(
-        "node-shape-select",
-        Some("lp.simplex.node_shape_select"),
-        group::METHOD,
-        "Route network-like models to primal simplex with a crash basis and the rest to the \
-         dual; overrides lp.simplex.method.use and lp.simplex.method.primal.start_crash",
-        opts.node_shape_select
-    ),
     // -------------------------------------------------------------------------------- Presolve
-    switch!(
-        "presolve-strict",
-        Some("lp.simplex.presolve.strict"),
-        group::PRESOLVE,
-        "Use the conservative doubleton-only reduction instead of the shipped presolve",
-        presolve_flags.strict
-    ),
-    switch!(
-        "presolve-aggregator",
-        Some("lp.simplex.presolve.aggregator"),
-        group::PRESOLVE,
-        "Enable the longer equality substitution (aggregator)",
-        presolve_flags.aggregator
-    ),
+    Flag {
+        long: "presolve-aggregator",
+        key: Some("lp.simplex.presolve.aggregator.enabled"),
+        group: group::PRESOLVE,
+        help: "The longer equality substitution (the aggregator)",
+        common: false,
+        shape: Shape::Switch(|s| s.presolve_flags.aggregator = Some(true)),
+        negate: Some(|s| s.presolve_flags.aggregator = Some(false)),
+        default: |s| {
+            Some(on_off(s.presolve_flags.aggregator.unwrap_or_else(|| {
+                crate::lp::presolve::DefaultPresolve::shipped().aggregates()
+            })))
+        },
+    },
     switch!(
         "presolve-multi-sub",
         Some("lp.simplex.presolve.multi_sub"),
@@ -913,49 +1072,63 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     Flag {
         long: "presolve-fill-cap",
-        key: Some("lp.simplex.presolve.fill_cap"),
+        key: Some("lp.simplex.presolve.aggregator.fill_cap"),
         group: group::PRESOLVE,
-        help: "The aggregator's net new-nonzero cap (may be negative); enables the aggregator",
+        help: "The aggregator's net new-nonzero cap (may be negative)",
         common: false,
         shape: Shape::Value {
             name: "N",
             choices: &[],
             set: |s, v| {
-                let cap: isize = parse(v, "an integer")?;
-                let f = &mut s.presolve_flags;
-                let (_, row) = f.fill.unwrap_or((cap, (cap.max(0) as usize) * 4));
-                f.fill = Some((cap, row));
-                f.aggregator = true;
+                s.presolve_flags.fill_cap = Some(parse(v, "an integer")?);
                 Ok(())
             },
         },
         negate: None,
-        default: |s| s.presolve_flags.fill.map(|(cap, _)| cap.to_string()),
+        default: |s| {
+            let cap = s.presolve_flags.fill_cap.unwrap_or_else(|| {
+                crate::lp::presolve::DefaultPresolve::shipped()
+                    .fill_caps()
+                    .0
+            });
+            Some(cap.to_string())
+        },
     },
     Flag {
         long: "presolve-row-fill",
-        key: Some("lp.simplex.presolve.row_fill"),
+        key: Some("lp.simplex.presolve.aggregator.row_fill"),
         group: group::PRESOLVE,
-        help: "The aggregator's per-row fill cap; enables the aggregator",
+        help: "The aggregator's per-row fill cap; `none` sets no per-row cap",
         common: false,
         shape: Shape::Value {
-            name: "N",
+            name: "N|none",
             choices: &[],
             set: |s, v| {
-                let row: usize = parse(v, "a non-negative integer")?;
-                let f = &mut s.presolve_flags;
-                let (cap, _) = f.fill.unwrap_or((10, row));
-                f.fill = Some((cap, row));
-                f.aggregator = true;
+                s.presolve_flags.row_fill = Some(if v.eq_ignore_ascii_case("none") {
+                    usize::MAX
+                } else {
+                    parse(v, "a non-negative integer, or `none`")?
+                });
                 Ok(())
             },
         },
         negate: None,
-        default: |s| s.presolve_flags.fill.map(|(_, row)| row.to_string()),
+        default: |s| {
+            let row = s.presolve_flags.row_fill.unwrap_or_else(|| {
+                crate::lp::presolve::DefaultPresolve::shipped()
+                    .fill_caps()
+                    .1
+            });
+            Some(if row == usize::MAX {
+                "none".to_string()
+            } else {
+                row.to_string()
+            })
+        },
     },
     Flag {
         long: "presolve-agg-gate",
-        key: Some("lp.simplex.presolve.agg_gate"),
+        key: Some("lp.simplex.presolve.aggregator.gate"),
         group: group::PRESOLVE,
         help: "Keep the aggregator's reduction only where it removes at least this fraction of \
                rows",
@@ -964,44 +1137,61 @@ pub(crate) static FLAGS: &[Flag] = &[
             name: "F",
             choices: &[],
             set: |s, v| {
-                s.presolve_flags.agg_gate = Some(fraction(v)?);
+                s.presolve_flags.agg_gate = Some(if v.eq_ignore_ascii_case("off") {
+                    None
+                } else {
+                    Some(fraction(v).map_err(|e| format!("{e}, or `off`"))?)
+                });
                 Ok(())
             },
         },
         negate: None,
-        default: |s| s.presolve_flags.agg_gate.map(|f| format!("{f:?}")),
+        default: |s| {
+            Some(opt_f64_str(s.presolve_flags.agg_gate.unwrap_or_else(
+                || crate::lp::presolve::DefaultPresolve::shipped().aggregator_row_gate,
+            )))
+        },
     },
-    switch!(
-        "presolve-doubleton-uncapped",
-        Some("lp.simplex.presolve.doubleton_uncapped"),
-        group::PRESOLVE,
-        "Exempt doubleton substitutions from the matrix-wide fill cap",
-        presolve_flags.doubleton_uncapped
-    ),
-    switch!(
-        "presolve-doubleton-capped",
-        Some("lp.simplex.presolve.doubleton_capped"),
-        group::PRESOLVE,
-        "Keep doubleton substitutions under the matrix-wide fill cap",
-        presolve_flags.doubleton_capped
-    ),
-    switch!(
-        "presolve-implied-free-per-side",
-        Some("lp.simplex.presolve.implied_free_per_side"),
-        group::PRESOLVE,
-        "Admit a substitution pivot as implied free on each side separately",
-        presolve_flags.implied_free_per_side
-    ),
-    switch!(
-        "presolve-implied-free-two-sided",
-        Some("lp.simplex.presolve.implied_free_two_sided"),
-        group::PRESOLVE,
-        "Admit a substitution pivot as implied free only when both sides are implied",
-        presolve_flags.implied_free_two_sided
-    ),
+    Flag {
+        long: "presolve-doubleton-capped",
+        key: Some("lp.simplex.presolve.doubleton_fill_cap"),
+        group: group::PRESOLVE,
+        help: "Keep doubleton substitutions under the matrix-wide fill cap; `false` exempts them",
+        common: false,
+        shape: Shape::Switch(|s| s.presolve_flags.doubleton_fill_cap = Some(true)),
+        negate: Some(|s| s.presolve_flags.doubleton_fill_cap = Some(false)),
+        default: |s| {
+            Some(on_off(s.presolve_flags.doubleton_fill_cap.unwrap_or_else(
+                || !crate::lp::presolve::DefaultPresolve::shipped().exempts_doubletons(),
+            )))
+        },
+    },
+    Flag {
+        long: "presolve-implied-free-per-side",
+        key: Some("lp.simplex.presolve.implied.free"),
+        group: group::PRESOLVE,
+        help: "When a substitution pivot counts as implied free: on each side separately, or only \
+               when both sides are implied",
+        common: false,
+        shape: Shape::Value {
+            name: "per_side|two_sided",
+            choices: &[&["per_side"], &["two_sided"]],
+            set: |s, v| {
+                s.presolve_flags.implied_free_per_side = Some(v == "per_side");
+                Ok(())
+            },
+        },
+        negate: None,
+        default: |s| {
+            let per_side = s.presolve_flags.implied_free_per_side.unwrap_or_else(|| {
+                crate::lp::presolve::DefaultPresolve::shipped().implied_free_by_side()
+            });
+            Some(if per_side { "per_side" } else { "two_sided" }.to_string())
+        },
+    },
     Flag {
         long: "presolve-implied-width-bar",
-        key: Some("lp.simplex.presolve.implied_width_bar"),
+        key: Some("lp.simplex.presolve.implied.width_bar"),
         group: group::PRESOLVE,
         help: "Do not tighten a one-sided column into a box wider than W",
         common: false,
@@ -1009,112 +1199,157 @@ pub(crate) static FLAGS: &[Flag] = &[
             name: "W",
             choices: &[],
             set: |s, v| {
-                s.presolve_flags.implied_width_bar = Some(positive_finite(v)?);
+                s.presolve_flags.implied_width_bar = Some(if v.eq_ignore_ascii_case("off") {
+                    None
+                } else {
+                    Some(positive_finite(v).map_err(|e| format!("{e}, or `off`"))?)
+                });
                 Ok(())
             },
         },
         negate: None,
-        default: |s| s.presolve_flags.implied_width_bar.map(|f| format!("{f:?}")),
+        default: |s| {
+            Some(opt_f64_str(
+                s.presolve_flags.implied_width_bar.unwrap_or_else(|| {
+                    crate::lp::presolve::DefaultPresolve::shipped().implied_width_bar
+                }),
+            ))
+        },
     },
-    choice!(
+    choice_shipped!(
         "presolve-drain",
         Some("lp.simplex.presolve.drain"),
         group::PRESOLVE,
         "How the multi-substitution drain resumes: from its cursor or from row 0",
         presolve_flags.drain,
+        crate::lp::presolve::DefaultPresolve::shipped().drain_cursor,
         [
             "cursor" => Some(true),
             "rescan" => Some(false),
         ]
     ),
-    choice!(
+    choice_shipped!(
         "presolve-revert-sub",
-        Some("lp.simplex.presolve.revert_sub"),
+        Some("lp.simplex.presolve.aggregator.revert_sub"),
         group::PRESOLVE,
         "Substitutions per pass on the aggregator gate's revert path",
         presolve_flags.revert_sub,
+        crate::lp::presolve::DefaultPresolve::shipped().revert_multi_sub,
         [
             "multi" => Some(true),
             "single" => Some(false),
         ]
     ),
-    on_off_value!(
+    on_off_shipped!(
         "presolve-parallel-rows",
         Some("lp.simplex.presolve.parallel_rows"),
         group::PRESOLVE,
         "Merge parallel rows, inequalities included",
-        presolve_flags.parallel_rows
+        presolve_flags.parallel_rows,
+        crate::lp::presolve::DefaultPresolve::shipped().parallel_rows
     ),
-    on_off_value!(
+    on_off_shipped!(
         "presolve-dup-cols",
         Some("lp.simplex.presolve.dup_cols"),
         group::PRESOLVE,
         "Merge duplicate columns",
-        presolve_flags.dup_cols
+        presolve_flags.dup_cols,
+        crate::lp::presolve::DefaultPresolve::shipped().dup_cols
     ),
-    on_off_value!(
+    on_off_shipped!(
         "presolve-absorb-slack",
         Some("lp.simplex.presolve.absorb_slack"),
         group::PRESOLVE,
         "Absorb zero-cost singleton columns into their row's bounds",
-        presolve_flags.absorb_slack
+        presolve_flags.absorb_slack,
+        crate::lp::presolve::DefaultPresolve::shipped().absorb_slack_cols
     ),
-    on_off_value!(
+    on_off_shipped!(
         "presolve-dominated-cols",
         Some("lp.simplex.presolve.dominated_cols"),
         group::PRESOLVE,
         "Fix dominated columns at the bound their cost prefers",
-        presolve_flags.dominated_cols
+        presolve_flags.dominated_cols,
+        crate::lp::presolve::DefaultPresolve::shipped().dominated_cols
     ),
-    on_off_value!(
+    on_off_shipped!(
         "presolve-free-singleton",
         Some("lp.simplex.presolve.free_singleton"),
         group::PRESOLVE,
         "Substitute out implied-free singleton columns",
-        presolve_flags.free_singleton
+        presolve_flags.free_singleton,
+        crate::lp::presolve::DefaultPresolve::shipped().free_singleton
     ),
-    choice!(
+    choice_shipped!(
         "presolve-implied-layer",
-        Some("lp.simplex.presolve.implied_layer"),
+        Some("lp.simplex.presolve.implied.layer"),
         group::PRESOLVE,
         "Keep propagation-derived column bounds in a separate layer instead of writing them \
          into the model",
         presolve_flags.implied_layer,
+        crate::lp::presolve::DefaultPresolve::shipped().implied_layer,
         [
             "off" => Some(ImpliedLayer::Off),
             "admit" => Some(ImpliedLayer::Admit),
             "full" => Some(ImpliedLayer::Full),
         ]
     ),
-    on_off_value!(
+    on_off_shipped!(
         "presolve-implied-lone-infinite",
-        Some("lp.simplex.presolve.implied_lone_infinite"),
+        Some("lp.simplex.presolve.implied.lone_infinite"),
         group::PRESOLVE,
         "Record an implied bound even when the column is its row's only unbounded contributor",
-        presolve_flags.implied_lone_infinite
+        presolve_flags.implied_lone_infinite,
+        crate::lp::presolve::DefaultPresolve::shipped().implied_lone_infinite
     ),
-    on_off_value!(
-        "presolve-dual-pin",
-        Some("lp.simplex.presolve.dual_pin"),
-        group::PRESOLVE,
-        "Turn rows whose dual is provably one-signed into equations",
-        presolve_flags.dual_pin
-    ),
-    on_off_value!(
-        "presolve-dual-pin-all-passes",
-        Some("lp.simplex.presolve.dual_pin_all_passes"),
-        group::PRESOLVE,
-        "Run the dual pin on every presolve pass instead of only the first",
-        presolve_flags.dual_pin_all_passes
-    ),
+    Flag {
+        long: "presolve-dual-pin",
+        key: Some("lp.simplex.presolve.dual_pin"),
+        group: group::PRESOLVE,
+        help: "Turn rows whose dual is provably one-signed into equations: never, on the first \
+               presolve pass, or on every pass",
+        common: false,
+        shape: Shape::Value {
+            name: "off|first_pass|every_pass",
+            choices: &[&["off"], &["first_pass"], &["every_pass"]],
+            set: |s, v| {
+                s.presolve_flags.dual_pin = Some(v != "off");
+                if v != "off" {
+                    s.presolve_flags.dual_pin_all_passes = Some(v == "every_pass");
+                }
+                Ok(())
+            },
+        },
+        negate: None,
+        default: |s| {
+            let shipped = crate::lp::presolve::DefaultPresolve::shipped();
+            let on = s
+                .presolve_flags
+                .dual_pin
+                .unwrap_or_else(|| shipped.pins_duals());
+            let every = s
+                .presolve_flags
+                .dual_pin_all_passes
+                .unwrap_or_else(|| shipped.pins_duals_every_pass());
+            Some(
+                match (on, every) {
+                    (false, _) => "off",
+                    (true, false) => "first_pass",
+                    (true, true) => "every_pass",
+                }
+                .to_string(),
+            )
+        },
+    },
     // ------------------------------------------------------------------------------------ DSE
-    toggle!(
+    choice!(
         "dse-abandon",
-        Some("lp.simplex.method.dual.pricing.steepest.abandon"),
+        Some("lp.simplex.method.dual.pricing.steepest.fallback"),
         group::DSE,
-        "Switch from steepest edge to Devex for the rest of the solve once its extra solve \
-         stops paying for itself",
-        opts.dual.dse.abandon
+        "What steepest edge falls back to for the rest of the solve once its extra solve stops \
+         paying for itself: nothing, or Devex",
+        opts.dual.dse.abandon,
+        ["off" => false, "devex" => true]
     ),
     toggle!(
         "dse-exact-on-accept",
@@ -1141,18 +1376,31 @@ pub(crate) static FLAGS: &[Flag] = &[
         long: "dse-recompute-interval",
         key: Some("lp.simplex.method.dual.pricing.steepest.recompute_interval"),
         group: group::DSE,
-        help: "Also recompute every weight exactly every N pivots (a measurement probe)",
+        help: "Also recompute every weight exactly every N pivots (a measurement probe); `off` adds \
+               no periodic recompute",
         common: false,
         shape: Shape::Value {
-            name: "N",
+            name: "N|off",
             choices: &[],
             set: |s, v| {
-                s.opts.dual.dse.recompute_interval = Some(positive_int(v)?);
+                s.opts.dual.dse.recompute_interval = if v.eq_ignore_ascii_case("off") {
+                    None
+                } else {
+                    Some(positive_int(v).map_err(|e| format!("{e}, or `off`"))?)
+                };
                 Ok(())
             },
         },
         negate: None,
-        default: |s| s.opts.dual.dse.recompute_interval.map(|n| n.to_string()),
+        default: |s| {
+            Some(
+                s.opts
+                    .dual
+                    .dse
+                    .recompute_interval
+                    .map_or_else(|| "off".to_string(), |n| n.to_string()),
+            )
+        },
     },
     Flag {
         long: "dse-accept-ratio",
@@ -1169,7 +1417,15 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.opts.dual.dse.accept_ratio.map(|f| format!("{f:?}")),
+        default: |s| {
+            let r = s
+                .opts
+                .dual
+                .dse
+                .accept_ratio
+                .unwrap_or(simplex::DSE_ACCEPT_RATIO);
+            Some(format!("{r:?}"))
+        },
     },
     Flag {
         long: "dse-divergence-max",
@@ -1194,7 +1450,19 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.opts.dual.dse.divergence_max.map(|f| format!("{f:?}")),
+        default: |s| {
+            let r = s
+                .opts
+                .dual
+                .dse
+                .divergence_max
+                .unwrap_or(simplex::DSE_DIVERGENCE_RATIO_MAX);
+            Some(if r.is_finite() {
+                format!("{r:?}")
+            } else {
+                "off".to_string()
+            })
+        },
     },
     Flag {
         long: "dse-max-rechoose-per-m",
@@ -1211,7 +1479,15 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.opts.dual.dse.max_rechoose_per_m.map(|n| n.to_string()),
+        default: |s| {
+            let n = s
+                .opts
+                .dual
+                .dse
+                .max_rechoose_per_m
+                .unwrap_or(simplex::DSE_MAX_RECHOOSE_PER_M);
+            Some(n.to_string())
+        },
     },
     Flag {
         long: "dse-sustain-min-rows",
@@ -1228,25 +1504,51 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.opts.dual.dse.sustain_min_rows.map(|n| n.to_string()),
+        default: |s| {
+            let n = s
+                .opts
+                .dual
+                .dse
+                .sustain_min_rows
+                .unwrap_or(simplex::DSE_SUSTAIN_MIN_ROWS);
+            Some(n.to_string())
+        },
     },
     Flag {
         long: "dse-recompute-batched",
-        key: Some("lp.simplex.method.dual.pricing.steepest.recompute_batched"),
+        key: Some("lp.simplex.method.dual.pricing.steepest.recompute"),
         group: group::DSE,
-        help: "Recompute the weights with the blocked row-norms kernel instead of one solve per \
-               row",
+        help: "How the weights are recomputed exactly: with the blocked row-norms kernel, with \
+               one solve per row, or chosen per model",
         common: false,
-        shape: Shape::Switch(|s| {
-            s.dse_recompute_batched = true;
-            // An explicit pin always wins over the instance-adaptive route.
-            s.dse_explicit = true;
-        }),
-        negate: Some(|s| {
-            s.dse_recompute_batched = false;
-            s.dse_explicit = true;
-        }),
-        default: |s| Some(on_off(s.dse_recompute_batched)),
+        shape: Shape::Value {
+            name: "batched|per_row|auto",
+            choices: &[&["batched"], &["per_row"], &["auto"]],
+            set: |s, v| {
+                if v == "auto" {
+                    s.opts.adaptive_dse_batch = Some(true);
+                    s.dse_explicit = false;
+                } else {
+                    s.dse_recompute_batched = v == "batched";
+                    // A fixed choice is the decision the per-model route would take.
+                    s.dse_explicit = true;
+                }
+                Ok(())
+            },
+        },
+        negate: None,
+        default: |s| {
+            Some(
+                if s.opts.adaptive_dse_batch == Some(true) && !s.dse_explicit {
+                    "auto"
+                } else if s.dse_recompute_batched {
+                    "batched"
+                } else {
+                    "per_row"
+                }
+                .to_string(),
+            )
+        },
     },
     Flag {
         long: "dse-batch-tile",
@@ -1263,7 +1565,13 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.dse_batch_tile.map(|n| n.to_string()),
+        default: |s| {
+            Some(
+                s.dse_batch_tile
+                    .unwrap_or_else(|| crate::lp::basis::SparseLu::shipped().dse_batch_tile)
+                    .to_string(),
+            )
+        },
     },
     toggle!(
         "dse-sweep-sparse",
@@ -1275,7 +1583,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     // ------------------------------------------------------------------------------ Ratio test
     toggle!(
         "bound-flip-ratio",
-        Some("lp.simplex.method.dual.ratio_test.bound_flip"),
+        Some("lp.simplex.method.dual.ratio_test.long_step"),
         group::RATIO,
         "The long-step (bound-flipping) ratio test",
         opts.dual.ratio.bound_flip
@@ -1363,7 +1671,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     toggle!(
         "dual-absorb-crossings",
-        Some("lp.simplex.method.dual.ratio_test.absorb_crossings"),
+        Some("lp.simplex.method.dual.ratio_test.absorb.crossings"),
         group::RATIO,
         "Shift a boxed column's cost back to zero when its reduced cost crosses sign within \
          tolerance",
@@ -1371,7 +1679,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     choice!(
         "dual-absorb-gate",
-        Some("lp.simplex.method.dual.ratio_test.absorb_gate"),
+        Some("lp.simplex.method.dual.ratio_test.absorb.gate"),
         group::RATIO,
         "When crossing absorption runs: always, or only after a recompute flips more \
          columns than it has pivots",
@@ -1383,14 +1691,14 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     switch!(
         "dual-absorb-once",
-        Some("lp.simplex.method.dual.ratio_test.absorb_once"),
+        Some("lp.simplex.method.dual.ratio_test.absorb.once"),
         group::RATIO,
         "Absorb each boxed column at most once between recomputes",
         opts.dual.absorb_once
     ),
     switch!(
         "dual-absorb-bounded",
-        Some("lp.simplex.method.dual.ratio_test.absorb_bounded"),
+        Some("lp.simplex.method.dual.ratio_test.absorb.bounded"),
         group::RATIO,
         "Absorb a boxed column only while its accumulated shift stays within the optimality \
          tolerance",
@@ -1398,39 +1706,45 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     toggle!(
         "dual-absorb-collect-sparse",
-        Some("lp.simplex.method.dual.ratio_test.absorb_collect_sparse"),
+        Some("lp.simplex.method.dual.ratio_test.absorb.collect_sparse"),
         group::RATIO,
         "Collect absorption candidates during the sparse update instead of walking the whole \
          support",
         opts.dual.absorb_collect_sparse
     ),
-    switch!(
-        "dual-positive-edge",
-        Some("lp.simplex.method.dual.ratio_test.positive_edge"),
-        group::RATIO,
-        "Prefer leaving rows whose step is non-degenerate among near-ties (positive edge)",
-        opts.dual.positive_edge.enabled
-    ),
     Flag {
-        long: "dual-positive-edge-psi",
-        key: Some("lp.simplex.method.dual.ratio_test.positive_edge_psi"),
+        long: "dual-positive-edge",
+        key: Some("lp.simplex.method.dual.ratio_test.positive_edge"),
         group: group::RATIO,
-        help: "Positive edge's preference factor in (0, 1]; implies `positive_edge = true`",
+        help: "Prefer leaving rows whose step is non-degenerate among near-ties (positive edge), \
+               by the preference factor PSI in (0, 1]; `off` turns the preference off",
         common: false,
         shape: Shape::Value {
-            name: "PSI",
+            name: "PSI|off",
             choices: &[],
-            set: |s, v| match v.parse::<f64>() {
-                Ok(psi) if psi > 0.0 => {
-                    s.opts.dual.positive_edge.enabled = true;
-                    s.opts.dual.positive_edge.psi = Some(psi);
-                    Ok(())
+            set: |s, v| {
+                if v.eq_ignore_ascii_case("off") {
+                    s.opts.dual.positive_edge.enabled = false;
+                    return Ok(());
                 }
-                _ => Err("wants 0 < psi <= 1".to_string()),
+                match v.parse::<f64>() {
+                    Ok(psi) if psi > 0.0 && psi <= 1.0 => {
+                        s.opts.dual.positive_edge.enabled = true;
+                        s.opts.dual.positive_edge.psi = Some(psi);
+                        Ok(())
+                    }
+                    _ => Err("wants a factor in (0, 1], or `off`".to_string()),
+                }
             },
         },
         negate: None,
-        default: |s| s.opts.dual.positive_edge.psi.map(|f| format!("{f:?}")),
+        default: |s| {
+            let pe = &s.opts.dual.positive_edge;
+            if !pe.enabled {
+                return Some("off".to_string());
+            }
+            pe.psi.map(|f| format!("{f:?}"))
+        },
     },
     // ------------------------------------------------------------------------------ Perturbation
     switch!(
@@ -1442,7 +1756,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     toggle!(
         "dual-perturb-bound-flip",
-        Some("lp.simplex.method.dual.perturbation.bound_flip"),
+        Some("lp.simplex.method.dual.perturbation.on_boundflip_phase1"),
         group::PERTURB,
         "Also perturb on the bound-flip phase-1 path",
         opts.dual.perturb_bound_flip
@@ -1492,7 +1806,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     // ----------------------------------------------------------------------------------- Phase 1
     choice!(
         "phase1-strategy",
-        Some("lp.simplex.method.dual.phase1.strategy"),
+        Some("lp.simplex.method.dual.phase1.boundflip.pace"),
         group::PHASE1,
         "How early bound-flip phase 1 abandons a degenerate loop for the cost-shift \
          fallback",
@@ -1511,14 +1825,14 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     toggle!(
         "phase1-seat-resync",
-        Some("lp.simplex.method.dual.phase1.seat_resync"),
+        Some("lp.simplex.method.dual.phase1.boundflip.seat_resync"),
         group::PHASE1,
         "Resynchronize the basic solution when phase 1 reseats its synthetic bounds",
         opts.phase1_seat_resync
     ),
     toggle!(
         "phase1-strip-recompute",
-        Some("lp.simplex.method.dual.phase1.strip_recompute"),
+        Some("lp.simplex.method.dual.phase1.costshift.strip_recompute"),
         group::PHASE1,
         "Recompute the reduced costs after a phase-1 round strips its cost shifts",
         opts.phase1_strip_recompute
@@ -1539,25 +1853,29 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     Flag {
         long: "phase1-route-shift-share",
-        key: Some("lp.simplex.method.dual.phase1.route_shift_share"),
+        key: Some("lp.simplex.method.dual.phase1.auto.shift_share"),
         group: group::PHASE1,
-        help: "Use cost-shift phase 1 when at most this share of the cold start's dual \
-               infeasibilities can be shifted",
+        help: "The `auto` phase 1 shifts costs when at most this share of the cold start's dual \
+               infeasibilities can be shifted, and flips bounds otherwise; `off` until set",
         common: false,
         shape: Shape::Value {
-            name: "F",
+            name: "F|off",
             choices: &[],
             set: |s, v| {
-                s.opts.phase1_route_shift_share = Some(fraction(v)?);
+                s.phase1_auto_share = if v.eq_ignore_ascii_case("off") {
+                    None
+                } else {
+                    Some(fraction(v)?)
+                };
                 Ok(())
             },
         },
-        negate: Some(|s| s.opts.phase1_route_shift_share = None),
-        default: |s| opt_f64(s.opts.phase1_route_shift_share),
+        negate: None,
+        default: |s| opt_f64(s.phase1_auto_share),
     },
     toggle!(
         "costshift-dual-strip",
-        Some("lp.simplex.method.dual.phase1.cost_shift_strip"),
+        Some("lp.simplex.method.dual.phase1.costshift.strip"),
         group::PHASE1,
         "Strip cost-shift phase 1's shifts on the dual side before the primal cleanup",
         opts.costshift_dual_strip
@@ -1588,74 +1906,90 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     Flag {
         long: "slipstream",
-        key: Some("lp.simplex.method.dual.slipstream.enabled"),
+        key: Some("lp.simplex.method.dual.slipstream.mode"),
         group: group::CHUZR,
-        help: "The slipstream configuration: sparse row choice and sparse basic-solution update, \
-               engaged by model size; `false` returns both to their defaults",
+        help: "The slipstream configuration, sparse row choice and sparse basic-solution update: \
+               off (both at their defaults), engaged by model size, or on every model",
         common: false,
-        shape: Shape::Switch(|s| {
-            s.slipstream = true;
-            s.opts.chuzr_set = true;
-            s.opts.xfold_sparse = true;
-            s.opts.slipstream_route = true;
-        }),
-        negate: Some(|s| {
-            let defaults = simplex::Options::default();
-            s.slipstream = false;
-            s.opts.chuzr_set = defaults.chuzr_set;
-            s.opts.xfold_sparse = defaults.xfold_sparse;
-            s.opts.slipstream_route = false;
-        }),
-        default: |s| Some(on_off(s.slipstream)),
-    },
-    Flag {
-        long: "slipstream-force",
-        key: Some("lp.simplex.method.dual.slipstream.force"),
-        group: group::CHUZR,
-        help: "The slipstream configuration on every model, whatever its size",
-        common: false,
-        shape: Shape::Switch(|s| {
-            s.slipstream = true;
-            s.opts.chuzr_set = true;
-            s.opts.xfold_sparse = true;
-            s.opts.slipstream_route = false;
-        }),
+        shape: Shape::Value {
+            name: "off|by_size|always",
+            choices: &[&["off"], &["by_size"], &["always"]],
+            set: |s, v| {
+                let defaults = simplex::Options::default();
+                s.slipstream = v != "off";
+                s.opts.chuzr_set = s.slipstream || defaults.chuzr_set;
+                s.opts.xfold_sparse = s.slipstream || defaults.xfold_sparse;
+                s.opts.slipstream_route = v == "by_size";
+                Ok(())
+            },
+        },
         negate: None,
-        default: |_| None,
+        default: |s| {
+            Some(
+                if !s.slipstream {
+                    "off"
+                } else if s.opts.slipstream_route {
+                    "by_size"
+                } else {
+                    "always"
+                }
+                .to_string(),
+            )
+        },
     },
     Flag {
         long: "chuzr-set",
         key: Some("lp.simplex.method.dual.slipstream.candidate_set"),
         group: group::CHUZR,
-        help: "Choose the leaving row from an index-driven candidate set; pins this slipstream \
-               member",
+        help: "Choose the leaving row from an index-driven candidate set: on, off, or as the \
+               slipstream mode decides",
         common: false,
-        shape: Shape::Switch(|s| {
-            s.opts.chuzr_set = true;
-            s.member_pinned = true;
-        }),
-        negate: Some(|s| {
-            s.opts.chuzr_set = false;
-            s.member_pinned = true;
-        }),
-        default: |s| Some(on_off(s.opts.chuzr_set)),
+        shape: Shape::Value {
+            name: "on|off|auto",
+            choices: &[&["on"], &["off"], &["auto"]],
+            set: |s, v| {
+                s.candidate_set_pinned = v != "auto";
+                if s.candidate_set_pinned {
+                    s.opts.chuzr_set = v == "on";
+                }
+                Ok(())
+            },
+        },
+        negate: None,
+        default: |s| {
+            Some(if s.candidate_set_pinned {
+                on_off(s.opts.chuzr_set)
+            } else {
+                "auto".to_string()
+            })
+        },
     },
     Flag {
         long: "xfold-sparse",
         key: Some("lp.simplex.method.dual.slipstream.sparse_x_fold"),
         group: group::CHUZR,
         help: "Update the basic solution along the entering column's support instead of every \
-               row; pins this slipstream member",
+               row: on, off, or as the slipstream mode decides",
         common: false,
-        shape: Shape::Switch(|s| {
-            s.opts.xfold_sparse = true;
-            s.member_pinned = true;
-        }),
-        negate: Some(|s| {
-            s.opts.xfold_sparse = false;
-            s.member_pinned = true;
-        }),
-        default: |s| Some(on_off(s.opts.xfold_sparse)),
+        shape: Shape::Value {
+            name: "on|off|auto",
+            choices: &[&["on"], &["off"], &["auto"]],
+            set: |s, v| {
+                s.sparse_x_fold_pinned = v != "auto";
+                if s.sparse_x_fold_pinned {
+                    s.opts.xfold_sparse = v == "on";
+                }
+                Ok(())
+            },
+        },
+        negate: None,
+        default: |s| {
+            Some(if s.sparse_x_fold_pinned {
+                on_off(s.opts.xfold_sparse)
+            } else {
+                "auto".to_string()
+            })
+        },
     },
     toggle!(
         "chuzr-cutoff-list",
@@ -1733,13 +2067,15 @@ pub(crate) static FLAGS: &[Flag] = &[
         },
         negate: None,
         default: |s| {
-            s.markowitz_limit
-                .map(|m| m.map_or_else(|| "exact".to_string(), |n| n.to_string()))
+            let limit = s
+                .markowitz_limit
+                .unwrap_or_else(|| crate::lp::basis::SparseLu::shipped().search_limit);
+            Some(limit.map_or_else(|| "exact".to_string(), |n| n.to_string()))
         },
     },
     toggle!(
         "",
-        Some("lp.simplex.factorization.eta_drift_rebuild"),
+        Some("lp.simplex.factorization.rebuild.on_drift"),
         group::FACTOR,
         "Rebuild the factorization when the periodic x_B resync measures drift above the quiet \
          bar, and raise the eta-count cap to a memory guard",
@@ -1747,7 +2083,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     toggle!(
         "",
-        Some("lp.simplex.factorization.amortized_clock"),
+        Some("lp.simplex.factorization.rebuild.amortized_clock"),
         group::FACTOR,
         "Run an eta chain past the count budget while the update part's solve work since the \
          last rebuild is below the rebuild's own cost, up to a memory guard",
@@ -1755,7 +2091,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     Flag {
         long: "",
-        key: Some("lp.simplex.factorization.eta_work_clock"),
+        key: Some("lp.simplex.factorization.rebuild.work_clock"),
         group: group::FACTOR,
         help: "Rebuild the factorization once the solves' visited nodes since the last rebuild \
                exceed RHO times the factor's nonzeros; `off` disarms it",
@@ -1777,7 +2113,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     },
     Flag {
         long: "eta-budget",
-        key: Some("lp.simplex.factorization.eta_budget"),
+        key: Some("lp.simplex.factorization.rebuild.eta_budget"),
         group: group::FACTOR,
         help: "Refactorize after at most K basis updates",
         common: false,
@@ -1790,19 +2126,30 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.eta_budget.map(|k| k.to_string()),
+        default: |s| {
+            Some(
+                s.eta_budget
+                    .unwrap_or_else(|| crate::lp::basis::SparseLu::shipped().eta_budget)
+                    .to_string(),
+            )
+        },
     },
     Flag {
         long: "refactor-clock",
-        key: Some("lp.simplex.factorization.refactor_clock"),
+        key: Some("lp.simplex.factorization.rebuild.fill_clock"),
         group: group::FACTOR,
         help: "Also refactorize once the update's fill exceeds A times the factor's; `off` \
-               disarms it",
+               disarms it, and `auto` chooses the clock per model",
         common: false,
         shape: Shape::Value {
-            name: "A|off",
+            name: "A|off|auto",
             choices: &[],
             set: |s, v| {
+                if v.eq_ignore_ascii_case("auto") {
+                    s.refactor_clock = None;
+                    s.opts.adaptive_refactor_clock = Some(true);
+                    return Ok(());
+                }
                 s.refactor_clock = if v.eq_ignore_ascii_case("off") {
                     Some(None)
                 } else {
@@ -1814,18 +2161,31 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.refactor_clock.map(opt_f64_str),
+        default: |s| {
+            if s.opts.adaptive_refactor_clock == Some(true) && s.refactor_clock.is_none() {
+                return Some("auto".to_string());
+            }
+            Some(opt_f64_str(s.refactor_clock.unwrap_or_else(|| {
+                crate::lp::basis::SparseLu::shipped().refactor_clock
+            })))
+        },
     },
     Flag {
         long: "ft-scheme",
-        key: Some("lp.simplex.factorization.update_scheme"),
+        key: Some("lp.simplex.factorization.update.scheme"),
         group: group::FACTOR,
-        help: "How each pivot updates the factorization",
+        help: "How each pivot updates the factorization; `auto` chooses the scheme per model, and \
+               the refactorization clock with it when `rebuild.fill_clock` is unset",
         common: false,
         shape: Shape::Value {
-            name: "carry|append|packed",
-            choices: &[&["carry"], &["append"], &["packed"]],
+            name: "carry|append|packed|auto",
+            choices: &[&["carry"], &["append"], &["packed"], &["auto"]],
             set: |s, v| {
+                if v == "auto" {
+                    s.opts.adaptive_ft_chain = Some(true);
+                    s.ft_scheme_explicit = false;
+                    return Ok(());
+                }
                 s.ft_scheme_explicit = true;
                 (s.opts.ft_scheme_append, s.opts.ft_scheme_packed) = match v {
                     "append" => (true, false),
@@ -1837,6 +2197,9 @@ pub(crate) static FLAGS: &[Flag] = &[
         },
         negate: None,
         default: |s| {
+            if s.opts.adaptive_ft_chain == Some(true) && !s.ft_scheme_explicit {
+                return Some("auto".to_string());
+            }
             Some(
                 match (s.opts.ft_scheme_append, s.opts.ft_scheme_packed) {
                     (true, _) => "append",
@@ -1849,21 +2212,28 @@ pub(crate) static FLAGS: &[Flag] = &[
     },
     toggle!(
         "ft-update-column-u",
-        Some("lp.simplex.factorization.update_column_u"),
+        Some("lp.simplex.factorization.update.column_driven.enabled"),
         group::FACTOR,
-        "Column-driven delete bookkeeping in the factor update",
+        "Column-driven delete bookkeeping in the factor update; `false` also turns off its anchored \
+         store and its consumption guard",
         opts.ft_update_column_u
     ),
-    toggle!(
-        "adj-guard-consumption",
-        Some("lp.simplex.factorization.adj_guard_consumption"),
-        group::FACTOR,
-        "The consumption-aware adjacency guard; requires lp.simplex.factorization.update_column_u",
-        opts.adj_guard_consumption
-    ),
+    Flag {
+        long: "adj-guard-consumption",
+        key: Some("lp.simplex.factorization.update.column_driven.consumption_guard"),
+        group: group::FACTOR,
+        help: "The consumption-aware adjacency guard of the column-driven update",
+        common: false,
+        shape: Shape::Switch(|s| {
+            s.opts.adj_guard_consumption = true;
+            s.column_driven_part_on = true;
+        }),
+        negate: Some(|s| s.opts.adj_guard_consumption = false),
+        default: |s| Some(on_off(s.opts.adj_guard_consumption)),
+    },
     Flag {
         long: "adj-guard-num",
-        key: Some("lp.simplex.factorization.adj_guard_num"),
+        key: Some("lp.simplex.factorization.adjacency.guard_num"),
         group: group::FACTOR,
         help: "Numerator of the adjacency guard's ratio",
         common: false,
@@ -1876,11 +2246,17 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.adj_guard_num.map(|n| n.to_string()),
+        default: |s| {
+            Some(
+                s.adj_guard_num
+                    .unwrap_or_else(|| crate::lp::basis::SparseLu::shipped().adj_guard.0)
+                    .to_string(),
+            )
+        },
     },
     Flag {
         long: "adj-guard-den",
-        key: Some("lp.simplex.factorization.adj_guard_den"),
+        key: Some("lp.simplex.factorization.adjacency.guard_den"),
         group: group::FACTOR,
         help: "Denominator of the adjacency guard's ratio",
         common: false,
@@ -1893,15 +2269,27 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.adj_guard_den.map(|n| n.to_string()),
+        default: |s| {
+            Some(
+                s.adj_guard_den
+                    .unwrap_or_else(|| crate::lp::basis::SparseLu::shipped().adj_guard.1)
+                    .to_string(),
+            )
+        },
     },
-    toggle!(
-        "u-anchor",
-        Some("lp.simplex.factorization.u_anchor"),
-        group::FACTOR,
-        "The anchored column store for the factor update; requires lp.simplex.factorization.update_column_u",
-        opts.u_anchor
-    ),
+    Flag {
+        long: "u-anchor",
+        key: Some("lp.simplex.factorization.update.column_driven.anchor"),
+        group: group::FACTOR,
+        help: "The anchored column store of the column-driven update",
+        common: false,
+        shape: Shape::Switch(|s| {
+            s.opts.u_anchor = true;
+            s.column_driven_part_on = true;
+        }),
+        negate: Some(|s| s.opts.u_anchor = false),
+        default: |s| Some(on_off(s.opts.u_anchor)),
+    },
     toggle!(
         "ft-shift-rides-elim",
         Some("lp.simplex.factorization.shift_rides_elim"),
@@ -1934,39 +2322,46 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.u_row_growth.map(|g| g.to_string()),
+        default: |s| {
+            Some(
+                s.u_row_growth
+                    .unwrap_or_else(|| crate::lp::basis::SparseLu::shipped().u_row_growth)
+                    .to_string(),
+            )
+        },
     },
-    tristate!(
+    tristate_shipped!(
         "ft-spike-reuse",
-        Some("lp.simplex.factorization.spike_reuse"),
+        Some("lp.simplex.factorization.spike.reuse"),
         group::FACTOR,
         "Reuse the entering solve's intermediate result in the factor update",
-        ft_spike_reuse
+        ft_spike_reuse,
+        crate::lp::basis::SparseLu::shipped().spike_reuse
     ),
     toggle!(
         "ft-spike-reuse-sparse",
-        Some("lp.simplex.factorization.spike_reuse_sparse"),
+        Some("lp.simplex.factorization.spike.reuse_sparse"),
         group::FACTOR,
         "Also reuse it when the entering solve was routed sparse",
         ft_spike_reuse_sparse
     ),
     toggle!(
         "ft-spike-sparse-clear",
-        Some("lp.simplex.factorization.spike_sparse_clear"),
+        Some("lp.simplex.factorization.spike.sparse_clear"),
         group::FACTOR,
         "Clear only the previous spike's support instead of the whole vector",
         ft_spike_sparse_clear
     ),
     toggle!(
         "ft-spike-scan-sparse",
-        Some("lp.simplex.factorization.spike_scan_sparse"),
+        Some("lp.simplex.factorization.spike.scan_sparse"),
         group::FACTOR,
         "Walk the spike's support in the update's scans instead of every position",
         ft_spike_scan_sparse
     ),
     toggle!(
         "adj-warm-on-cold",
-        Some("lp.simplex.factorization.adj_warm_on_cold"),
+        Some("lp.simplex.factorization.adjacency.warm_on_cold"),
         group::FACTOR,
         "Rebuild a stale column adjacency at update entry",
         adj_warm_on_cold
@@ -1985,26 +2380,29 @@ pub(crate) static FLAGS: &[Flag] = &[
         "Raise the factorization's pivot threshold when a pivot check fails soon after a rebuild",
         opts.pivot_threshold_escalation
     ),
-    tristate!(
+    tristate_shipped!(
         "invert-single-pass",
-        Some("lp.simplex.factorization.invert_single_pass"),
+        Some("lp.simplex.factorization.invert.single_pass"),
         group::FACTOR,
         "Build the factorization in a single pass",
-        invert_single_pass
+        invert_single_pass,
+        crate::lp::basis::SparseLu::shipped().invert_single_pass
     ),
-    tristate!(
+    tristate_shipped!(
         "invert-persist",
-        Some("lp.simplex.factorization.invert_persist"),
+        Some("lp.simplex.factorization.invert.persist"),
         group::FACTOR,
         "Keep the factorization's working storage between rebuilds",
-        invert_persist
+        invert_persist,
+        crate::lp::basis::SparseLu::shipped().invert_persist
     ),
-    tristate!(
+    tristate_shipped!(
         "invert-col-repair",
-        Some("lp.simplex.factorization.invert_col_repair"),
+        Some("lp.simplex.factorization.invert.col_repair"),
         group::FACTOR,
         "Repair the elimination's column statistics column-wise",
-        invert_col_repair
+        invert_col_repair,
+        crate::lp::basis::SparseLu::shipped().invert_col_repair
     ),
     // ----------------------------------------------------------------------------------- Solves
     toggle!(
@@ -2030,7 +2428,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     Flag {
         long: "hyper-ftran",
-        key: Some("lp.simplex.solves.hyper_ftran"),
+        key: Some("lp.simplex.solves.hyper.ftran"),
         group: group::SOLVES,
         help: "Result density below which a forward solve is routed hyper-sparse",
         common: false,
@@ -2043,11 +2441,17 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.hyper_ftran.map(|f| format!("{f:?}")),
+        default: |s| {
+            Some(format!(
+                "{:?}",
+                s.hyper_ftran
+                    .unwrap_or_else(|| crate::lp::basis::SparseLu::shipped().hyper_ftran)
+            ))
+        },
     },
     Flag {
         long: "hyper-btran",
-        key: Some("lp.simplex.solves.hyper_btran"),
+        key: Some("lp.simplex.solves.hyper.btran"),
         group: group::SOLVES,
         help: "Result density below which a backward solve is routed hyper-sparse",
         common: false,
@@ -2060,11 +2464,17 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.hyper_btran.map(|f| format!("{f:?}")),
+        default: |s| {
+            Some(format!(
+                "{:?}",
+                s.hyper_btran
+                    .unwrap_or_else(|| crate::lp::basis::SparseLu::shipped().hyper_btran)
+            ))
+        },
     },
     Flag {
         long: "hyper-cancel",
-        key: Some("lp.simplex.solves.hyper_cancel"),
+        key: Some("lp.simplex.solves.hyper.cancel"),
         group: group::SOLVES,
         help: "Abandon a hyper-sparse solve for the dense one once it reaches this fraction of \
                the rows",
@@ -2087,7 +2497,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     },
     Flag {
         long: "hyper-triangle",
-        key: Some("lp.simplex.solves.hyper_triangle"),
+        key: Some("lp.simplex.solves.hyper.triangle"),
         group: group::SOLVES,
         help: "Route each triangle of a solve separately above this fraction of the rows",
         common: false,
@@ -2121,38 +2531,42 @@ pub(crate) static FLAGS: &[Flag] = &[
         "Multiply by stored reciprocal pivots in the triangular solves",
         recip_pivots
     ),
-    tristate!(
+    tristate_shipped!(
         "solve-mark-walk",
         Some("lp.simplex.solves.mark_walk"),
         group::SOLVES,
         "Order a sparse solve's reached set by a mark walk instead of a sort",
-        solve_mark_walk
+        solve_mark_walk,
+        crate::lp::basis::SparseLu::shipped().mark_walk
     ),
-    tristate!(
+    tristate_shipped!(
         "solve-reach-in-place",
         Some("lp.simplex.solves.reach_in_place"),
         group::SOLVES,
         "Run a sparse solve's reachability search in place",
-        solve_reach_in_place
+        solve_reach_in_place,
+        crate::lp::basis::SparseLu::shipped().reach_in_place
     ),
-    tristate!(
+    tristate_shipped!(
         "solve-key-order",
         Some("lp.simplex.solves.key_order"),
         group::SOLVES,
         "Solve a sparse solve's legs in the order their nodes are reached, without a reachability pass",
-        solve_key_order
+        solve_key_order,
+        crate::lp::basis::SparseLu::shipped().key_order
     ),
-    tristate!(
+    tristate_shipped!(
         "dense-solve-lean",
         Some("lp.simplex.solves.dense_lean"),
         group::SOLVES,
         "Let a dense forward solve touch only the entries that carry a value",
-        dense_solve_lean
+        dense_solve_lean,
+        crate::lp::basis::SparseLu::shipped().dense_lean
     ),
     // ----------------------------------------------------------------------------------- Resync
     Flag {
         long: "xb-resync-margin",
-        key: Some("lp.simplex.resync.margin"),
+        key: Some("lp.simplex.resync.margin.pivots"),
         group: group::RESYNC,
         help: "Recompute the basic solution on each of the last K pivots before a forced \
                refactorization; 0 disables it",
@@ -2166,11 +2580,18 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.opts.xb_resync_margin.map(|n| n.to_string()),
+        default: |s| {
+            Some(
+                s.opts
+                    .xb_resync_margin
+                    .unwrap_or(simplex::XB_RESYNC_MARGIN)
+                    .to_string(),
+            )
+        },
     },
     Flag {
         long: "xb-resync-period",
-        key: Some("lp.simplex.resync.period"),
+        key: Some("lp.simplex.resync.period.pivots"),
         group: group::RESYNC,
         help: "Recompute the basic solution every K pivots; 0 disables it",
         common: false,
@@ -2183,18 +2604,25 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.opts.xb_resync_period.map(|n| n.to_string()),
+        default: |s| {
+            Some(
+                s.opts
+                    .xb_resync_period
+                    .unwrap_or(simplex::XB_RESYNC_PERIOD)
+                    .to_string(),
+            )
+        },
     },
     toggle!(
         "xb-resync-adaptive",
-        Some("lp.simplex.resync.adaptive"),
+        Some("lp.simplex.resync.margin.adaptive"),
         group::RESYNC,
         "Fire the long-chain resync on the drift its last firing corrected, not on position",
         opts.xb_resync_adaptive
     ),
     toggle!(
         "xb-periodic-adaptive",
-        Some("lp.simplex.resync.periodic_adaptive"),
+        Some("lp.simplex.resync.period.adaptive"),
         group::RESYNC,
         "The same rule for the periodic resync",
         opts.xb_periodic_adaptive
@@ -2214,7 +2642,13 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.opts.xb_adaptive_quiet_fraction.map(|f| format!("{f:?}")),
+        default: |s| {
+            let f = s
+                .opts
+                .xb_adaptive_quiet_fraction
+                .unwrap_or(simplex::XB_ADAPTIVE_QUIET_FRACTION);
+            Some(format!("{f:?}"))
+        },
     },
     Flag {
         long: "xb-adaptive-skip-cap",
@@ -2231,46 +2665,16 @@ pub(crate) static FLAGS: &[Flag] = &[
             },
         },
         negate: None,
-        default: |s| s.opts.xb_adaptive_skip_cap.map(|n| n.to_string()),
+        default: |s| {
+            Some(
+                s.opts
+                    .xb_adaptive_skip_cap
+                    .unwrap_or(simplex::XB_ADAPTIVE_SKIP_CAP)
+                    .to_string(),
+            )
+        },
     },
     // --------------------------------------------------------------------------------- Adaptive
-    tristate!(
-        "adaptive-dse-batch",
-        Some("lp.simplex.adaptive.dse_batch"),
-        group::ADAPTIVE,
-        "Choose the batched or per-row weight recompute per model; \
-         lp.simplex.method.dual.pricing.steepest.recompute_batched outranks it",
-        opts.adaptive_dse_batch
-    ),
-    tristate!(
-        "adaptive-refactor-clock",
-        Some("lp.simplex.adaptive.refactor_clock"),
-        group::ADAPTIVE,
-        "Choose the refactorization clock per model; lp.simplex.factorization.refactor_clock outranks it",
-        opts.adaptive_refactor_clock
-    ),
-    tristate!(
-        "adaptive-compound",
-        Some("lp.simplex.adaptive.compound"),
-        group::ADAPTIVE,
-        "Choose steepest edge or Devex per model; lp.simplex.method.dual.pricing.use outranks it",
-        opts.adaptive_compound
-    ),
-    tristate!(
-        "adaptive-dualize",
-        Some("lp.simplex.adaptive.dualize"),
-        group::ADAPTIVE,
-        "Choose per model whether to solve the dual; lp.simplex.dualize outranks it",
-        opts.adaptive_dualize
-    ),
-    tristate!(
-        "adaptive-ft-chain",
-        Some("lp.simplex.adaptive.ft_chain"),
-        group::ADAPTIVE,
-        "Choose the refactorization clock and update scheme per model; \
-         lp.simplex.factorization.refactor_clock and lp.simplex.factorization.update_scheme outrank it",
-        opts.adaptive_ft_chain
-    ),
     // ------------------------------------------------------------------------------------- Dive
     Flag {
         long: "dive",
@@ -2292,14 +2696,14 @@ pub(crate) static FLAGS: &[Flag] = &[
     },
     toggle!(
         "reopt-handle",
-        Some("lp.simplex.warm_start.handle"),
+        Some("lp.simplex.dive.handle"),
         group::DIVE,
         "Re-solve dive nodes on one persistent solver instead of a fresh one per node",
         reopt_handle
     ),
     choice!(
         "reopt-edge-weight",
-        Some("lp.simplex.warm_start.edge_weight"),
+        Some("lp.simplex.dive.edge_weight"),
         group::DIVE,
         "The pricer a warm dive node runs: its parent's weights, fresh Devex, or chosen by \
          the parent's solve density",
@@ -2312,7 +2716,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     choice!(
         "reopt-dual-form",
-        Some("lp.simplex.warm_start.dual_form"),
+        Some("lp.simplex.dive.dual_form.mode"),
         group::DIVE,
         "Re-solve each warm dive node on the model's LP dual, from the parent's basis carried \
          onto that form (the small-basis child); `auto` races the two forms on the first child of \
@@ -2326,51 +2730,51 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     choice!(
         "reopt-dual-long-step",
-        Some("lp.simplex.warm_start.dual_long_step"),
+        Some("lp.simplex.dive.dual_form.long_step"),
         group::DIVE,
-        "With lp.simplex.warm_start.dual_form on, run the long-step ratio test over the dual form's paired \
+        "Run the long-step ratio test over the dual form's paired \
          columns",
         opts.reopt_dual_long_step,
         ["on" => true, "off" => false]
     ),
     choice!(
         "reopt-dual-inherit-weights",
-        Some("lp.simplex.warm_start.dual_inherit_weights"),
+        Some("lp.simplex.dive.dual_form.inherit_weights"),
         group::DIVE,
-        "With lp.simplex.warm_start.dual_form on, carry the Devex reference frame from one dive node to the next",
+        "Carry the dual form's Devex reference frame from one dive node to the next",
         opts.reopt_dual_inherit_weights,
         ["on" => true, "off" => false]
     ),
     choice!(
         "reopt-dual-perturb",
-        Some("lp.simplex.warm_start.dual_perturb"),
+        Some("lp.simplex.dive.dual_form.perturb"),
         group::DIVE,
-        "With lp.simplex.warm_start.dual_form on, perturb the dual form's right-hand sides at entry against \
+        "Perturb the dual form's right-hand sides at entry against \
          degeneracy",
         opts.reopt_dual_perturb,
         ["on" => true, "off" => false]
     ),
     choice!(
         "reopt-dual-steepest-edge",
-        Some("lp.simplex.warm_start.dual_steepest_edge"),
+        Some("lp.simplex.dive.dual_form.steepest_edge"),
         group::DIVE,
-        "With lp.simplex.warm_start.dual_form on, price the dual form on exact primal steepest edge seeded \
+        "Price the dual form on exact primal steepest edge seeded \
          from the root's weights instead of the Devex frame",
         opts.reopt_dual_steepest_edge,
         ["on" => true, "off" => false]
     ),
     choice!(
         "reopt-dual-steepest-unit-seed",
-        Some("lp.simplex.warm_start.dual_steepest_unit_seed"),
+        Some("lp.simplex.dive.dual_form.steepest_unit_seed"),
         group::DIVE,
-        "With lp.simplex.warm_start.dual_steepest_edge on, start the mirror's frame from unit weights instead \
+        "Start the steepest-edge mirror's frame from unit weights instead \
          of the root's dual steepest-edge weights",
         opts.reopt_dual_steepest_unit_seed,
         ["on" => true, "off" => false]
     ),
     choice!(
         "reopt-root-restart",
-        Some("lp.simplex.warm_start.root_restart"),
+        Some("lp.simplex.dive.root_restart"),
         group::DIVE,
         "Abort a steepest-edge dive node that spends the root's pivot count and re-solve it from \
          the root's basis",
@@ -2380,41 +2784,43 @@ pub(crate) static FLAGS: &[Flag] = &[
             "off" => false,
         ]
     ),
-    choice!(
-        "reopt-pivot-budget",
-        Some("lp.simplex.warm_start.pivot_budget"),
-        group::DIVE,
-        "Abort a Devex dive node that exceeds a pivot budget and re-solve it on steepest \
-         edge",
-        opts.reopt_pivot_budget,
-        [
-            "on" => true,
-            "off" => false,
-        ]
-    ),
     Flag {
-        long: "reopt-pivot-budget-ratio",
-        key: Some("lp.simplex.warm_start.pivot_budget_ratio"),
+        long: "reopt-pivot-budget",
+        key: Some("lp.simplex.dive.pivot_budget"),
         group: group::DIVE,
-        help: "That budget as a multiple of the root's pivot count",
+        help: "Abort a Devex dive node whose pivots exceed this multiple of the root's pivot count \
+               and re-solve it on steepest edge; `off` sets no budget",
         common: false,
         shape: Shape::Value {
-            name: "F",
+            name: "F|off",
             choices: &[],
-            set: |s, v| match v.parse::<f64>() {
-                Ok(r) if r.is_finite() && r >= 0.0 => {
-                    s.opts.reopt_pivot_budget_ratio = r;
-                    Ok(())
+            set: |s, v| {
+                if v.eq_ignore_ascii_case("off") {
+                    s.opts.reopt_pivot_budget = false;
+                    return Ok(());
                 }
-                _ => Err("wants a finite value >= 0".to_string()),
+                match v.parse::<f64>() {
+                    Ok(r) if r.is_finite() && r >= 0.0 => {
+                        s.opts.reopt_pivot_budget = true;
+                        s.opts.reopt_pivot_budget_ratio = r;
+                        Ok(())
+                    }
+                    _ => Err("wants a finite multiple >= 0, or `off`".to_string()),
+                }
             },
         },
         negate: None,
-        default: |s| Some(format!("{:?}", s.opts.reopt_pivot_budget_ratio)),
+        default: |s| {
+            Some(if s.opts.reopt_pivot_budget {
+                format!("{:?}", s.opts.reopt_pivot_budget_ratio)
+            } else {
+                "off".to_string()
+            })
+        },
     },
     choice!(
         "reopt-tau-guard",
-        Some("lp.simplex.warm_start.tau_guard"),
+        Some("lp.simplex.dive.tau_guard"),
         group::DIVE,
         "Abort an inheriting steepest-edge dive node whose weight solve becomes too \
          expensive and re-solve it on Devex",
@@ -2963,9 +3369,9 @@ pub(crate) fn reference_markdown() -> String {
 
     out.push_str(
         "\n## Solver settings\n\nEach heading is a TOML table in a `--config` file; a setting is \
-         also reachable as `--set table.setting=value`. **—** means the CLI holds no value for the \
-         setting, so the library's compiled default applies. The last column is the flag that \
-         set it before settings moved out of the command line.\n",
+         also reachable as `--set table.setting=value`. The default is the value the solver ships \
+         with. The last column is the flag that set it before settings moved out of the command \
+         line.\n",
     );
     // Grouped by table, in the order each table first appears. `FLAGS` is ordered by topic, not
     // by key, so a table's settings are not contiguous in it; a heading per run of keys printed
@@ -3126,18 +3532,18 @@ mod tests {
         let s = parse(&[
             "m.mps",
             "--set",
-            "lp.simplex.method.dual.slipstream.enabled=true",
+            "lp.simplex.method.dual.slipstream.mode=by_size",
             "--set",
-            "lp.simplex.method.dual.slipstream.candidate_set=false",
+            "lp.simplex.method.dual.slipstream.candidate_set=off",
         ])
         .unwrap();
-        assert!(!s.opts.chuzr_set && s.opts.xfold_sparse && s.member_pinned);
+        assert!(!s.opts.chuzr_set && s.opts.xfold_sparse && s.candidate_set_pinned);
         let s = parse(&[
             "m.mps",
             "--set",
-            "lp.simplex.method.dual.slipstream.candidate_set=false",
+            "lp.simplex.method.dual.slipstream.candidate_set=off",
             "--set",
-            "lp.simplex.method.dual.slipstream.enabled=true",
+            "lp.simplex.method.dual.slipstream.mode=by_size",
         ])
         .unwrap();
         assert!(s.opts.chuzr_set);
@@ -3210,9 +3616,15 @@ mod tests {
     /// A negative number is a value, not a flag (the fill cap may be negative).
     #[test]
     fn a_negative_value_is_read_as_a_value() {
-        let s = parse(&["m.mps", "--set", "lp.simplex.presolve.fill_cap=-1"]).unwrap();
-        assert_eq!(s.presolve_flags.fill, Some((-1, 0)));
-        assert!(s.presolve_flags.aggregator);
+        let s = parse(&[
+            "m.mps",
+            "--set",
+            "lp.simplex.presolve.aggregator.fill_cap=-1",
+        ])
+        .unwrap();
+        assert_eq!(s.presolve_flags.fill_cap, Some(-1));
+        // A cap is a cap: it leaves the aggregator's switch alone.
+        assert_eq!(s.presolve_flags.aggregator, None);
     }
 
     /// Each TOML table has one heading in the reference. The settings table is ordered by topic,

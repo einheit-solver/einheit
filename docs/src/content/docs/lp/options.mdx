@@ -51,12 +51,12 @@ TOML file you can load.
 
 | Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| *(driver)* | `lp.ipm.enabled = true` | <B k="off">false</B> | Solve with the interior-point method and its crossover instead of the simplex. |
+| *(driver)* | `lp.use = "ipm"` | <B k="off">false</B> | Solve with the interior-point method and its crossover instead of the simplex. |
 | `IpmOptions::system` | `lp.ipm.system = "auto" \| "normal" \| "augmented" \| "column"` | <B k="carry">auto</B> | The linear system each iteration solves. `auto` takes the cheapest by a modeled cost per iteration, favoring the normal equations and the column-space system by a factor of 1.5. `column` runs the normal equations on a model with an equality row, or with at least as many columns as rows. |
-| `IpmOptions::crossover` | `lp.ipm.crossover = false` | <B k="carry">true</B> | Turn the interior solution into an optimal basic solution. Off, the interior iterate is returned as `Optimal` with no basis. |
-| `IpmOptions::crossover_complementary` | `lp.ipm.crossover_complementary = false` | <B k="carry">true</B> | Make the interior point complementary and push it to a consistent basis, then race its cleanup against the guessed basis's. |
-| `IpmOptions::crossover_push` | `lp.ipm.crossover_push = false` | <B k="carry">true</B> | Only with `crossover_complementary` off: race a cleanup from the primal push's basis beside the guessed basis's. Off, only the guessed basis is cleaned up. |
-| `IpmOptions::crossover_dual_push` | `lp.ipm.crossover_dual_push = true` | <B k="off">false</B> | Only with `crossover_complementary` off and `crossover_push` on: after the primal push, push basic variables at a bound out of the basis. |
+| `IpmOptions::crossover` | `lp.ipm.crossover.mode = "off"` | <B k="carry">true</B> | Turn the interior solution into an optimal basic solution. Off, the interior iterate is returned as `Optimal` with no basis. |
+| `IpmOptions::crossover_complementary` | `lp.ipm.crossover.mode = "complementary" = false` | <B k="carry">true</B> | Make the interior point complementary and push it to a consistent basis, then race its cleanup against the guessed basis's. |
+| `IpmOptions::crossover_push` | `lp.ipm.crossover.mode = "push" = false` | <B k="carry">true</B> | Only with `crossover_complementary` off: race a cleanup from the primal push's basis beside the guessed basis's. Off, only the guessed basis is cleaned up. |
+| `IpmOptions::crossover_dual_push` | `lp.ipm.crossover.mode = "push_dual" = true` | <B k="off">false</B> | Only with `crossover_complementary` off and `crossover_push` on: after the primal push, push basic variables at a bound out of the basis. |
 | `IpmOptions::tolerance` | — | <B k="carry">1e-8</B> | Relative primal and dual infeasibility and gap at which the iterations have converged. |
 | `IpmOptions::max_iters` | — | <B k="carry">200</B> | Interior-point iterations per run. `--max-iters` does not change it. |
 | `IpmOptions::max_correctors` | — | <B k="carry">4</B> | Gondzio centrality correctors per iteration, at most. |
@@ -76,7 +76,7 @@ TOML file you can load.
 | Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
 | `dual_phase1` | `lp.simplex.method.dual.phase1.use = "boundflip" \| "costshift"` | <B k="carry">BoundFlip</B> | How the dual reaches dual feasibility from a cold start. `boundflip` solves a synthetic-bound subproblem at the true costs — no cost shift to unwind. |
-| `phase1_strategy` | `lp.simplex.method.dual.phase1.strategy = "adaptive" \| "conservative"` | <B k="carry">Adaptive</B> | How soon a degenerate-grinding bound-flip loop abandons to the cost-shift fallback. `adaptive` = `max(ntot, 5000)`, `conservative` = `max(ntot, 20000)`. |
+| `phase1_strategy` | `lp.simplex.method.dual.phase1.boundflip.pace = "adaptive" \| "conservative"` | <B k="carry">Adaptive</B> | How soon a degenerate-grinding bound-flip loop abandons to the cost-shift fallback. `adaptive` = `max(ntot, 5000)`, `conservative` = `max(ntot, 20000)`. |
 
 [Full detail →](/lp/dual-simplex/phase-1/)
 
@@ -99,7 +99,7 @@ TOML file you can load.
 
 | Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `bound_flip` | `lp.simplex.method.dual.ratio_test.bound_flip = false` | <B k="carry">true</B> | The bound-flipping (long-step) ratio test: extend the dual step through boxed breakpoints instead of stopping at the first. Inert on models with no boxed columns. |
+| `bound_flip` | `lp.simplex.method.dual.ratio_test.long_step = false` | <B k="carry">true</B> | The bound-flipping (long-step) ratio test: extend the dual step through boxed breakpoints instead of stopping at the first. Inert on models with no boxed columns. |
 | `pivot_growth` | `lp.simplex.method.dual.ratio_test.pivot_growth = F` | <B k="off">None</B> | Harris-style relaxation: admit every breakpoint within a relative band of the minimum and enter the largest pivot among them. Disabled under the long step and under Bland. |
 
 [Full detail →](/lp/dual-simplex/ratio-test/)
@@ -109,7 +109,7 @@ TOML file you can load.
 | Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
 | `enabled` | `lp.simplex.method.dual.ratio_test.positive_edge` | <B k="carry">true</B> | Overlay a degeneracy-compatibility filter on the DSE leaving-row merit, breaking near-ties toward a productive (non-degenerate) step. |
-| `psi` | `lp.simplex.method.dual.ratio_test.positive_edge_psi = F` | <B k="carry">Some(0.5)</B> | The preference band. A compatible row wins when its merit clears `psi · best_incompatible`. Smaller is more aggressive; `psi ≥ 1` disables the preference. |
+| `psi` | `lp.simplex.method.dual.ratio_test.positive_edge = "F"` | <B k="carry">Some(0.5)</B> | The preference band. A compatible row wins when its merit clears `psi · best_incompatible`. Smaller is more aggressive; `psi ≥ 1` disables the preference. |
 
 [Full detail →](/lp/dual-simplex/positive-edge/)
 
@@ -125,14 +125,14 @@ TOML file you can load.
 
 | Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `ft_update_column_u` | `lp.simplex.factorization.update_column_u = false` | <B k="carry">true</B> <B k="identical">byte-identical</B> | Drop the leaving column from above-bump rows by walking the maintained column store instead of scanning every above-window row. |
-| `adj_guard_consumption` | `lp.simplex.factorization.adj_guard_consumption = false` | <B k="carry">true</B> <B k="identical">byte-identical</B> | Use the relaxed live-nnz patch guard for the adjacency store. **No-op unless `ft_update_column_u` is on** — the CLI rejects the orphan form loudly. |
+| `ft_update_column_u` | `lp.simplex.factorization.update.column_driven.enabled = false` | <B k="carry">true</B> <B k="identical">byte-identical</B> | Drop the leaving column from above-bump rows by walking the maintained column store instead of scanning every above-window row. |
+| `adj_guard_consumption` | `lp.simplex.factorization.update.column_driven.consumption_guard = false` | <B k="carry">true</B> <B k="identical">byte-identical</B> | Use the relaxed live-nnz patch guard for the adjacency store. **No-op unless `ft_update_column_u` is on** — the CLI rejects the orphan form loudly. |
 | `ftran_col_routing` | `lp.simplex.solves.ftran_col_routing = false` | <B k="carry">true</B> <B k="path">path change</B> | Route the entering-column FTRAN hyper-sparse vs dense on its own result-density estimate instead of always sweeping dense. |
 | `drift_check_alpha` | `lp.simplex.solves.drift_check_alpha = false` | <B k="carry">true</B> <B k="path">path change</B> | Use the scalar pivot cross-check (row-wise vs column-wise α) as the per-pivot drift signal instead of an `O(nnz B)` residual sweep. Dual-only. |
 | `chuzr_set` | `lp.simplex.method.dual.slipstream.candidate_set` | <B k="off">false</B> <B k="identical">byte-identical</B> | Scan a maintained candidate set of possibly-infeasible rows instead of sweeping all `m` rows per CHUZR. |
 | `u_back_colscatter` | `lp.simplex.factorization.u_back_colscatter` | <B k="off">false</B> <B k="path">path change</B> | Run the dense FTRAN U-back-solve as a column-elimination scatter instead of row dot-products. |
-| `ft_scheme_append` | `lp.simplex.factorization.update_scheme = "append"` | <B k="off">false</B> <B k="path">path change</B> | Use the append-style update scheme (delete, append the spike at the end of the pivot sequence, externalise the pivotal row as an eta) instead of bump retriangularization — zero U fill per update. |
-| `ft_scheme_packed` | `lp.simplex.factorization.update_scheme = "packed"` | <B k="carry">true</B> <B k="path">path change</B> | The shipped update scheme: the append scheme's update on a column-wise U packed once per refactorize, with the spike and the pivotal-row partial BTRAN reused from the solves that computed them. `lp.simplex.factorization.update_scheme = "carry"` selects bump retriangularization, the previous default. |
+| `ft_scheme_append` | `lp.simplex.factorization.update.scheme = "append"` | <B k="off">false</B> <B k="path">path change</B> | Use the append-style update scheme (delete, append the spike at the end of the pivot sequence, externalise the pivotal row as an eta) instead of bump retriangularization — zero U fill per update. |
+| `ft_scheme_packed` | `lp.simplex.factorization.update.scheme = "packed"` | <B k="carry">true</B> <B k="path">path change</B> | The shipped update scheme: the append scheme's update on a column-wise U packed once per refactorize, with the spike and the pivotal-row partial BTRAN reused from the solves that computed them. `lp.simplex.factorization.update.scheme = "carry"` selects bump retriangularization, the previous default. |
 
 ## Factorization — basis setters
 
@@ -142,11 +142,11 @@ matching CLI flags).
 | Setting | CLI flag | Default | What it does |
 | --- | --- | --- | --- |
 | Markowitz search | `lp.simplex.factorization.markowitz_limit = N \| "exact"` | <B k="carry">8</B> | Cap the Markowitz pivot-candidate scan at `N` candidates, or run the exact bucketed search. |
-| Eta budget | `lp.simplex.factorization.eta_budget = K` | <B k="carry">200</B> | Accumulated update count that forces a from-scratch rebuild. |
-| Refactorize clock | `lp.simplex.factorization.refactor_clock = A \| "off"` | <B k="carry">2.0</B> | Rebuild when accumulated eta fill exceeds `A × base fill`. Work units, not wall time — deterministic and `O(1)` per pivot. |
+| Eta budget | `lp.simplex.factorization.rebuild.eta_budget = K` | <B k="carry">200</B> | Accumulated update count that forces a from-scratch rebuild. |
+| Refactorize clock | `lp.simplex.factorization.rebuild.fill_clock = A \| "off"` | <B k="carry">2.0</B> | Rebuild when accumulated eta fill exceeds `A × base fill`. Work units, not wall time — deterministic and `O(1)` per pivot. |
 | INVERT backend | `lp.simplex.factorization.use = "bump" \| "markowitz" \| "flat_csc"` | <B k="carry">bump</B> | Which from-scratch factorization kernel runs. |
 | BTRAN cost model | `lp.simplex.solves.btran_cost_model` | <B k="off">off</B> <B k="path">path change</B> | Route each BTRAN sparse-vs-dense by a per-call cost estimate instead of a fixed density threshold. |
-| Batched DSE recompute | `lp.simplex.method.dual.pricing.steepest.recompute_batched = false` | <B k="carry">on</B> <B k="path">path change</B> | Recompute the whole edge-weight vector through a blocked row-norms kernel instead of `m` per-row BTRANs. On in **both** the library and the CLI — the flip shipped to the two together. |
+| Batched DSE recompute | `lp.simplex.method.dual.pricing.steepest.recompute = "per_row"` | <B k="carry">on</B> <B k="path">path change</B> | Recompute the whole edge-weight vector through a blocked row-norms kernel instead of `m` per-row BTRANs. On in **both** the library and the CLI — the flip shipped to the two together. |
 | DSE batch tile | `lp.simplex.method.dual.pricing.steepest.batch_tile = N` | <B k="carry">32</B> | Lanes per blocked pass. Dispatched over {4, 8, 16, 32, 64}; the answer is tile-width-invariant. |
 
 [Full detail →](/lp/factorization/) · [Pivot search](/lp/factorization/pivot-search/) · [Rebuild](/lp/factorization/rebuild/) · [Updates](/lp/factorization/updates/) · [Solves](/lp/factorization/solves/)
@@ -159,11 +159,11 @@ explicit setting beats that in both directions, and a pin on the knob a route *d
 
 | Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `adaptive_dse_batch` | `lp.simplex.adaptive.dse_batch` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the batched vs per-row DSE recompute per instance from a compiled-in fitted tree. `None` takes the compiled default; `Some(_)` pins it. The decision surfaces as `stats.adaptive.dse_batch`. |
-| `adaptive_refactor_clock` | `lp.simplex.adaptive.refactor_clock` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the synthetic refactorize clock's α per instance — the shipped constant, an eager arm, or the clock disarmed. Surfaces as `stats.adaptive.refactor_clock`. |
-| `adaptive_compound` | `lp.simplex.adaptive.compound` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the compound pricing arm per instance from the presolved model's shape. It decides an `Options` member rather than a basis hint, so a routed solve runs against an amended copy. Surfaces as `stats.adaptive.compound`; a pin on `lp.simplex.method.dual.pricing.use` outranks it. |
-| `adaptive_dualize` | `lp.simplex.adaptive.dualize` | <B k="off">`None`</B> <B k="path">path change</B> | Decide per instance whether to solve the model as given or its LP dual. Surfaces as `stats.adaptive.dualize`; a pin on `lp.simplex.dualize` outranks it. |
-| `adaptive_ft_chain` | `lp.simplex.adaptive.ft_chain` | <B k="off">`None`</B> <B k="path">path change</B> | Decide the update-scheme chain — the clock's α together with the eta scheme — per instance. Armed beside `adaptive_refactor_clock`, THIS route's α is the one that lands, because it is applied after. Surfaces as `stats.adaptive.ft_chain`. |
+| `adaptive_dse_batch` | `lp.simplex.method.dual.pricing.steepest.recompute = "auto"` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the batched vs per-row DSE recompute per instance from a compiled-in fitted tree. `None` takes the compiled default; `Some(_)` pins it. The decision surfaces as `stats.adaptive.dse_batch`. |
+| `adaptive_refactor_clock` | `lp.simplex.factorization.rebuild.fill_clock = "auto"` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the synthetic refactorize clock's α per instance — the shipped constant, an eager arm, or the clock disarmed. Surfaces as `stats.adaptive.refactor_clock`. |
+| `adaptive_compound` | `lp.simplex.method.dual.pricing.use = "auto"` | <B k="off">`None`</B> <B k="path">path change</B> | Pick the compound pricing arm per instance from the presolved model's shape. It decides an `Options` member rather than a basis hint, so a routed solve runs against an amended copy. Surfaces as `stats.adaptive.compound`; a pin on `lp.simplex.method.dual.pricing.use` outranks it. |
+| `adaptive_dualize` | `lp.simplex.dualize.mode = "auto"` | <B k="off">`None`</B> <B k="path">path change</B> | Decide per instance whether to solve the model as given or its LP dual. Surfaces as `stats.adaptive.dualize`; a pin on `lp.simplex.dualize.mode` outranks it. |
+| `adaptive_ft_chain` | `lp.simplex.factorization.update.scheme = "auto"` | <B k="off">`None`</B> <B k="path">path change</B> | Decide the update-scheme chain — the clock's α together with the eta scheme — per instance. Armed beside `adaptive_refactor_clock`, THIS route's α is the one that lands, because it is applied after. Surfaces as `stats.adaptive.ft_chain`. |
 
 [Full detail →](/lp/adaptive/)
 
@@ -172,17 +172,17 @@ explicit setting beats that in both directions, and a pin on the knob a route *d
 | Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
 | `presolve` | `lp.simplex.presolve.mode = "on" \| "off" \| "auto"` | <B k="carry">On</B> | Whether presolve runs. `auto` gates on a row-count threshold of 2 000 (the historical regime). |
-| *(presolver config)* | `lp.simplex.presolve.strict` | <B k="off">false</B> | Force the conservative doubleton-only reduction, ignoring the aggressive shipped configuration. |
-| `aggregator` | `lp.simplex.presolve.aggregator` | <B k="carry">true</B> | The longer aggregator / free-column equality substitution. |
-| `fill.cap` | `lp.simplex.presolve.fill_cap = N` | <B k="carry">10</B> | Maximum *net* new nonzeros a substitution may add matrix-wide. Strict mode is `0`; `5` was the previous default. |
-| `fill.max_row_fill` | `lp.simplex.presolve.row_fill = N` | <B k="carry">uncapped</B> | Maximum new nonzeros a substitution may add to any single row. The shipped configuration sets none; `20` was the previous default, strict mode is `1`. |
-| `fill.doubleton_uncapped` | `lp.simplex.presolve.doubleton_capped` | <B k="carry">true</B> | Doubleton substitutions are exempt from the matrix-wide net-fill cap. `lp.simplex.presolve.doubleton_capped` puts them back under it, which was the previous default. |
+| *(presolver config)* | `lp.simplex.presolve.mode = "strict"` | <B k="off">false</B> | Force the conservative doubleton-only reduction, ignoring the aggressive shipped configuration. |
+| `aggregator` | `lp.simplex.presolve.aggregator.enabled` | <B k="carry">true</B> | The longer aggregator / free-column equality substitution. |
+| `fill.cap` | `lp.simplex.presolve.aggregator.fill_cap = N` | <B k="carry">10</B> | Maximum *net* new nonzeros a substitution may add matrix-wide. Strict mode is `0`; `5` was the previous default. |
+| `fill.max_row_fill` | `lp.simplex.presolve.aggregator.row_fill = N` | <B k="carry">uncapped</B> | Maximum new nonzeros a substitution may add to any single row. The shipped configuration sets none; `20` was the previous default, strict mode is `1`. |
+| `fill.doubleton_uncapped` | `lp.simplex.presolve.doubleton_fill_cap = true` | <B k="carry">true</B> | Doubleton substitutions are exempt from the matrix-wide net-fill cap. `lp.simplex.presolve.doubleton_fill_cap = true` puts them back under it, which was the previous default. |
 | `multi_substitution` | `lp.simplex.presolve.multi_sub` | <B k="carry">true</B> | Apply every eligible equality substitution per pass instead of one, collapsing the pass count. |
-| `aggregator_row_gate` | `lp.simplex.presolve.agg_gate = F` | <B k="off">None</B> | Not armed. When set, keeps the aggressive reduction only if its total row-reduction fraction clears `F`; `0.20` was the previous default. |
+| `aggregator_row_gate` | `lp.simplex.presolve.aggregator.gate = F` | <B k="off">None</B> | Not armed. When set, keeps the aggressive reduction only if its total row-reduction fraction clears `F`; `0.20` was the previous default. |
 | `drain_cursor` | `lp.simplex.presolve.drain = "cursor" \| "rescan"` | <B k="carry">cursor</B> | Resume the substitution drain at the last substituted row instead of rescanning from row 0. |
-| `revert_multi_sub` | `lp.simplex.presolve.revert_sub = "multi" \| "single"` | <B k="carry">multi</B> | Let the gate's revert arm inherit the multi-substitution drain instead of one substitution per pass. |
+| `revert_multi_sub` | `lp.simplex.presolve.aggregator.revert_sub = "multi" \| "single"` | <B k="carry">multi</B> | Let the gate's revert arm inherit the multi-substitution drain instead of one substitution per pass. |
 | `parallel_rows` | `lp.simplex.presolve.parallel_rows = "on" \| "off"` | <B k="carry">on</B> | Merge rows with identical support and proportional coefficients by bound intersection, not just equality pairs. |
-| `implied_width_bar` | `lp.simplex.presolve.implied_width_bar = W` | <B k="off">None</B> | Suppress materialising a propagation-derived bound that would leave a box wider than `W` on a previously one-sided column. |
+| `implied_width_bar` | `lp.simplex.presolve.implied.width_bar = W` | <B k="off">None</B> | Suppress materialising a propagation-derived bound that would leave a box wider than `W` on a previously one-sided column. |
 
 [Full detail →](/lp/presolve/) · [Fill](/lp/presolve/fill/) · [Aggregator](/lp/presolve/aggregator/) · [Footprint](/lp/presolve/footprint/)
 
@@ -200,7 +200,7 @@ explicit setting beats that in both directions, and a pin on the knob a route *d
 | --- | --- | --- | --- |
 | `start_crash` | `lp.simplex.method.primal.start_crash` | <B k="off">false</B> | Replace the all-logical starting basis with a structural crash basis (network spanning forest + singleton cascade). **Primal driver only**; the dual ignores it. |
 | `primal_ratio_test` | `lp.simplex.method.primal.ratio_test` | <B k="carry">harris</B> | The ratio test of the primal loops, under either driver: the dual hands its basis to the primal for a cleanup once it has concluded. `harris` takes the largest pivot among the rows that block within the feasibility tolerance of the first; `standard` takes the exact minimum ratio. |
-| `node_shape_select` | `lp.simplex.node_shape_select` | <B k="off">false</B> | Scan the model for network-likeness and route it to primal + crash, everything else to the default dual configuration. When on it **overrides** `lp.simplex.method.use` / `lp.simplex.method.primal.start_crash` per instance. |
+| `node_shape_select` | `lp.simplex.method.use = "by_shape"` | <B k="off">false</B> | Scan the model for network-likeness and route it to primal + crash, everything else to the default dual configuration. When on it **overrides** `lp.simplex.method.use` / `lp.simplex.method.primal.start_crash` per instance. |
 
 [Full detail →](/lp/routing/)
 

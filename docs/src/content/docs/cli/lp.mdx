@@ -67,8 +67,7 @@ lists every setting with its values and default, and each part has a guide:
 | `[lp.simplex.method.dual.slipstream]`, `[lp.simplex.method.dual.row_choice]` | The leaving-row choice's data structures | [Dual simplex](/lp/dual-simplex/) |
 | `[lp.simplex.factorization]`, `[lp.simplex.solves]` | The basis factorization, its update, and the triangular solves | [Factorization](/lp/factorization/) |
 | `[lp.simplex.resync]` | When the basic solution is recomputed from scratch | [Limits & tolerances](/lp/limits/) |
-| `[lp.simplex.adaptive]` | Instance-adaptive routes | [Adaptive routes](/lp/adaptive/) |
-| `[lp.simplex.warm_start]` | How `--dive` re-solves each node | [Dual simplex](/lp/dual-simplex/) |
+| `[lp.simplex.dive]` | How `--dive` re-solves each node | [Dual simplex](/lp/dual-simplex/) |
 
 Most settings exist to compare one solver configuration against another. A switch that is on by
 default can be set to `false`, because that is the only way to run the configuration the default
@@ -76,13 +75,13 @@ replaced.
 
 <Aside type="danger" title="Some combinations are rejected">
 ```console
-$ einheit lp m.mps --set lp.simplex.factorization.adj_guard_consumption=true --set lp.simplex.factorization.update_column_u=false
-einheit lp: lp.simplex.factorization.adj_guard_consumption requires lp.simplex.factorization.update_column_u — …
+$ einheit lp m.mps --set lp.simplex.factorization.update.column_driven.consumption_guard=true --set lp.simplex.factorization.update.column_driven.enabled=false
+einheit lp: lp.simplex.factorization.update.column_driven.consumption_guard requires lp.simplex.factorization.update.column_driven.enabled — …
 ```
 A guard that is inert without the mechanism it is tuned for is refused rather than accepted.
 Accepting it would let a benchmark enable the guard alone and measure the default against itself.
-`lp.simplex.factorization.u_anchor` without `lp.simplex.factorization.update_column_u`, `--dive` with
-`lp.simplex.dualize = "on"`, and `--dive` without `lp.simplex.presolve.mode = "off"` and the dual driver are
+`lp.simplex.factorization.update.column_driven.anchor` without `lp.simplex.factorization.update.column_driven.enabled`, `--dive` with
+`lp.simplex.dualize.mode = "on"`, and `--dive` without `lp.simplex.presolve.mode = "off"` and the dual driver are
 refused for the same reason.
 </Aside>
 
@@ -112,7 +111,7 @@ $ einheit lp model.mps --set lp.simplex.presolve.mode=off --set lp.simplex.scali
 $ einheit lp model.mps --set lp.simplex.method.use=primal --set lp.simplex.method.primal.pricing.use=devex
 
 # The dual simplex without steepest edge or the long-step ratio test.
-$ einheit lp model.mps --set lp.simplex.method.dual.pricing.use=dantzig --set lp.simplex.method.dual.ratio_test.bound_flip=false
+$ einheit lp model.mps --set lp.simplex.method.dual.pricing.use=dantzig --set lp.simplex.method.dual.ratio_test.long_step=false
 
 # A saved configuration, printed from the settings it should hold.
 $ einheit config --set lp.simplex.presolve.mode=off --set lp.simplex.method.dual.pricing.use=devex > devex.toml

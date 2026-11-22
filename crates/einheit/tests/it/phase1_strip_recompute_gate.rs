@@ -1,6 +1,6 @@
 //! **Phase 1 recomputes its reduced costs after it strips — correctness gate.**
 //!
-//! [`Options::phase1_strip_recompute`] (setting `lp.simplex.method.dual.phase1.strip_recompute`) marks the
+//! [`Options::phase1_strip_recompute`] (setting `lp.simplex.method.dual.phase1.costshift.strip_recompute`) marks the
 //! maintained reduced costs stale when the bound-flip phase 1 strips a cost shift while they are
 //! marked valid, so the loop that re-enters next (the following round, or the true-bounds phase 2
 //! after an unperturbed handoff) recomputes them from scratch instead of pricing on the reduced

@@ -820,7 +820,7 @@ impl FlatLists {
 /// racing seam for the per-pivot basis update, selected at construction and fixed for the solve.
 ///
 /// - [`Carry`](FtScheme::Carry) (a raw `SparseLu`'s construction default;
-///   `lp.simplex.factorization.update_scheme = "carry"` at the solver level): the bump
+///   `lp.simplex.factorization.update.scheme = "carry"` at the solver level): the bump
 ///   retriangularization ([`ft_update`](SparseLu::ft_update)) — cyclic `[s, t]` column permutation,
 ///   single-row elimination, row-eta file, `u_perm` frame reconciliation. Its updates inject
 ///   chain-monotone U fill.
@@ -839,7 +839,7 @@ impl FlatLists {
 ///   `Append`; see the `packed` module. **The shipped default** at the `Options` level since
 ///   ADR 0074 (the packed FT-update scheme is the shipped default);
 ///   a raw `SparseLu` still constructs as `Carry` and is switched by `set_ft_scheme_packed`.
-// - [`Carry`](FtScheme::Carry) (a raw `SparseLu`'s construction default; `lp.simplex.factorization.update_scheme = "carry"`
+// - [`Carry`](FtScheme::Carry) (a raw `SparseLu`'s construction default; `lp.simplex.factorization.update.scheme = "carry"`
 //   at the solver level): the bump retriangularization
 //   ([`ft_update`](SparseLu::ft_update)) — cyclic `[s, t]` column permutation, single-row
 //   elimination, row-eta file, `u_perm` frame reconciliation. Its updates inject the
@@ -869,6 +869,43 @@ enum FtScheme {
 /// The solves skip it; positions are append-only, so no live index ever equals it (`m + updates ≪
 /// u32::MAX`).
 const AP_TOMBSTONE: u32 = u32::MAX;
+
+/// The settings a factorization built by [`SparseLu::new`] runs with ([`SparseLu::shipped`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ShippedSettings {
+    /// The Markowitz pivot search's candidate cap; `None` is the exact search.
+    pub(crate) search_limit: Option<usize>,
+    /// The count of basis updates that forces a rebuild.
+    pub(crate) eta_budget: usize,
+    /// The result density below which a forward solve is routed hyper-sparse.
+    pub(crate) hyper_ftran: f64,
+    /// The result density below which a backward solve is routed hyper-sparse.
+    pub(crate) hyper_btran: f64,
+    /// The adjacency guard's ratio, numerator and denominator.
+    pub(crate) adj_guard: (usize, usize),
+    /// The growth factor of a relocated row of U.
+    pub(crate) u_row_growth: u32,
+    /// Whether the update reuses the entering solve's intermediate result.
+    pub(crate) spike_reuse: bool,
+    /// The refactorization clock's fill factor; `None` is the disarmed clock.
+    pub(crate) refactor_clock: Option<f64>,
+    /// Whether a sparse solve orders its reached set by a mark walk.
+    pub(crate) mark_walk: bool,
+    /// Whether a sparse solve's reachability search runs in place.
+    pub(crate) reach_in_place: bool,
+    /// Whether a sparse solve's legs run in the order their nodes are reached.
+    pub(crate) key_order: bool,
+    /// Whether the factorization is built in a single pass.
+    pub(crate) invert_single_pass: bool,
+    /// Whether the factorization keeps its working storage between rebuilds.
+    pub(crate) invert_persist: bool,
+    /// Whether a dense forward solve touches only the entries that carry a value.
+    pub(crate) dense_lean: bool,
+    /// Whether the elimination's column statistics are repaired column-wise.
+    pub(crate) invert_col_repair: bool,
+    /// The right-hand sides per pass of the blocked weight recompute.
+    pub(crate) dse_batch_tile: usize,
+}
 
 /// Sparse LU factorization of the basis with a product-form update file.
 ///
@@ -1190,14 +1227,14 @@ pub struct SparseLu {
     /// reuse the update redoes the L solve and the eta pass from the raw column. **Default `true`
     /// since
     /// ADR 0030 (the FT update reuses the entering FTRAN's intermediate instead of recomputing it)**;
-    /// results are bit-identical. `lp.simplex.factorization.spike_reuse = false` restores the
+    /// results are bit-identical. `lp.simplex.factorization.spike.reuse = false` restores the
     /// recompute.
     // **Reuse the entering FTRAN's pre-U intermediate in the FT update.** The update needs
     // `R^-1 L^-1 P a_q`, which the entering FTRAN has already computed on its way to `B^-1 a_q`;
     // the carry throws it away and redoes the L solve and the eta pass from the raw column. HiGHS
     // never does: the FT update receives `aq` already solved. **Default `true` since ADR 0030 (the FT update reuses the entering FTRAN's intermediate instead of recomputing it)** —
     // promoted on a verified Sprint 0.9777 / Cruise 0.9850, every leg winning, results
-    // bit-identical. `lp.simplex.factorization.spike_reuse = false` restores the recompute.
+    // bit-identical. `lp.simplex.factorization.spike.reuse = false` restores the recompute.
     ft_spike_reuse: bool,
     /// The stashed intermediate, and whether it is live. `armed` is set by
     /// [`Basis::arm_spike_stash`] before the entering solve; the dense FTRAN consumes the arm,
@@ -1939,7 +1976,7 @@ pub struct SparseLu {
     /// xor of its live rows and reads the column store as its adjacency. Handed to the kernel on
     /// every refactorize. **Default `true`** —
     /// ADR 0096 (the inversion builds its working set in one pass and keeps it across inverts).
-    /// `lp.simplex.factorization.invert_single_pass = false` /
+    /// `lp.simplex.factorization.invert.single_pass = false` /
     /// [`set_invert_single_pass`](Self::set_invert_single_pass) restores the callback build.
     // **seam — the inversion's single-pass build** (the bump kernel's; see its doc): the
     // flat build reads the basis columns' stored runs, the peel finds a column singleton's
@@ -1947,19 +1984,19 @@ pub struct SparseLu {
     // the kernel on every refactorize. **Default `true`** — ADR 0096 (the inversion builds its
     // working set in one pass and keeps it across inverts): promoted 2026-09-14 on a Tempo
     // cross-section of 0.9964 at identical pivot paths on 39/39 cells.
-    // `lp.simplex.factorization.invert_single_pass = false` / [`set_invert_single_pass`](Self::set_invert_single_pass)
+    // `lp.simplex.factorization.invert.single_pass = false` / [`set_invert_single_pass`](Self::set_invert_single_pass)
     // reaches the callback build.
     invert_single_pass: std::cell::Cell<bool>,
     /// **seam — the inversion's working set persists across inverts** (the bump kernel's; see its
     /// doc): sized in place instead of allocated, first-touched and freed per call. **Default
     /// `true`** —
     /// ADR 0096 (the inversion builds its working set in one pass and keeps it across inverts),
-    /// together with the single-pass build. `lp.simplex.factorization.invert_persist = false` /
+    /// together with the single-pass build. `lp.simplex.factorization.invert.persist = false` /
     /// [`set_invert_persist`](Self::set_invert_persist) restores the per-call allocation.
     // **seam — the inversion's working set persists across inverts** (the bump kernel's; see
     // its doc): sized in place instead of allocated, first-touched and freed per call.
     // **Default `true`** — ADR 0096 (the inversion builds its working set in one pass and keeps
-    // it across inverts), promoted with the single-pass build. `lp.simplex.factorization.invert_persist = false` /
+    // it across inverts), promoted with the single-pass build. `lp.simplex.factorization.invert.persist = false` /
     // [`set_invert_persist`](Self::set_invert_persist) reaches the per-call allocation.
     invert_persist: std::cell::Cell<bool>,
     /// **seam — the elimination's column-statistics repair reads the live column mirror** (the bump
@@ -1967,7 +2004,7 @@ pub struct SparseLu {
     /// `O(count)`, instead of every row flag and every live row per dirty step (the row walk).
     /// **Default `true`** —
     /// ADR 0098 (the elimination's column-statistics repair walks the dirty columns' adjacency);
-    /// the results are bit-identical to the row walk. `lp.simplex.factorization.invert_col_repair =
+    /// the results are bit-identical to the row walk. `lp.simplex.factorization.invert.col_repair =
     /// false` / [`set_invert_col_repair`](Self::set_invert_col_repair) restores the row walk.
     // **seam — the elimination's column-statistics repair reads the live column mirror** (the
     // bump kernel's `ColMirror`; see its doc): a dirty column's max from its own contiguous
@@ -1976,7 +2013,7 @@ pub struct SparseLu {
     // was 73–89 % of every dense-basis rebuild). **Default `true`** — ADR 0098 (the
     // elimination's column-statistics repair walks the dirty columns' adjacency): promoted
     // 2026-09-14 on a Tempo cross-section of 0.9945 at identical pivot paths on 39/39 cells; the
-    // live mirror keeps the seam's bits. `lp.simplex.factorization.invert_col_repair = false` /
+    // live mirror keeps the seam's bits. `lp.simplex.factorization.invert.col_repair = false` /
     // [`set_invert_col_repair`](Self::set_invert_col_repair) reaches the row walk.
     invert_col_repair: std::cell::Cell<bool>,
     /// **seam — the dense FTRAN touches only what carries a value** (`pk_lu_ftran`): the `L`
@@ -3058,6 +3095,31 @@ impl SparseLu {
     #[must_use]
     pub fn new(m: usize) -> Self {
         Self::with_eta_budget(m, DEFAULT_ETA_BUDGET)
+    }
+
+    /// What a factorization built by [`new`](Self::new) runs, read by the command line so that
+    /// `einheit config` prints the shipped value of each factorization setting instead of a
+    /// second copy of it.
+    pub(crate) fn shipped() -> ShippedSettings {
+        let lu = Self::new(0);
+        ShippedSettings {
+            search_limit: lu.search_limit,
+            eta_budget: lu.eta_budget.get(),
+            hyper_ftran: lu.hyper_ftran,
+            hyper_btran: lu.hyper_btran,
+            adj_guard: (lu.adj_guard_num, lu.adj_guard_den),
+            u_row_growth: lu.u_rows.growth,
+            spike_reuse: lu.ft_spike_reuse,
+            refactor_clock: lu.refactor_clock_alpha.get(),
+            mark_walk: lu.solve_mark_walk.get(),
+            reach_in_place: lu.solve_reach_in_place.get(),
+            key_order: lu.solve_key_order.get(),
+            invert_single_pass: lu.invert_single_pass.get(),
+            invert_persist: lu.invert_persist.get(),
+            dense_lean: lu.dense_solve_lean.get(),
+            invert_col_repair: lu.invert_col_repair.get(),
+            dse_batch_tile: lu.dse_batch_tile.get(),
+        }
     }
 
     /// A factorization sized for `m` rows with an explicit eta-budget backstop `k` (the count cap

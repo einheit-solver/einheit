@@ -48,15 +48,15 @@ Byte-identical to the sweep: same predicate, same floats, same ascending order a
 same strict-`>` argmax. The only question is whether `O(touched)` maintenance beats the
 `O(m − |set|)` scan saving. `stats.chuzr_set_scans` is the non-vacuity counter.
 
-## Batched DSE recompute <B k="carry">on</B> · `lp.simplex.method.dual.pricing.steepest.recompute_batched = false` <B k="path">path change</B>
+## Batched DSE recompute <B k="carry">on</B> · `lp.simplex.method.dual.pricing.steepest.recompute = "per_row"` <B k="path">path change</B>
 
 Compute the whole edge-weight vector through a blocked `B⁻ᵀ` row-norms kernel (one factor stream per
 tile) instead of `m` separate per-row BTRANs. Both the library (`SparseLu`) and the CLI default this
 **on** — the flip shipped to both sides together, so an embedded solve and an `einheit lp` solve run
-the same kernel. `lp.simplex.method.dual.pricing.steepest.recompute_batched = false` (or `basis.set_dse_recompute_batched(false)`) restores
+the same kernel. `lp.simplex.method.dual.pricing.steepest.recompute = "per_row"` (or `basis.set_dse_recompute_batched(false)`) restores
 the per-row recompute.
 
-## Instance-adaptive DSE recompute <B k="off">off</B> · `lp.simplex.adaptive.dse_batch` <B k="path">path change</B>
+## Instance-adaptive DSE recompute <B k="off">off</B> · `lp.simplex.method.dual.pricing.steepest.recompute = "auto"` <B k="path">path change</B>
 
 Choose the batched kernel or the per-row recompute **per instance**, from the solve-time model dimensions
 (rows, cols, nonzeros, density), using a decision tree fitted offline on a synthetic corpus and

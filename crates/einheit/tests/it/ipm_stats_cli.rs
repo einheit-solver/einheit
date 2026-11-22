@@ -23,7 +23,7 @@ fn ipm_stats_with(fixture: &str, sets: &[&str]) -> String {
         .arg(fixture_path(fixture))
         .arg("--stats")
         .arg("--set")
-        .arg("lp.ipm.enabled=true");
+        .arg("lp.use=ipm");
     for s in sets {
         cmd.arg("--set").arg(s);
     }
@@ -68,14 +68,8 @@ fn stats_name_the_crossover_arm_that_won() {
         matches!(stat(&stdout, "ipm.crossover_winner"), "push" | "guess"),
         "{stdout}"
     );
-    let guess_only = ipm_stats_with(
-        "afiro.mps",
-        &[
-            "lp.ipm.crossover_complementary=false",
-            "lp.ipm.crossover_push=false",
-        ],
-    );
+    let guess_only = ipm_stats_with("afiro.mps", &["lp.ipm.crossover.mode=guess"]);
     assert_eq!(stat(&guess_only, "ipm.crossover_winner"), "guess");
-    let none = ipm_stats_with("afiro.mps", &["lp.ipm.crossover=false"]);
+    let none = ipm_stats_with("afiro.mps", &["lp.ipm.crossover.mode=off"]);
     assert_eq!(stat(&none, "ipm.crossover_winner"), "none");
 }

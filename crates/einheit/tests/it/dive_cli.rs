@@ -237,7 +237,7 @@ fn a_malformed_or_missing_dive_file_exits_non_zero() {
 #[test]
 fn the_persistent_handle_replays_the_chain_without_a_factorize_per_node() {
     // Through the persistent handle every child is warm-started from the basis the handle
-    // already holds, so no re-solve factorizes at entry. `lp.simplex.warm_start.handle = false`
+    // already holds, so no re-solve factorizes at entry. `lp.simplex.dive.handle = false`
     // is the stateless control. Same statuses and
     // objectives on both, and the observable that separates them — the second node's
     // `refactorizes` — reads 0 on the handle against the stateless entry's one.
@@ -249,7 +249,7 @@ fn the_persistent_handle_replays_the_chain_without_a_factorize_per_node() {
         "--dive",
         path,
         "--set",
-        "lp.simplex.warm_start.handle=false",
+        "lp.simplex.dive.handle=false",
     ]);
     assert!(ok, "stateless replay failed:\n{plain}\n{err}");
     let (ok, warm, err) = run(&[
@@ -258,7 +258,7 @@ fn the_persistent_handle_replays_the_chain_without_a_factorize_per_node() {
         "--dive",
         path,
         "--set",
-        "lp.simplex.warm_start.handle=true",
+        "lp.simplex.dive.handle=true",
     ]);
     assert!(ok, "handle replay failed:\n{warm}\n{err}");
 
@@ -308,7 +308,7 @@ fn the_child_pricer_option_is_honoured_and_reported_per_node() {
         "--dive",
         path,
         "--set",
-        "lp.simplex.warm_start.edge_weight=inherit",
+        "lp.simplex.dive.edge_weight=inherit",
     ]);
     assert!(ok, "replay failed:\n{inherit}\n{err}");
     assert_eq!(
@@ -322,7 +322,7 @@ fn the_child_pricer_option_is_honoured_and_reported_per_node() {
         "--dive",
         path,
         "--set",
-        "lp.simplex.warm_start.edge_weight=devex",
+        "lp.simplex.dive.edge_weight=devex",
     ]);
     assert!(ok, "devex replay failed:\n{devex}\n{err}");
     assert_eq!(
@@ -342,7 +342,7 @@ fn the_child_pricer_option_is_honoured_and_reported_per_node() {
         "--dive",
         path,
         "--set",
-        "lp.simplex.warm_start.edge_weight=bogus",
+        "lp.simplex.dive.edge_weight=bogus",
     ]);
     assert!(!ok, "an unknown pricer must be refused; stderr:\n{err}");
 }

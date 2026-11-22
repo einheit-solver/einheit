@@ -424,13 +424,13 @@ fn a_setting_of_an_unselected_component_is_refused() {
         "--set",
         "lp.simplex.method.use=primal",
         "--set",
-        "lp.simplex.method.dual.ratio_test.bound_flip=false",
+        "lp.simplex.method.dual.ratio_test.long_step=false",
     ]);
     assert_eq!(out.status.code(), Some(2));
     let err = text(&out.stderr);
     assert!(
         err.contains(
-            "`lp.simplex.method.dual.ratio_test.bound_flip` is a setting of `dual`, and \
+            "`lp.simplex.method.dual.ratio_test.long_step` is a setting of `dual`, and \
              `lp.simplex.method.use` selects `primal`"
         ),
         "{err}"
@@ -445,7 +445,7 @@ fn einheit_config_prints_the_settings() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let toml = text(&out.stdout);
     for table in [
-        "[lp.simplex]",
+        "[lp.simplex.dualize]",
         "[lp.simplex.method]",
         "[lp.simplex.presolve]",
         "[lp.simplex.method.dual.pricing.steepest]",
@@ -561,7 +561,7 @@ fn a_former_flag_is_refused_with_its_setting() {
         ),
         (
             vec!["--dse-abandon"],
-            "pass `--set lp.simplex.method.dual.pricing.steepest.abandon=true`",
+            "pass `--set lp.simplex.method.dual.pricing.steepest.fallback=VALUE`",
         ),
     ] {
         let mut args = vec!["lp", afiro.to_str().unwrap()];

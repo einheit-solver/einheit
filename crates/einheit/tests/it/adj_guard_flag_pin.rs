@@ -1,9 +1,9 @@
-//! **flag-pinning — the consumption-aware guard must not be silently inert.** The relaxed patch
-//! guard (`lp.simplex.factorization.adj_guard_consumption`) is tuned for the Commit B column-driven delete
-//! (`lp.simplex.factorization.update_column_u`), the every-update consumer; it is a no-op without it. A *silently* inert
-//! flag is the exact flag-pinning trap: a future ABBA passes the guard alone and measures
-//! carry-vs-carry ≈ 1.00×. So the CLI **rejects** the orphan form loudly (non-zero exit), and this
-//! test pins that on the real binary — plus that the valid paired form is accepted.
+//! **flag-pinning — a part of the column-driven update must not be silently inert.** The relaxed
+//! patch guard (`…update.column_driven.consumption_guard`) and the anchored store
+//! (`…update.column_driven.anchor`) are parts of the column-driven delete
+//! (`…update.column_driven.enabled`) and do nothing without it. A part named on with the update off
+//! is the flag-pinning trap: an ABBA would measure carry-vs-carry ≈ 1.00×. So the CLI rejects that
+//! form loudly, while the update off alone turns its parts off with it.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -29,50 +29,46 @@ fn run_lp(args: &[&str]) -> std::process::Output {
         .unwrap_or_else(|e| panic!("failed to run {bin}: {e}"))
 }
 
-/// **The orphan form is rejected.** The guard on with the delete off must exit non-zero with a message
-/// naming the missing flag — never a silent success a future ABBA could mistake for a carry-vs-carry
-/// wash. Post-flip (ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default), both default ON) the orphan is reached by turning the delete off while
-/// the guard stays default-on: `lp.simplex.factorization.update_column_u = false` alone. This is exactly the mistake the
-/// flag-pinning rule guards against once the default carries both flags.
+/// **A part named on without the update is rejected.** The guard or the anchored store set on with
+/// the column-driven update off must exit non-zero with a message naming the update — never a
+/// silent success a future ABBA could mistake for a carry-vs-carry wash.
 #[test]
-fn orphan_adj_guard_consumption_is_rejected() {
-    let out = run_lp(&["--set", "lp.simplex.factorization.update_column_u=false"]);
-    assert!(
-        !out.status.success(),
-        "--set lp.simplex.factorization.update_column_u=false alone (guard still default-on) must exit non-zero — the guard is \
-         inert without --set lp.simplex.factorization.update_column_u=true"
-    );
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("lp.simplex.factorization.update_column_u"),
-        "the rejection must name the required flag; got stderr:\n{stderr}"
-    );
+fn a_part_named_on_without_the_update_is_rejected() {
+    for part in ["consumption_guard", "anchor"] {
+        let on = format!("lp.simplex.factorization.update.column_driven.{part}=true");
+        let out = run_lp(&[
+            "--set",
+            "lp.simplex.factorization.update.column_driven.enabled=false",
+            "--set",
+            &on,
+        ]);
+        assert!(
+            !out.status.success(),
+            "{on} beside enabled=false must exit non-zero: the part does nothing without the update"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("lp.simplex.factorization.update.column_driven"),
+            "the rejection must name the update; got stderr:\n{stderr}"
+        );
+    }
 }
 
-/// **Both valid directions are accepted.** The paired race config (both explicit on) and the old carry
-/// (all explicit off) must each solve, not trip the orphan guard — the old A-arm stays reachable
-/// post-flip (default-flip-drift-trap-16).
-///
-/// **The old-carry arm grew a third flag at the ADR 0036 (the maintained column store is labelled by anchor, not by U-position) flip.** `u_anchor` is default-ON and also
-/// requires `lp.simplex.factorization.update_column_u`, so `--set lp.simplex.factorization.update_column_u=false --set lp.simplex.factorization.adj_guard_consumption=false` now
-/// orphans it and is correctly rejected. The invocation changed, not the expectation: the pre-
-/// carry is still reachable, it is just spelled with all three off-switches.
+/// **The update and the old carry are both reachable.** The update on with its guard named, and the
+/// update off alone, must each solve. Off alone turns its anchored store and consumption guard off
+/// with it (they are parts of the update), so the pre-carry is one setting.
 #[test]
 fn both_directions_are_accepted() {
     for arm in [
         &[
             "--set",
-            "lp.simplex.factorization.update_column_u=true",
+            "lp.simplex.factorization.update.column_driven.enabled=true",
             "--set",
-            "lp.simplex.factorization.adj_guard_consumption=true",
+            "lp.simplex.factorization.update.column_driven.consumption_guard=true",
         ][..],
         &[
             "--set",
-            "lp.simplex.factorization.update_column_u=false",
-            "--set",
-            "lp.simplex.factorization.adj_guard_consumption=false",
-            "--set",
-            "lp.simplex.factorization.u_anchor=false",
+            "lp.simplex.factorization.update.column_driven.enabled=false",
         ][..],
     ] {
         let out = run_lp(arm);

@@ -13,27 +13,27 @@ fill discipline is what manages the difference.
 
 ## Fill discipline
 
-## `fill.cap` <B k="carry">10</B> · `lp.simplex.presolve.fill_cap = N`
+## `fill.cap` <B k="carry">10</B> · `lp.simplex.presolve.aggregator.fill_cap = N`
 
 Maximum *net* new nonzeros a substitution may add matrix-wide. Strict mode uses `0` (fill-neutral
-folds only), which throttles the aggregator to almost nothing. `lp.simplex.presolve.fill_cap = 5` restores the
+folds only), which throttles the aggregator to almost nothing. `lp.simplex.presolve.aggregator.fill_cap = 5` restores the
 previous default.
 
-## `fill.max_row_fill` <B k="carry">uncapped</B> · `lp.simplex.presolve.row_fill = N`
+## `fill.max_row_fill` <B k="carry">uncapped</B> · `lp.simplex.presolve.aggregator.row_fill = N`
 
 Maximum *new* nonzeros a substitution may add to any **single** row. The shipped configuration sets
 **no per-row cap**, the same choice other open-source LP presolvers make. The previous default was
-a row-fill cap of `20`, and `lp.simplex.presolve.row_fill = 20` restores it. Strict mode uses `1`. Set only the cap and the row limit
+a row-fill cap of `20`, and `lp.simplex.presolve.aggregator.row_fill = 20` restores it. Strict mode uses `1`. Set only the cap and the row limit
 derives as `4 × cap`.
 
-Either setting implies `lp.simplex.presolve.aggregator`.
+Either setting implies `lp.simplex.presolve.aggregator.enabled`.
 
-## `fill.doubleton_uncapped` <B k="carry">true</B> · `lp.simplex.presolve.doubleton_capped`
+## `fill.doubleton_uncapped` <B k="carry">true</B> · `lp.simplex.presolve.doubleton_fill_cap = true`
 
 A doubleton substitution is exempt from the matrix-wide net-fill cap. A doubleton adds at most one
 nonzero per touched row by construction, so the dense-row pathology cannot occur and only the
 matrix-wide cap ever rejected them — this is HiGHS rule 9's parity. It is **on** in the shipped
-configuration; `lp.simplex.presolve.doubleton_capped` puts doubletons back under the cap, which was the
+configuration; `lp.simplex.presolve.doubleton_fill_cap = true` puts doubletons back under the cap, which was the
 previous default.
 
 ## When it matters

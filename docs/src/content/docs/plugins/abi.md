@@ -164,7 +164,7 @@ keeps the solve correct whatever the pricer does. A row whose infeasibility is
 `0`, an index out of range, `EH_NO_ROW` while a row may leave, or a call that returns an error is
 replaced by the row with the largest infeasibility. When the anti-cycling rule takes over after a
 long run of degenerate pivots, it chooses the row itself without calling `choose`. A warm re-solve
-that runs on the model's LP dual (`lp.simplex.warm_start.dual_form`) runs the primal simplex there,
+that runs on the model's LP dual (`lp.simplex.dive.dual_form.mode`) runs the primal simplex there,
 where no dual pricer applies.
 
 ## The MIP kinds

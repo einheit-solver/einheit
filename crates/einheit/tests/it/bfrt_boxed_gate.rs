@@ -13,7 +13,7 @@
 //! default** — a verified broad-9 wall win (within-run B/A 0.958×, ~4.2% faster, all-9 Optimal),
 //! greenbea the sole regressor (1.22×) but rock-steady, shipped **UNGATED** (the boxed-fraction
 //! auto-gate was falsified). The lever stays pluggable (ADR 0002 (Pluggable strategies):
-//! `lp.simplex.method.dual.ratio_test.bound_flip = false` turns it off). This gate is the
+//! `lp.simplex.method.dual.ratio_test.long_step = false` turns it off). This gate is the
 //! correctness floor under the lever; it does **not** assert iteration counts
 //! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
 //! timing, search path, and which optimal solution is returned may vary run to run, but the

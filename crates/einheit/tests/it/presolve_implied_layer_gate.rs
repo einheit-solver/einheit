@@ -1,6 +1,6 @@
 //! **Separate implied column-bound layer — correctness gate.**
 //!
-//! [`DefaultPresolve::implied_layer`] / `lp.simplex.presolve.implied_layer = "off" | "admit" | "full"` keeps
+//! [`DefaultPresolve::implied_layer`] / `lp.simplex.presolve.implied.layer = "off" | "admit" | "full"` keeps
 //! propagation-derived column bounds beside the model's own (the same layered structure HiGHS keeps)
 //! and consumes that layer in the implied-free pivot test using HiGHS's per-side form. Two things
 //! change and neither may change the answer: the aggregator admits pivots whose box is implied by

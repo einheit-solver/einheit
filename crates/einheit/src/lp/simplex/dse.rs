@@ -462,12 +462,12 @@ impl<'a> Solver<'a> {
     /// the amortized cost is well below the storm it removes. No-op under Dantzig (`dse_weight` empty).
     ///
     /// Returns `true` iff the blocked B⁻ᵀ kernel serviced the refresh
-    /// (`lp.simplex.method.dual.pricing.steepest.recompute_batched`); the per-row path (and the
+    /// (`lp.simplex.method.dual.pricing.steepest.recompute`); the per-row path (and the
     /// Dantzig no-op) return `false`. The caller folds this into
     /// [`dse_batched_recomputes`](DualSimplex::dse_batched_recomputes), because the event counter
     /// [`dse_recomputes`](DualSimplex::dse_recomputes) bumps for either kernel and so cannot tell
     /// the batched path apart.
-    // Returns `true` iff the blocked B⁻ᵀ kernel serviced the refresh (`lp.simplex.method.dual.pricing.steepest.recompute_batched`);
+    // Returns `true` iff the blocked B⁻ᵀ kernel serviced the refresh (`lp.simplex.method.dual.pricing.steepest.recompute`);
     // the per-row carry path (and the Dantzig no-op) return `false`. This is the discriminating firing
     // observable the caller folds into [`dse_batched_recomputes`](DualSimplex::dse_batched_recomputes) — the
     // event counter [`dse_recomputes`](DualSimplex::dse_recomputes) bumps for either kernel, so it cannot tell

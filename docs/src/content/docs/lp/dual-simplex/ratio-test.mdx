@@ -14,7 +14,7 @@ The dual ratio test picks the **entering column** once the leaving row is fixed.
 
 ## The two approaches
 
-### `bound_flip` <B k="carry">true</B> · `lp.simplex.method.dual.ratio_test.bound_flip = false`
+### `bound_flip` <B k="carry">true</B> · `lp.simplex.method.dual.ratio_test.long_step = false`
 
 The **bound-flipping (long-step) ratio test**. Instead of stopping at the first breakpoint, extend
 the dual step *through* the breakpoints of **boxed** nonbasic variables, flipping each to its
@@ -38,7 +38,7 @@ breakpoint within a relative band `τ·(1 + t_min)` of the minimum, then enter t
 stable pivots on degenerate rows.
 
 Disabled under Bland's rule and under the long step, so in practice you need
-`lp.simplex.method.dual.ratio_test.bound_flip = false` for it to bite.
+`lp.simplex.method.dual.ratio_test.long_step = false` for it to bite.
 
 ### `movability_screen` <B k="carry">true</B> · `lp.simplex.method.dual.ratio_test.movability_screen = false`
 
@@ -98,10 +98,10 @@ counters first to confirm numerics are actually the problem.
   <TabItem label="CLI">
     ```console
     # The comparison arm without the long step.
-    $ einheit lp model.mps --set lp.simplex.method.dual.ratio_test.bound_flip=false --stats | grep bound_flip
+    $ einheit lp model.mps --set lp.simplex.method.dual.ratio_test.long_step=false --stats | grep bound_flip
 
     # Harris-style relaxed pivot selection (requires the line above).
-    $ einheit lp model.mps --set lp.simplex.method.dual.ratio_test.bound_flip=false --set lp.simplex.method.dual.ratio_test.pivot_growth=1e-2 --stats
+    $ einheit lp model.mps --set lp.simplex.method.dual.ratio_test.long_step=false --set lp.simplex.method.dual.ratio_test.pivot_growth=1e-2 --stats
     ```
   </TabItem>
   <TabItem label="Rust">

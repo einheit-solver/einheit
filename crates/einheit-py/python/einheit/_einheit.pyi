@@ -485,10 +485,10 @@ class LpReopt:
         (finite and ``>= 0``; ``None`` keeps the Rust default), and is re-entered on
         steepest-edge when it spends it; :attr:`Solution.budget_abort` and
         :attr:`Solution.pricer` say what happened. ``dual_form`` is the setting
-        ``lp.simplex.warm_start.dual_form``: ``"auto"`` (``None`` keeps it, the default) races the
+        ``lp.simplex.dive.dual_form.mode``: ``"auto"`` (``None`` keeps it, the default) races the
         model as given against its LP dual on a tall model's first child, ``"on"`` re-solves on
         the LP dual, ``"off"`` never; :attr:`Solution.reopt_form` says which ran.
-        ``dual_steepest_edge`` is ``lp.simplex.warm_start.dual_steepest_edge``: the child on the
+        ``dual_steepest_edge`` is ``lp.simplex.dive.dual_form.steepest_edge``: the child on the
         LP dual prices on the mirror of the dual steepest edge, seeded from
         :meth:`set_root_edge_weights` (off by default: it prices on the inherited Devex frame,
         which reads no root weights). Releases the GIL while the CPU-bound simplex runs.

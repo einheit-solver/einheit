@@ -70,12 +70,12 @@ pub(super) struct DualSimplex {
     pub(super) dse_recomputes: u64,
     /// **batched-recompute firing counter** — of the [`dse_recomputes`](Self::dse_recomputes)
     /// above, how many were serviced by the blocked B⁻ᵀ row-norms kernel
-    /// (`lp.simplex.method.dual.pricing.steepest.recompute_batched`) rather than the `m`-BTRAN
+    /// (`lp.simplex.method.dual.pricing.steepest.recompute`) rather than the `m`-BTRAN
     /// per-row path. Guard-only: `0` on the per-row path, `> 0` only when the batched path fired
     /// (`dse_recomputes` counts the event for either kernel, so it can't tell them apart).
     /// Decision-point state, kept in release like the other recompute counters.
     // **batched-recompute firing counter** — of the [`dse_recomputes`](Self::dse_recomputes)
-    // above, how many were serviced by the blocked B⁻ᵀ row-norms kernel (`lp.simplex.method.dual.pricing.steepest.recompute_batched`)
+    // above, how many were serviced by the blocked B⁻ᵀ row-norms kernel (`lp.simplex.method.dual.pricing.steepest.recompute`)
     // rather than the `m`-BTRAN per-row carry. Guard-only: `0` under the carry, `> 0` only when the
     // batched path fired — the *discriminating* non-vacuity observable for the same-optimum gate and
     // the Sprint ABBA (`dse_recomputes` counts the event for either kernel, so it can't tell them
@@ -253,7 +253,7 @@ pub(super) struct DualSimplex {
     // reports *how far* it was from clearing it — a bare zero count cannot distinguish "nowhere
     // near" from "just under".
     pub(super) dse_cost_measure_max: f64,
-    /// **DSE abandonment — the arm.** `true` when `lp.simplex.method.dual.pricing.steepest.abandon` is set *and* the running
+    /// **DSE abandonment — the arm.** `true` when `lp.simplex.method.dual.pricing.steepest.fallback = "devex"` is set *and* the running
     /// pricer is steepest-edge under the dual driver. It is the runtime flag that turns the per-role
     /// density sensor above from instrumentation into load-bearing input, and the only thing that
     /// lets [`dse_abandoned`](Self::dse_abandoned) ever become `true`. Never mutated after

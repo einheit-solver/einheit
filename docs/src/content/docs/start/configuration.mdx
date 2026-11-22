@@ -63,7 +63,7 @@ Not everything lives on `Options`. Some factorization knobs are setters on the b
 presolve rules are set on the presolver. The CLI applies these only when you set them, so with no
 setting each keeps its compiled library default. `einheit config` shows no default for them.
 
-- **Batched DSE recompute** — on by default. `lp.simplex.method.dual.pricing.steepest.recompute_batched = false`
+- **Batched DSE recompute** — on by default. `lp.simplex.method.dual.pricing.steepest.recompute = "per_row"`
   (or `basis.set_dse_recompute_batched(false)`) runs the per-row recompute.
 - **Markowitz search** — `SparseLu::new` caps the pivot search at 8 candidates.
   `lp.simplex.factorization.markowitz_limit = "exact"` runs the exhaustive search.
@@ -77,21 +77,21 @@ explicit setting. Every feature that is on by default keeps a setting that turns
 | Feature on by default | Setting that turns it off |
 | --- | --- |
 | Geometric-mean scaling | `lp.simplex.scaling.enabled = false` |
-| Bound-flipping ratio test | `lp.simplex.method.dual.ratio_test.bound_flip = false` |
+| Bound-flipping ratio test | `lp.simplex.method.dual.ratio_test.long_step = false` |
 | DSE smart refresh | `lp.simplex.method.dual.pricing.steepest.smart_refresh = false` |
 | DSE sustain schedule | `lp.simplex.method.dual.pricing.steepest.sustain = false` |
-| Batched DSE recompute | `lp.simplex.method.dual.pricing.steepest.recompute_batched = false` |
-| Column-driven FT update | `lp.simplex.factorization.update_column_u = false` |
-| Consumption-aware adjacency guard | `lp.simplex.factorization.adj_guard_consumption = false` |
+| Batched DSE recompute | `lp.simplex.method.dual.pricing.steepest.recompute = "per_row"` |
+| Column-driven FT update | `lp.simplex.factorization.update.column_driven.enabled = false` |
+| Consumption-aware adjacency guard | `lp.simplex.factorization.update.column_driven.consumption_guard = false` |
 | Class-routed entering-column FTRAN | `lp.simplex.solves.ftran_col_routing = false` |
 | Alpha cross-check drift signal | `lp.simplex.solves.drift_check_alpha = false` |
-| Synthetic refactorize clock | `lp.simplex.factorization.refactor_clock = "off"` |
-| Aggressive presolve | `lp.simplex.presolve.strict = true` |
+| Synthetic refactorize clock | `lp.simplex.factorization.rebuild.fill_clock = "off"` |
+| Aggressive presolve | `lp.simplex.presolve.mode = "strict"` |
 | Parallel-row merge | `lp.simplex.presolve.parallel_rows = "off"` |
 | Multi-substitution drain cursor | `lp.simplex.presolve.drain = "rescan"` |
 
 Pass each on the command line with `--set`, for example
-`--set lp.simplex.method.dual.ratio_test.bound_flip=false`. If you are comparing two configurations, set the
+`--set lp.simplex.method.dual.ratio_test.long_step=false`. If you are comparing two configurations, set the
 setting explicitly in **both** runs, so the comparison does not depend on which defaults a build
 ships.
 

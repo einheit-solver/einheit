@@ -15,7 +15,7 @@
 //!     consume its value as a path. Only rejecting a bad value proves the parser saw the flag at
 //!     all. And this arm is unwritable in `einheit-lp` — not merely unwritten: the library never
 //!     receives an argv, so no amount of diligence at that level can catch it;
-//!   * `lp.simplex.presolve.dual_pin = "on"` moves `stats.presolve.pinned_rows` off zero on an instance that
+//!   * `lp.simplex.presolve.dual_pin = "first_pass"` moves `stats.presolve.pinned_rows` off zero on an instance that
 //!     pins, so the flag is wired to the rule and not merely accepted;
 //!   * the no-flag default leaves it at zero (the lever ships OFF), and `pin_fallback` is `false`.
 
@@ -50,11 +50,8 @@ fn stat(stdout: &str, key: &str) -> Option<String> {
 
 #[test]
 fn both_flags_are_parsed_and_reject_an_invalid_value() {
-    for key in [
-        "lp.simplex.presolve.dual_pin",
-        "lp.simplex.presolve.dual_pin_all_passes",
-    ] {
-        for value in ["on", "off"] {
+    for key in ["lp.simplex.presolve.dual_pin"] {
+        for value in ["off", "first_pass", "every_pass"] {
             let out = run_lp("afiro.mps", &["--set", &format!("{key}={value}")]);
             assert!(
                 out.status.success(),

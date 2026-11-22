@@ -1,5 +1,5 @@
 //! **The doubleton fill exemption — correctness gate.** The lever
-//! ([`FillRules::doubleton_uncapped`] / `lp.simplex.presolve.doubleton_uncapped`) lets a
+//! ([`FillRules::doubleton_uncapped`] / `lp.simplex.presolve.doubleton_fill_cap = false`) lets a
 //! **doubleton** substitution bypass the matrix-wide net-fill cap — HiGHS rule-9 parity: a
 //! doubleton adds at most one nonzero per touched row by construction, so only the matrix-wide cap
 //! ever rejected one, and on the aggregator row gate's REVERT path (strict `cap = 0`, where degen3

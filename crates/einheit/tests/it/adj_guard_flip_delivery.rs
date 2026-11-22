@@ -6,16 +6,16 @@
 //! canary per FT-update default:
 //!
 //!   * **ADR 0074 (the packed FT-update scheme is the shipped default)** — the no-flag binary runs
-//!     the packed scheme (`packed_updates > 0`), and `lp.simplex.factorization.update_scheme = "carry"` reaches the pre-flip carry
+//!     the packed scheme (`packed_updates > 0`), and `lp.simplex.factorization.update.scheme = "carry"` reaches the pre-flip carry
 //!     (`== 0`).
 //!   * **ADR 0036 (the maintained column store is labelled by anchor, not by U-position)** — inside
 //!     the carry scheme, the anchored store is the default (`anchor_updates > 0` under
-//!     `lp.simplex.factorization.update_scheme = "carry"` alone), and `lp.simplex.factorization.u_anchor = false` turns it off (`== 0`).
+//!     `lp.simplex.factorization.update.scheme = "carry"` alone), and `lp.simplex.factorization.update.column_driven.anchor = false` turns it off (`== 0`).
 //!   * **ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)**
-//!     — under `--set lp.simplex.factorization.update_scheme=carry --set lp.simplex.factorization.u_anchor=false` the consumption-aware guard fires
+//!     — under `--set lp.simplex.factorization.update.scheme=carry --set lp.simplex.factorization.update.column_driven.anchor=false` the consumption-aware guard fires
 //!     (`adj_guard_relaxed_patches > 0`), and the full old carry does not (`== 0`).
 //!
-//! **Why the last two need `lp.simplex.factorization.update_scheme = "carry"`.** The anchored store and the consumption-aware guard
+//! **Why the last two need `lp.simplex.factorization.update.scheme = "carry"`.** The anchored store and the consumption-aware guard
 //! are both mechanisms of the carry scheme's FT update (the bump retriangularization and its
 //! maintained column store). The packed scheme is a different update with its own column-wise `U`,
 //! and it runs neither, so on a no-flag solve both counters read `0` by construction — not because
@@ -72,7 +72,7 @@ fn run_stats_counter(fixture: &str, extra: &[&str], counter: &str) -> (bool, u64
 }
 
 /// **ADR 0074 (the packed FT-update scheme is the shipped default) — the delivery canary.**
-/// The no-flag binary must run the packed scheme, and `lp.simplex.factorization.update_scheme = "carry"` must reach the pre-flip
+/// The no-flag binary must run the packed scheme, and `lp.simplex.factorization.update.scheme = "carry"` must reach the pre-flip
 /// carry, which is also the A arm of any re-race and the configuration the two canaries below need.
 /// The library-level half of this pin (`Options::default()` is packed) lives in the packed scheme's
 /// own gate; only a binary run can see a CLI default that disagrees with it.
@@ -90,16 +90,16 @@ fn packed_scheme_no_flag_delivery() {
 
         let (opt_carry, carry) = run_stats_counter(
             f,
-            &["--set", "lp.simplex.factorization.update_scheme=carry"],
+            &["--set", "lp.simplex.factorization.update.scheme=carry"],
             "stats.packed_updates=",
         );
         assert!(
             opt_carry,
-            "{f}: --set lp.simplex.factorization.update_scheme=carry must reach Optimal"
+            "{f}: --set lp.simplex.factorization.update.scheme=carry must reach Optimal"
         );
         assert_eq!(
             carry, 0,
-            "{f}: --set lp.simplex.factorization.update_scheme=carry must record zero packed updates — without a working off-switch \
+            "{f}: --set lp.simplex.factorization.update.scheme=carry must record zero packed updates — without a working off-switch \
              no re-race can construct the carry arm"
         );
     }
@@ -112,7 +112,7 @@ fn packed_scheme_no_flag_delivery() {
 ///
 /// Since the packed default, the anchored store is not on the no-flag path at all: it belongs to
 /// the carry scheme's update. So this pins the one thing about it a binary can still get wrong:
-/// `lp.simplex.factorization.update_scheme = "carry"` alone commits under the anchored store, and `--set lp.simplex.factorization.update_scheme=carry --set lp.simplex.factorization.u_anchor=false`
+/// `lp.simplex.factorization.update.scheme = "carry"` alone commits under the anchored store, and `--set lp.simplex.factorization.update.scheme=carry --set lp.simplex.factorization.update.column_driven.anchor=false`
 /// records zero, which keeps the pre-anchored carry constructible for any future ABBA.
 #[test]
 #[ignore = "slow LP solves; run with --run-ignored all to tie the flip canary to the ship-gate cells"]
@@ -120,16 +120,16 @@ fn anchored_store_is_the_carry_scheme_default() {
     for f in ["ran14x18-disj-8.mps", "degen3.mps", "greenbea.mps"] {
         let (opt_default, anchored) = run_stats_counter(
             f,
-            &["--set", "lp.simplex.factorization.update_scheme=carry"],
+            &["--set", "lp.simplex.factorization.update.scheme=carry"],
             "stats.anchor_updates=",
         );
         assert!(
             opt_default,
-            "{f}: --set lp.simplex.factorization.update_scheme=carry must reach Optimal"
+            "{f}: --set lp.simplex.factorization.update.scheme=carry must reach Optimal"
         );
         assert!(
             anchored > 0,
-            "{f}: under --set lp.simplex.factorization.update_scheme=carry with no other flag the FT update must COMMIT under the \
+            "{f}: under --set lp.simplex.factorization.update.scheme=carry with no other flag the FT update must COMMIT under the \
              anchored store (anchor_updates > 0) — proof the anchored-store default reaches the \
              binary; got 0"
         );
@@ -138,36 +138,36 @@ fn anchored_store_is_the_carry_scheme_default() {
             f,
             &[
                 "--set",
-                "lp.simplex.factorization.update_scheme=carry",
+                "lp.simplex.factorization.update.scheme=carry",
                 "--set",
-                "lp.simplex.factorization.u_anchor=false",
+                "lp.simplex.factorization.update.column_driven.anchor=false",
             ],
             "stats.anchor_updates=",
         );
         assert!(
             opt_off,
-            "{f}: --set lp.simplex.factorization.update_scheme=carry --set lp.simplex.factorization.u_anchor=false must reach Optimal"
+            "{f}: --set lp.simplex.factorization.update.scheme=carry --set lp.simplex.factorization.update.column_driven.anchor=false must reach Optimal"
         );
         assert_eq!(
             off, 0,
-            "{f}: --set lp.simplex.factorization.u_anchor=false must record zero anchored commits — without a working off-switch \
+            "{f}: --set lp.simplex.factorization.update.column_driven.anchor=false must record zero anchored commits — without a working off-switch \
              no ABBA can construct the pre-anchored carry arm"
         );
     }
 }
 
 /// **ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)
-/// — the guard is delivered where it still exists, under `--set lp.simplex.factorization.update_scheme=carry --set lp.simplex.factorization.u_anchor=false`.**
+/// — the guard is delivered where it still exists, under `--set lp.simplex.factorization.update.scheme=carry --set lp.simplex.factorization.update.column_driven.anchor=false`.**
 ///
 /// **This canary has been re-scoped twice, and both times it was an expectation change rather than a
 /// weakened pin.** It began as "the no-flag default fires the consumption-aware guard".
 ///
 /// - At the anchored-store flip, ADR 0036 (the maintained column store is labelled by anchor, not by U-position),
 ///   the anchored store became the default, and its `patch_adj` has **no width term to trade**, so it
-///   never evaluates the guard: the guard stayed live only under `lp.simplex.factorization.u_anchor = false`.
+///   never evaluates the guard: the guard stayed live only under `lp.simplex.factorization.update.column_driven.anchor = false`.
 /// - At the packed-scheme flip, ADR 0074 (the packed FT-update scheme is the shipped default), the
 ///   whole carry-scheme update left the default path, so the guard is live only under
-///   `--set lp.simplex.factorization.update_scheme=carry --set lp.simplex.factorization.u_anchor=false`.
+///   `--set lp.simplex.factorization.update.scheme=carry --set lp.simplex.factorization.update.column_driven.anchor=false`.
 ///
 /// On a no-flag solve `adj_guard_relaxed_patches` is therefore `0` by construction. This canary pins
 /// the guard's claim in its surviving configuration: there it fires (`> 0`), and with the full old
@@ -182,14 +182,14 @@ fn carry_scheme_delivers_the_guard() {
             f,
             &[
                 "--set",
-                "lp.simplex.factorization.update_scheme=carry",
+                "lp.simplex.factorization.update.scheme=carry",
                 "--set",
-                "lp.simplex.factorization.u_anchor=false",
+                "lp.simplex.factorization.update.column_driven.anchor=false",
             ],
         );
         assert!(
             opt_default,
-            "{f}: --set lp.simplex.factorization.update_scheme=carry --set lp.simplex.factorization.u_anchor=false must reach Optimal"
+            "{f}: --set lp.simplex.factorization.update.scheme=carry --set lp.simplex.factorization.update.column_driven.anchor=false must reach Optimal"
         );
         assert!(
             fired > 0,
@@ -202,13 +202,13 @@ fn carry_scheme_delivers_the_guard() {
             f,
             &[
                 "--set",
-                "lp.simplex.factorization.update_scheme=carry",
+                "lp.simplex.factorization.update.scheme=carry",
                 "--set",
-                "lp.simplex.factorization.update_column_u=false",
+                "lp.simplex.factorization.update.column_driven.enabled=false",
                 "--set",
-                "lp.simplex.factorization.adj_guard_consumption=false",
+                "lp.simplex.factorization.update.column_driven.consumption_guard=false",
                 "--set",
-                "lp.simplex.factorization.u_anchor=false",
+                "lp.simplex.factorization.update.column_driven.anchor=false",
             ],
         );
         assert!(

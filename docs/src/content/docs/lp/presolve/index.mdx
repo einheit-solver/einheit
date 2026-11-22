@@ -56,7 +56,7 @@ DefaultPresolve::with_aggregator_fill(10, usize::MAX) // net fill cap 10, NO per
 ```
 
 That is the configuration the shipped binary runs. The fill limits are a net cap of 10 and no
-per-row cap at all. `lp.simplex.presolve.strict` forces the conservative `DefaultPresolve::default()`
+per-row cap at all. `lp.simplex.presolve.mode = "strict"` forces the conservative `DefaultPresolve::default()`
 instead — doubletons only, strict fill rules.
 
 <Aside type="tip" title="Settings apply only when set">

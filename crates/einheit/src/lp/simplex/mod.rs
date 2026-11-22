@@ -122,7 +122,7 @@ pub const ETA_CHAIN_GUARD: usize = 4000;
 /// a weight-error diagnostic stat, but it is never read in its own solve path either; the two reinvert
 /// triggers are non-DSE). Rotted non-pivotal weights self-correct because a collapsed weight wins
 /// selection, gets validated, and is overwritten.
-const DSE_ACCEPT_RATIO: f64 = 0.25;
+pub(crate) const DSE_ACCEPT_RATIO: f64 = 0.25;
 
 /// **DSE weight-rot guard — divergence trigger**, the steepest-edge analogue of HiGHS's own
 /// Devex weight-rot ratio bound (`= 3`). HiGHS triggers an exact
@@ -173,7 +173,7 @@ const DSE_ACCEPT_RATIO: f64 = 0.25;
 // [0.9946, 1.0056], obj_ok 39/39, 37 of 39 cells pivot-identical. The per-CHUZR exact write and
 // the refactorize sweep are the whole schedule. `lp.simplex.method.dual.pricing.steepest.divergence_max = 30` reaches the pre-flip
 // carry; the constant stays a sweep seam.
-const DSE_DIVERGENCE_RATIO_MAX: f64 = f64::INFINITY;
+pub(crate) const DSE_DIVERGENCE_RATIO_MAX: f64 = f64::INFINITY;
 
 /// **sustain — minimum row count to arm the trusted-recurrence schedule.** The burden sustain
 /// removes is the exact recompute's `m` BTRANs per reset, so the saving scales with `m`: below a
@@ -194,7 +194,7 @@ const DSE_DIVERGENCE_RATIO_MAX: f64 = f64::INFINITY;
 // smallest measured beneficiary (25fv47 `m = 738`, ABBA 0.823 ON) — margins 58 below / 138 above,
 // not a knife-edge fit. Static and per-instance provable (the certification's zero-fire guarantee
 // needs no runtime counterfactual). Re-examine on the longer tiers.
-const DSE_SUSTAIN_MIN_ROWS: usize = 600;
+pub(crate) const DSE_SUSTAIN_MIN_ROWS: usize = 600;
 
 /// **DSE weight-rot guard — periodic-reset floor** (a *rare* safety net, **not** the primary cadence).
 /// The divergence trigger ([`DSE_DIVERGENCE_RATIO_MAX`]) is the responsive layer; this periodic floor is
@@ -245,7 +245,7 @@ const DSE_RECOMPUTE_PERIOD_DIVISOR: u64 = 25;
 /// our solves drift far more than HiGHS's, so MANY rows can be rotted at once and the write-back must
 /// run to completion). Set to `2·m` as a pure paranoia backstop against a round-off corner; it should
 /// never bind.
-const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
+pub(crate) const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
 
 /// How far from the end of the eta budget to start the per-pivot x_B resync.
 /// The x_B resync threshold is computed per-solve as `budget.saturating_sub(XB_RESYNC_MARGIN)`
@@ -289,7 +289,7 @@ const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
 ///
 /// The response is flat between 5 and 25 rather than a knife edge, and **0 is worse than 10** — the
 /// window is not pure overhead, it also saves the iterations that drift would otherwise cost.
-/// `lp.simplex.resync.margin = N` overrides it; `50` restores the earlier value.
+/// `lp.simplex.resync.margin.pivots = N` overrides it; `50` restores the earlier value.
 // **50 → 10 (ADR 0024 (route node-root LPs by structural shape (raw 2-entry share + max row degree))).** The margin and [`crate::lp::basis::sparse_lu`]'s eta budget were
 // picked independently, and nobody had measured the *ratio* they form — which is the guard's firing
 // rate. At 50/200 it fired on **25% of every pivot**, each call an `O(nnz(A))` nonbasic sweep plus a
@@ -300,16 +300,16 @@ const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
 //
 // The response is flat between 5 and 25 rather than a knife edge (Sprint 0.9246 at 5, per-iteration
 // 0.945 at 25), and **0 is worse than 10** — the window is not pure overhead, it also saves the
-// iterations that drift would otherwise cost. `lp.simplex.resync.margin = N` overrides it; `50` reaches the
+// iterations that drift would otherwise cost. `lp.simplex.resync.margin.pivots = N` overrides it; `50` reaches the
 // pre-flip carry.
-const XB_RESYNC_MARGIN: usize = 10;
+pub(crate) const XB_RESYNC_MARGIN: usize = 10;
 
 /// **Periodic short-chain `x_B` resync period.** Off the margin window above, the basic values are
 /// recomputed from scratch every this many pivots. Named (it was an inline `64`) so the cadence pair
 /// — the [`XB_RESYNC_MARGIN`] window plus this period — reads as one policy. No sweep seam yet: the
 /// margin branch is the one with a public counter (`stats.xb_resyncs`), and a knob that cannot be
 /// shown to have fired is not one worth shipping.
-const XB_RESYNC_PERIOD: u64 = 64;
+pub(crate) const XB_RESYNC_PERIOD: u64 = 64;
 
 /// **Adaptive long-chain cadence — the largest run of firings the guard will skip**
 /// ([`Options::xb_resync_adaptive`]). The guard doubles its skip run after every firing that
@@ -350,7 +350,7 @@ const XB_RESYNC_PERIOD: u64 = 64;
 // Confirmed on the held-out stream at `climb`: **8 of 9 instances** favour it over `64`, aggregate
 // 0.63%. The `haul` rung does not separate the two (three instances of one family, signs mixed) —
 // it confirms the cadence itself, at 0.83 against the carry.
-const XB_ADAPTIVE_SKIP_CAP: u32 = 1024;
+pub(crate) const XB_ADAPTIVE_SKIP_CAP: u32 = 1024;
 
 /// **What counts as a quiet drift**, as a fraction of [`Options::feasibility_tol`]: a firing that
 /// replaced less than this much error is evidence the guard is not doing work on this model, and
@@ -368,7 +368,7 @@ const XB_ADAPTIVE_SKIP_CAP: u32 = 1024;
 // tolerance is a defensible starting point and still a **fitted value owed to the forge**
 // (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate) — values are fitted there, never on a benchmark suite), not to the
 // six models that motivated it.
-const XB_ADAPTIVE_QUIET_FRACTION: f64 = 1.0 / 64.0;
+pub(crate) const XB_ADAPTIVE_QUIET_FRACTION: f64 = 1.0 / 64.0;
 
 /// **cost-perturbation** constants (HiGHS's cost-perturbation step and its near-optimality gate). The
 /// perturbation is applied only when the basis is *not* near-optimal: fewer than
@@ -1382,7 +1382,7 @@ fn column_hash(col: usize) -> u64 {
 ///   absolute drop of every `|z_j| ≤ feas_tol` erased exactly these terms — on a badly scaled model
 ///   whose ray comes through an ill-conditioned basis, hundreds of `z_j ∈ (1e-9, 1e-7)` on
 ///   one-sided columns were dropped and a bounded "interval" was manufactured (pilot87 →
-///   `Infeasible` after 3975 pivots under `lp.simplex.method.dual.perturbation.bound_flip`; a feasible LP).
+///   `Infeasible` after 3975 pivots under `lp.simplex.method.dual.perturbation.on_boundflip_phase1`; a feasible LP).
 /// - Every sum — `z = Aᵀy`, the two interval ends — is **compensated** (Neumaier), the f64
 ///   analogue of the compensated-arithmetic type HiGHS uses for the same `Aᵀy` product: the gap
 ///   test is absolute in

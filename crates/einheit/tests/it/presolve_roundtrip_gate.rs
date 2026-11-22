@@ -781,7 +781,7 @@ fn off_suppresses_presolve_above_threshold() {
 
 // =================================================================================================
 // Fill-cap optimum-preservation gate — the HARD-STOP on shipping ANY non-strict aggregator
-// fill cap (the cap=5 ship and the opt-in `lp.simplex.presolve.fill_cap = N` knob).
+// fill cap (the cap=5 ship and the opt-in `lp.simplex.presolve.aggregator.fill_cap = N` knob).
 //
 // The strict-default gate above proves the *shipped* reduction set (doubletons-only, aggregator
 // OFF) is answer-preserving. This gate extends that guarantee to the **aggregator under looser

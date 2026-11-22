@@ -173,7 +173,7 @@ struct Golden {
 /// admissibility moved ganges 7 rows further reduced, certified by `presolve_drain_gate`,
 /// `lp.simplex.presolve.drain = "rescan"` the escape; ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default) synthetic-clock flip — the eta-nnz-vs-fill
 /// refactorize clock at α=2 re-times the rebuild cadence, certified by `refactor_clock_gate`,
-/// `lp.simplex.factorization.refactor_clock = "off"` the escape. Earlier captures: ADR 0016 (The default INVERT backend is the peel+bump kernel) bump-kernel flip, ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))
+/// `lp.simplex.factorization.rebuild.fill_clock = "off"` the escape. Earlier captures: ADR 0016 (The default INVERT backend is the peel+bump kernel) bump-kernel flip, ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))
 /// presolve-regime flip, DSE-sustain flip, batched-DSE-recompute flip.)))))
 /// **Do not edit as part of any refactor** — re-capture is a deliberate lever-promotion event only.
 /// **Re-captured at the boxed-crossing absorption, 2026-09-03** (ADR 0080 (a boxed candidate's
@@ -184,7 +184,7 @@ struct Golden {
 /// 25fv47 1645 → 1635 pivots with `bound_flips` 3561 → 3559 (two crossings absorbed instead of
 /// flipped), greenbea 2399 → 2405 with `obj_bits` 4 ULPs (the ABBA read 2234 → 2405 with presolve
 /// on); `goldens_match_published_optima` anchors both. The other nine are byte-identical: no boxed
-/// column of theirs crosses. `lp.simplex.method.dual.ratio_test.absorb_crossings = false` keeps the pre-flip path reachable.
+/// column of theirs crosses. `lp.simplex.method.dual.ratio_test.absorb.crossings = false` keeps the pre-flip path reachable.
 /// (Prior: **re-captured at the packed FT-update scheme, 2026-08-30** (ADR 0074 (the packed FT-update scheme is the shipped default):
 /// the per-pivot update runs on a column-wise U packed once per refactorize, and its dense FTRAN
 /// U leg is a column scatter with a zero test — a different association of the back-solve sums,
@@ -194,7 +194,7 @@ struct Golden {
 /// 640 → 636, degen3 1962 → 769, 25fv47 2612 → 1645, 80bau3b 2961 → 2908, greenbea 2363 → 2399
 /// — the same B-arm counts the promotion ABBA read; afiro (3 pivots) and ganges keep theirs.
 /// `obj_bits` within 4 ULPs everywhere (80bau3b 1, degen3 2, 25fv47 1, greenbea 4);
-/// `goldens_match_published_optima` anchors them. `lp.simplex.factorization.update_scheme = "carry"` keeps the pre-flip path
+/// `goldens_match_published_optima` anchors them. `lp.simplex.factorization.update.scheme = "carry"` keeps the pre-flip path
 /// reachable.)
 /// (Prior: **re-captured at the dominated-column rule, 2026-08-29** (ADR 0071 (the dominated-column rule is the shipped presolve default): a column whose reduced
 /// cost cannot change sign over the implied row-dual box is fixed at the bound that sign
@@ -239,7 +239,7 @@ struct Golden {
 ///   (the drift a skip leaves behind moves ratio-test ties): 1912 → 1943 pivots, `xb_resyncs` 82 → 6,
 ///   fill, flips and both hashes with it, at unchanged `obj_bits`. afiro, adlittle, sctap2 and
 ///   czprob never fire the long-chain guard. With `xb_resync_adaptive: false`
-///   (`lp.simplex.resync.adaptive = false`, the positional carry) ten of the eleven prior entries reproduce
+///   (`lp.simplex.resync.margin.adaptive = false`, the positional carry) ten of the eleven prior entries reproduce
 ///   bit for bit on today's tree.
 /// - ADR 0092 (the forcing-row rule is removed as redundant): greenbea.mps `x_hash` moves under
 ///   both settings. A bisect over the library's commits puts it at the rule's removal, and the

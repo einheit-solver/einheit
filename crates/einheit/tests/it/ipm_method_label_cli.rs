@@ -20,7 +20,7 @@ fn solve_line(path: &PathBuf) -> String {
     let out = Command::new(bin)
         .arg("lp")
         .arg(path)
-        .args(["--display", "pretty", "--set", "lp.ipm.enabled=true"])
+        .args(["--display", "pretty", "--set", "lp.use=ipm"])
         .output()
         .unwrap_or_else(|e| panic!("failed to run {bin}: {e}"));
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();

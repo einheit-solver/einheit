@@ -1,6 +1,6 @@
 //! **The dual pin — correctness gate.**
 //!
-//! [`DefaultPresolve::dual_pin`] / `lp.simplex.presolve.dual_pin = "on" | "off"` maintains the implied
+//! [`DefaultPresolve::dual_pin`] / `lp.simplex.presolve.dual_pin = "first_pass" | "off"` maintains the implied
 //! **row-dual** bound layer (the same layered structure HiGHS keeps) and rewrites a row whose
 //! dual is provably one-signed into an equation **in place**: if the implied lower bound on a row's
 //! dual is strictly positive then complementary slackness makes that row tight at its lower bound

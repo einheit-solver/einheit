@@ -13,7 +13,7 @@ are defined here, followed by the standard solver terms the reference uses.
 **Carry**
 : The shipped configuration: the composition `Options::default()` selects. The name appears in the
 API as `carry_composition()`, and in
-`stats.node_shape_route=carry`. One setting uses it differently: `lp.simplex.factorization.update_scheme =
+`stats.node_shape_route=carry`. One setting uses it differently: `lp.simplex.factorization.update.scheme =
 "carry"` selects bump retriangularization, the update scheme that was the default before the packed
 scheme replaced it.
 

@@ -133,7 +133,10 @@ fn the_armed_route_is_recorded_and_reaches_the_carry_optimum_on_qap10() {
 fn armed_route_reaches_the_carry_over(pool: &[&str]) {
     for fixture in pool {
         let (carry, ok_a) = run_lp(fixture, &[]);
-        let (armed, ok_b) = run_lp(fixture, &["--set", "lp.simplex.adaptive.compound=true"]);
+        let (armed, ok_b) = run_lp(
+            fixture,
+            &["--set", "lp.simplex.method.dual.pricing.use=auto"],
+        );
         assert!(ok_a && ok_b, "{fixture}: a solve failed:\n{carry}\n{armed}");
 
         let route = stat_opt(&armed, ROUTE_KEY)
@@ -180,23 +183,23 @@ fn armed_route_reaches_the_carry_over(pool: &[&str]) {
     }
 }
 
-/// `lp.simplex.adaptive.compound = false` disarms the unit even where it would otherwise be armed.
+/// a fixed `lp.simplex.method.dual.pricing.use` disarms the unit even where it would otherwise be armed.
 #[test]
 fn the_route_can_be_disarmed_explicitly() {
     let (out, ok) = run_lp(
         "greenbea.mps",
         &[
             "--set",
-            "lp.simplex.adaptive.compound=true",
+            "lp.simplex.method.dual.pricing.use=auto",
             "--set",
-            "lp.simplex.adaptive.compound=false",
+            "lp.simplex.method.dual.pricing.use=steepest",
         ],
     );
     assert!(ok, "greenbea: solve failed:\n{out}");
     assert_eq!(
         stat_opt(&out, ROUTE_KEY),
         None,
-        "--set lp.simplex.adaptive.compound=false left the route armed"
+        "--set lp.simplex.method.dual.pricing.use=steepest left the route armed"
     );
 }
 
@@ -213,7 +216,7 @@ fn an_explicit_edge_weight_stands_the_route_down() {
             "greenbea.mps",
             &[
                 "--set",
-                "lp.simplex.adaptive.compound=true",
+                "lp.simplex.method.dual.pricing.use=auto",
                 "--set",
                 &format!("lp.simplex.method.dual.pricing.use={mode}"),
             ],
@@ -262,7 +265,10 @@ fn the_pool_exercises_both_compounds() {
     let mut seen_hard = false;
     let mut seen_soft = false;
     for fixture in POOL {
-        let (out, ok) = run_lp(fixture, &["--set", "lp.simplex.adaptive.compound=true"]);
+        let (out, ok) = run_lp(
+            fixture,
+            &["--set", "lp.simplex.method.dual.pricing.use=auto"],
+        );
         assert!(ok, "{fixture}: solve failed:\n{out}");
         match stat_opt(&out, ROUTE_KEY).as_deref() {
             Some("hard") => seen_hard = true,
@@ -375,7 +381,7 @@ fn the_five_increment_5_cells_route_as_measured() {
             &model,
             &[
                 "--set",
-                "lp.simplex.adaptive.compound=true",
+                "lp.simplex.method.dual.pricing.use=auto",
                 "--set",
                 "lp.simplex.presolve.mode=on",
             ],

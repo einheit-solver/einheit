@@ -6,7 +6,7 @@
 //! [`SparseLu`](einheit::lp::basis::SparseLu) cell directly in-process — so it **cannot** prove the
 //! three things the flip actually depends on:
 //!
-//!   1. that the setting (`lp.simplex.method.dual.pricing.steepest.recompute_batched`, both values) is **plumbed
+//!   1. that the setting (`lp.simplex.method.dual.pricing.steepest.recompute`, both values) is **plumbed
 //!      through to the timed release binary** (a lever that never reaches the binary the ABBA times
 //!      is a silent no-op — a false win), and
 //!   2. that the batched path **fires inside a full CLI solve** (not just a hand-built unit call), and
@@ -18,9 +18,9 @@
 //! `--stats`, so there is zero inference gap to the timed binary). The counter is a genuine
 //! **guard-only discriminator** — incremented (`dse.rs`) only on the batched-kernel branch, so:
 //!
-//!   * **default** (no flag) and **ON** (`lp.simplex.method.dual.pricing.steepest.recompute_batched`): `dse_batched_recomputes > 0` —
+//!   * **default** (no flag) and **ON** (`lp.simplex.method.dual.pricing.steepest.recompute`): `dse_batched_recomputes > 0` —
 //!     the batched kernel serviced ≥1 weight-rot recompute in the real solve.
-//!   * **OFF** (`lp.simplex.method.dual.pricing.steepest.recompute_batched = false`): `dse_batched_recomputes == 0` — the per-row carry
+//!   * **OFF** (`lp.simplex.method.dual.pricing.steepest.recompute = "per_row"`): `dse_batched_recomputes == 0` — the per-row carry
 //!     serviced every recompute — **and** `dse_recomputes > 0`, so the zero is **non-vacuous** (the
 //!     recompute genuinely fired; the batched kernel simply did not service it).
 //!
@@ -50,9 +50,9 @@ fn fixture_path(name: &str) -> PathBuf {
 enum Arm {
     /// No flag — exercise the **shipped default** (batched-ON since the flip).
     Default,
-    /// Explicit `lp.simplex.method.dual.pricing.steepest.recompute_batched` (re-affirms the default; keeps ABBA arms symmetric).
+    /// Explicit `lp.simplex.method.dual.pricing.steepest.recompute` (re-affirms the default; keeps ABBA arms symmetric).
     On,
-    /// Explicit `lp.simplex.method.dual.pricing.steepest.recompute_batched = false` — the per-row carry off-switch.
+    /// Explicit `lp.simplex.method.dual.pricing.steepest.recompute = "per_row"` — the per-row carry off-switch.
     Off,
 }
 
@@ -78,11 +78,11 @@ fn run_stats(fixture: &str, arm: Arm, pins: &[&str]) -> Stats {
         Arm::Default => {}
         Arm::On => {
             cmd.arg("--set")
-                .arg("lp.simplex.method.dual.pricing.steepest.recompute_batched=true");
+                .arg("lp.simplex.method.dual.pricing.steepest.recompute=batched");
         }
         Arm::Off => {
             cmd.arg("--set")
-                .arg("lp.simplex.method.dual.pricing.steepest.recompute_batched=false");
+                .arg("lp.simplex.method.dual.pricing.steepest.recompute=per_row");
         }
     }
     let out = cmd
@@ -177,13 +177,13 @@ fn assert_firing_contract(fixture: &str, min_recomputes: u64, pins: &[&str]) {
     // off-switch reaches the timed binary and the batched path runs in a real solve.
     assert_eq!(
         off.batched_recomputes, 0,
-        "{fixture}: carry (--set lp.simplex.method.dual.pricing.steepest.recompute_batched=false) must NOT touch the batched kernel; \
+        "{fixture}: carry (--set lp.simplex.method.dual.pricing.steepest.recompute=per_row) must NOT touch the batched kernel; \
          dse_batched_recomputes must be 0, got {}",
         off.batched_recomputes,
     );
     assert!(
         on.batched_recomputes > 0,
-        "{fixture}: ON (--set lp.simplex.method.dual.pricing.steepest.recompute_batched=true) must fire the batched kernel; \
+        "{fixture}: ON (--set lp.simplex.method.dual.pricing.steepest.recompute=batched) must fire the batched kernel; \
          dse_batched_recomputes must be > 0, got {}",
         on.batched_recomputes,
     );
@@ -254,7 +254,7 @@ fn batched_recompute_fires_by_default_and_never_when_disabled() {
 /// * ADR 0083 (the DSE divergence reset is removed: the field's weight schedule) — the divergence reset was the only recompute
 ///   left above the bar. With the shipped defaults sct2 reads `dse_recomputes = 0`.
 ///
-/// So every arm runs `--set lp.simplex.factorization.update_scheme=carry --set lp.simplex.method.dual.pricing.steepest.divergence_max=30`, both pre-flip carries, both
+/// So every arm runs `--set lp.simplex.factorization.update.scheme=carry --set lp.simplex.method.dual.pricing.steepest.divergence_max=30`, both pre-flip carries, both
 /// reachable CLI values; measured 2026-09-18 on sct2 under them: 78 recomputes in every arm, 78
 /// batched in the default and ON arms, 0 in OFF (either pin alone reads 0 batched). The pins are
 /// identical across the three arms, so the discriminator is still the batched flag alone, and the
@@ -276,7 +276,7 @@ fn batched_recompute_fires_above_the_sustain_bar() {
         32,
         &[
             "--set",
-            "lp.simplex.factorization.update_scheme=carry",
+            "lp.simplex.factorization.update.scheme=carry",
             "--set",
             "lp.simplex.method.dual.pricing.steepest.divergence_max=30",
         ],

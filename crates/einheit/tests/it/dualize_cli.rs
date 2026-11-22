@@ -1,4 +1,4 @@
-//! `lp.simplex.dualize = "on" | "off"` on the CLI: the arm is echoed on `stats.dualized`, the optimum is
+//! `lp.simplex.dualize.mode = "on" | "off"` on the CLI: the arm is echoed on `stats.dualized`, the optimum is
 //! the direct solve's, and a malformed value is refused.
 
 use std::path::PathBuf;
@@ -54,8 +54,8 @@ fn stat(stdout: &str, key: &str) -> String {
 #[test]
 fn the_dualize_arm_reaches_the_direct_optimum_and_is_echoed() {
     for fixture in ["afiro.mps", "25fv47.mps"] {
-        let (off, _, ok_off) = run_lp(fixture, &["--set", "lp.simplex.dualize=off"]);
-        let (on, err, ok_on) = run_lp(fixture, &["--set", "lp.simplex.dualize=on"]);
+        let (off, _, ok_off) = run_lp(fixture, &["--set", "lp.simplex.dualize.mode=off"]);
+        let (on, err, ok_on) = run_lp(fixture, &["--set", "lp.simplex.dualize.mode=on"]);
         assert!(ok_off && ok_on, "{fixture}: a solve failed:\n{err}");
         assert!(off.contains("Model status: Optimal") && on.contains("Model status: Optimal"));
         assert_eq!(stat(&off, "stats.dualized"), "0");
@@ -70,10 +70,11 @@ fn the_dualize_arm_reaches_the_direct_optimum_and_is_echoed() {
 
 #[test]
 fn a_malformed_value_is_refused() {
-    let (_, err, ok) = run_lp("afiro.mps", &["--set", "lp.simplex.dualize=maybe"]);
+    let (_, err, ok) = run_lp("afiro.mps", &["--set", "lp.simplex.dualize.mode=maybe"]);
     assert!(!ok);
     assert!(
-        err.contains("--set lp.simplex.dualize=maybe") && err.contains("wants one of: on, off"),
+        err.contains("--set lp.simplex.dualize.mode=maybe")
+            && err.contains("wants one of: on, off, auto"),
         "the rejection must name the setting; stderr:\n{err}"
     );
 }

@@ -62,7 +62,7 @@ optimum.
 The pricer owns the whole choice of the leaving row: the built-in pricers' positive-edge
 preference does not apply to it. When the anti-cycling rule takes over after a long run of
 degenerate pivots, it chooses the row itself without calling the pricer. A warm re-solve that runs
-on the model's LP dual (`lp.simplex.warm_start.dual_form`) runs the primal simplex there, where no
+on the model's LP dual (`lp.simplex.dive.dual_form.mode`) runs the primal simplex there, where no
 dual pricer applies.
 
 ## Select it

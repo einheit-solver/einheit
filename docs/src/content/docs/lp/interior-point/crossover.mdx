@@ -14,10 +14,10 @@ carries no basis. The crossover turns the interior point into an optimal basic s
 cleanup finishes it, so the basis is optimal under the simplex's own tolerances, and a later solve
 can warm-start from it.
 
-### `crossover` <B k="carry">true</B> · `lp.ipm.crossover`
+### `crossover` <B k="carry">true</B> · `lp.ipm.crossover.mode`
 
 <Aside type="caution" title="Turning the crossover off changes the answer">
-With `lp.ipm.crossover = false`, the solve returns the interior iterate itself, with status
+With `lp.ipm.crossover.mode = "off"`, the solve returns the interior iterate itself, with status
 `Optimal`. Here `Optimal` means that the relative residuals and the gap met `1e-8` on the
 presolved, scaled model. No basis was proven optimal, and the solution has no basis to warm-start
 from. The objective can differ from the optimum past the tolerance: `-464.753141607164` on `afiro`,
@@ -27,7 +27,7 @@ to the dual simplex.
 
 ## The complementary push
 
-### `crossover_complementary` <B k="carry">true</B> · `lp.ipm.crossover_complementary` <B k="path">path change</B>
+### `crossover_complementary` <B k="carry">true</B> · `lp.ipm.crossover.mode = "complementary"` <B k="path">path change</B>
 
 By default the crossover builds its first basis in four steps.
 
@@ -94,7 +94,7 @@ cleanup stopped by the time limit ends the solve with `Iteration limit`.
 
 ## With the complementary push off
 
-### `crossover_push` <B k="carry">true</B> · `lp.ipm.crossover_push` <B k="path">path change</B>
+### `crossover_push` <B k="carry">true</B> · `lp.ipm.crossover.mode = "push"` <B k="path">path change</B>
 
 Read only when `crossover_complementary` is off. The guess arm then runs first, and the second arm
 cleans up a basis built by the **primal push** (Megiddo 1991; Bixby & Saltzman 1994):
@@ -117,7 +117,7 @@ cleans up a basis built by the **primal push** (Megiddo 1991; Bixby & Saltzman 1
 
 With `crossover_push` off as well, the guess arm runs alone.
 
-### `crossover_dual_push` <B k="off">false</B> · `lp.ipm.crossover_dual_push` <B k="path">path change</B>
+### `crossover_dual_push` <B k="off">false</B> · `lp.ipm.crossover.mode = "push_dual"` <B k="path">path change</B>
 
 Read only when `crossover_complementary` is off and `crossover_push` is on. After the primal push,
 every basic variable at a bound whose interior reduced cost points out of the basis by more than
@@ -160,7 +160,7 @@ stats.ipm.crossover_secs=0.000071    # wall time of the crossover: pushes and cl
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit lp afiro.mps --set lp.ipm.enabled=true --stats | grep crossover
+    $ einheit lp afiro.mps --set lp.use=ipm --stats | grep crossover
     stats.ipm.crossover_iters=0
     stats.ipm.crossover_winner=push
     stats.ipm.crossover_superbasics=1
@@ -169,7 +169,7 @@ stats.ipm.crossover_secs=0.000071    # wall time of the crossover: pushes and cl
     stats.ipm.crossover_secs=0.000071
 
     # The guess against the primal push.
-    $ einheit lp afiro.mps --set lp.ipm.enabled=true --set lp.ipm.crossover_complementary=false --stats | grep crossover
+    $ einheit lp afiro.mps --set lp.use=ipm --set `lp.ipm.crossover.mode = "complementary"`=false --stats | grep crossover
     stats.ipm.crossover_iters=0
     stats.ipm.crossover_winner=guess
     stats.ipm.crossover_superbasics=0
@@ -178,7 +178,7 @@ stats.ipm.crossover_secs=0.000071    # wall time of the crossover: pushes and cl
     stats.ipm.crossover_secs=0.000066
 
     # The interior point itself, without a basis.
-    $ einheit lp afiro.mps --set lp.ipm.enabled=true --set lp.ipm.crossover=false
+    $ einheit lp afiro.mps --set lp.use=ipm --set lp.ipm.crossover.mode=off
     Running einheit-lp 0.7.0
     Model status: Optimal
     Objective value: -464.753141607164
@@ -214,10 +214,10 @@ stats.ipm.crossover_secs=0.000071    # wall time of the crossover: pushes and cl
 
 ```rust
 pub struct IpmOptions {
-    pub crossover: bool,               // true:  lp.ipm.crossover
-    pub crossover_complementary: bool, // true:  lp.ipm.crossover_complementary
-    pub crossover_push: bool,          // true:  lp.ipm.crossover_push, with complementary off
-    pub crossover_dual_push: bool,     // false: lp.ipm.crossover_dual_push, with complementary off
+    pub crossover: bool,               // true:  lp.ipm.crossover.mode
+    pub crossover_complementary: bool, // true:  `lp.ipm.crossover.mode = "complementary"`
+    pub crossover_push: bool,          // true:  `lp.ipm.crossover.mode = "push"`, with complementary off
+    pub crossover_dual_push: bool,     // false: `lp.ipm.crossover.mode = "push_dual"`, with complementary off
     // …
 }
 ```

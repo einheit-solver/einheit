@@ -1,7 +1,7 @@
 //! The dualize route's plumbing gate — the instance-adaptive form choice.
 //!
 //! What this gate is for. The route changes which *form* the solve runs on and must not change
-//! the answer; an unarmed solve records no route at all; an explicit `lp.simplex.dualize` pin stands the
+//! the answer; an unarmed solve records no route at all; an explicit `lp.simplex.dualize.mode` pin stands the
 //! route down; and while the tree is the pre-fit placeholder the CLI refuses to arm it, so a
 //! placeholder can never be mistaken for a decision. With the tree fitted, a tall probe (a
 //! road-attribute regression at the forge's sprint rung, inside the fitted leaf's support box)
@@ -42,7 +42,7 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, String, bool) {
 
 #[test]
 fn the_explicit_off_arm_records_nothing() {
-    let (out, err, ok) = run_lp("afiro.mps", &["--set", "lp.simplex.adaptive.dualize=false"]);
+    let (out, err, ok) = run_lp("afiro.mps", &["--set", "lp.simplex.dualize.mode=off"]);
     assert!(ok, "{err}");
     assert!(!out.contains("stats.adaptive.dualize="), "{out}");
 }
@@ -52,22 +52,22 @@ fn arming_the_route_on_the_placeholder_tree_is_refused() {
     if einheit::lp::adaptive::instance::DUALIZE_FITTED {
         return; // the fitted-tree assertions replace this one
     }
-    let (_, err, ok) = run_lp("afiro.mps", &["--set", "lp.simplex.adaptive.dualize=true"]);
+    let (_, err, ok) = run_lp("afiro.mps", &["--set", "lp.simplex.dualize.mode=auto"]);
     assert!(!ok, "the placeholder tree must not be armable");
     assert!(err.contains("pre-fit placeholder"), "{err}");
 }
 
 #[test]
 fn an_explicit_dualize_pin_stands_the_route_down() {
-    // `lp.simplex.dualize = "on"` with the route asked for: the pin wins, the solve runs on the dual, and no
+    // `lp.simplex.dualize.mode = "on"` with the route asked for: the pin wins, the solve runs on the dual, and no
     // route decision is recorded (Some(false) is an explicit stand-down, not a route).
     let (out, err, ok) = run_lp(
         "afiro.mps",
         &[
             "--set",
-            "lp.simplex.adaptive.dualize=true",
+            "lp.simplex.dualize.mode=auto",
             "--set",
-            "lp.simplex.dualize=on",
+            "lp.simplex.dualize.mode=on",
         ],
     );
     assert!(ok, "{err}");
@@ -93,7 +93,7 @@ fn a_dive_never_runs_on_the_dual_form() {
             "--dive",
             &nodes_arg,
             "--set",
-            "lp.simplex.dualize=on",
+            "lp.simplex.dualize.mode=on",
         ],
     );
     assert!(!ok, "a dualized root cannot feed a dive");
@@ -106,7 +106,7 @@ fn a_dive_never_runs_on_the_dual_form() {
             "--dive",
             &nodes_arg,
             "--set",
-            "lp.simplex.adaptive.dualize=false",
+            "lp.simplex.dualize.mode=off",
         ],
     );
     assert!(ok, "{err}");
@@ -126,7 +126,7 @@ fn a_tall_probe_routes_dual_and_reaches_the_direct_optimum() {
     }
     let (direct, err, ok) = run_lp(TALL, &[]);
     assert!(ok, "{err}");
-    let (routed, err, ok) = run_lp(TALL, &["--set", "lp.simplex.adaptive.dualize=true"]);
+    let (routed, err, ok) = run_lp(TALL, &["--set", "lp.simplex.dualize.mode=auto"]);
     assert!(ok, "{err}");
     assert!(routed.contains("stats.adaptive.dualize=dual"), "{routed}");
     assert!(
@@ -151,7 +151,7 @@ fn a_square_probe_routes_primal_and_solves_as_given() {
     if !einheit::lp::adaptive::instance::DUALIZE_FITTED {
         return;
     }
-    let (out, err, ok) = run_lp("afiro.mps", &["--set", "lp.simplex.adaptive.dualize=true"]);
+    let (out, err, ok) = run_lp("afiro.mps", &["--set", "lp.simplex.dualize.mode=auto"]);
     assert!(ok, "{err}");
     assert!(out.contains("stats.adaptive.dualize=primal"), "{out}");
     assert!(out.contains("stats.dualized=0"), "{out}");

@@ -69,7 +69,7 @@ fn the_switch_fires_and_devex_takes_over() {
         FIRING_FIXTURE,
         &[
             "--set",
-            "lp.simplex.method.dual.pricing.steepest.abandon=true",
+            "lp.simplex.method.dual.pricing.steepest.fallback=devex",
         ],
     );
     assert!(ok, "the arm must solve; stdout:\n{stdout}");
@@ -103,7 +103,7 @@ fn the_fired_arm_reaches_the_carry_optimum() {
         FIRING_FIXTURE,
         &[
             "--set",
-            "lp.simplex.method.dual.pricing.steepest.abandon=true",
+            "lp.simplex.method.dual.pricing.steepest.fallback=devex",
         ],
     );
     assert!(ok_b);
@@ -129,7 +129,7 @@ fn a_non_firing_instance_is_untouched_by_the_arm() {
             fixture,
             &[
                 "--set",
-                "lp.simplex.method.dual.pricing.steepest.abandon=true",
+                "lp.simplex.method.dual.pricing.steepest.fallback=devex",
             ],
         );
         assert!(ok_b, "{fixture} arm must solve");
@@ -163,7 +163,7 @@ fn the_switch_is_refused_under_the_other_pricers() {
             FIRING_FIXTURE,
             &[
                 "--set",
-                "lp.simplex.method.dual.pricing.steepest.abandon=true",
+                "lp.simplex.method.dual.pricing.steepest.fallback=devex",
                 "--set",
                 &format!("lp.simplex.method.dual.pricing.use={mode}"),
             ],
@@ -175,7 +175,7 @@ fn the_switch_is_refused_under_the_other_pricers() {
     }
 }
 
-/// **`lp.simplex.method.dual.pricing.steepest.abandon = false` reaches the carry, and the flag is not a `lp.simplex.method.dual.slipstream.enabled` member.** The
+/// **`lp.simplex.method.dual.pricing.steepest.fallback = "off"` reaches the carry, and the flag is not a `lp.simplex.method.dual.slipstream.mode = "by_size"` member.** The
 /// second half is a deliberate pin, not an omission: the switch was built as a candidate member and
 /// excluded on measurement (entering Devex mid-solve costs 11.2× on fastxgemm-n2r6s0t2 while
 /// entering it from pivot 0 wins at 0.80×). If a later change adds it to the set, this fails and
@@ -186,19 +186,19 @@ fn the_switch_is_off_by_default_and_out_of_the_slipstream_set() {
         FIRING_FIXTURE,
         &[
             "--set",
-            "lp.simplex.method.dual.pricing.steepest.abandon=true",
+            "lp.simplex.method.dual.pricing.steepest.fallback=devex",
             "--set",
-            "lp.simplex.method.dual.pricing.steepest.abandon=false",
+            "lp.simplex.method.dual.pricing.steepest.fallback=off",
         ],
     );
     assert!(ok);
     assert_eq!(stat(&stdout, "stats.dse_abandoned"), "0");
 
-    // `lp.simplex.method.dual.slipstream.force`, not `lp.simplex.method.dual.slipstream.enabled`: what is being pinned is the member SET, and the
+    // `lp.simplex.method.dual.slipstream.mode = "always"`, not `lp.simplex.method.dual.slipstream.mode = "by_size"`: what is being pinned is the member SET, and the
     // routed flag would let a size decision — not the set's composition — decide the assertion.
     let (stdout, ok) = run_lp(
         FIRING_FIXTURE,
-        &["--set", "lp.simplex.method.dual.slipstream.force=true"],
+        &["--set", "lp.simplex.method.dual.slipstream.mode=always"],
     );
     assert!(ok);
     assert_eq!(stat(&stdout, "stats.slipstream"), "1");

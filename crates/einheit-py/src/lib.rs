@@ -1082,7 +1082,7 @@ impl PyLpReopt {
             reopt_pivot_budget,
             reopt_pivot_budget_ratio,
         )?;
-        // `lp.simplex.warm_start.dual_form`, as the CLI's dive takes it: `auto` races the forms
+        // `lp.simplex.dive.dual_form.mode`, as the CLI's dive takes it: `auto` races the forms
         // on a tall model's first child (the default), `on` re-solves on the LP dual, `off` never.
         if let Some(form) = dual_form {
             opts.reopt_dual_form = match form {
@@ -1096,7 +1096,7 @@ impl PyLpReopt {
                 }
             };
         }
-        // `lp.simplex.warm_start.dual_steepest_edge`: the small-basis child prices on the mirror
+        // `lp.simplex.dive.dual_form.steepest_edge`: the small-basis child prices on the mirror
         // of the dual steepest edge, seeded from `set_root_edge_weights`.
         opts.reopt_dual_steepest_edge = dual_steepest_edge;
         let handle = &mut self.inner;

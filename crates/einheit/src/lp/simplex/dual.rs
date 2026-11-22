@@ -3981,7 +3981,7 @@ impl<'a> Solver<'a> {
     ///
     /// O(|pivot-row support|) via `alpha_touched` when the sparse scatter filled it, O(ntot) after
     /// a dense sweep — either way no BTRAN and no per-column dots.
-    /// `lp.simplex.method.dual.ratio_test.absorb_crossings`: walk the pivot row's support the
+    /// `lp.simplex.method.dual.ratio_test.absorb.crossings`: walk the pivot row's support the
     /// update just touched and shift every nonbasic whose reduced cost now sits on the wrong side
     /// of its bound by at most the tolerance back to exactly zero — the recorded shift
     /// `record_cost_shift` keeps, stripped at the end with the perturbation. A crossing is what the
@@ -4000,7 +4000,7 @@ impl<'a> Solver<'a> {
     /// set). Sized on first use — the recompute's rebuild runs before any push.
     // O(|pivot-row support|) via `alpha_touched` when the sparse scatter filled it, O(ntot)
     // after a dense sweep — either way no BTRAN and no per-column dots.
-    // `lp.simplex.method.dual.ratio_test.absorb_crossings`: walk the pivot row's support the update just touched and shift
+    // `lp.simplex.method.dual.ratio_test.absorb.crossings`: walk the pivot row's support the update just touched and shift
     // every nonbasic whose reduced cost now sits on the wrong side of its bound by at most the
     // tolerance back to exactly zero — the recorded shift `record_cost_shift` keeps, stripped at
     // the end with the perturbation. A crossing is what the ratio test's tie window allows a

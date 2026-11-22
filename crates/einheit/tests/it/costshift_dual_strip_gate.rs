@@ -6,7 +6,7 @@
 //! The strip (`Options::costshift_dual_strip`, default on) does it on the dual's own terms, in
 //! bounded rounds: strip, re-price at the true costs, flip each boxed wrong-signed column to its
 //! other bound, re-shift each one-sided or free one by `−d̄`, and re-solve warm. Only what survives
-//! the rounds falls to the primal cleanup. `lp.simplex.method.dual.phase1.cost_shift_strip = false`
+//! the rounds falls to the primal cleanup. `lp.simplex.method.dual.phase1.costshift.strip = false`
 //! is the pre-strip path, which hands the whole stripped basis to the cleanup at once.
 //!
 //! **Why only a hand-built arm is left.** The strip was built for mcsched's Cruise node LP

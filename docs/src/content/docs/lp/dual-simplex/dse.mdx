@@ -72,7 +72,7 @@ from above. Every touched row then inherited that error, which is the rot the mi
 exists to reset. The exact value is already in hand from the CHUZR BTRAN, so this costs one store
 per pivot. <B k="path">path change</B>.
 
-### `abandon` <B k="off">false</B> · `lp.simplex.method.dual.pricing.steepest.abandon`
+### `abandon` <B k="off">false</B> · `lp.simplex.method.dual.pricing.steepest.fallback = "devex"`
 
 Switch from steepest-edge to Devex mid-solve when the weights stop reducing the iteration count.
 Used by the slipstream configuration, not by the default one, and has no effect under any pricer
@@ -105,7 +105,7 @@ Four knobs override compiled constants. All default to `None`, meaning "use the 
 The whole-vector recompute runs as a blocked `B⁻ᵀ` row-norms kernel (one factor stream per tile)
 instead of `m` separate per-row BTRANs. Both the library and the CLI default this **on**:
 
-- `set_dse_recompute_batched(false)` on the basis object, or `lp.simplex.method.dual.pricing.steepest.recompute_batched = false`, restores
+- `set_dse_recompute_batched(false)` on the basis object, or `lp.simplex.method.dual.pricing.steepest.recompute = "per_row"`, restores
   the per-row kernel. <B k="path">path change</B>
 - `lp.simplex.method.dual.pricing.steepest.batch_tile = N` sets the lanes per blocked pass, dispatched over `{4, 8, 16, 32, 64}`; other
   values fall back to the default `32`. The answer is tile-width-invariant.

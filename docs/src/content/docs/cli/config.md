@@ -33,9 +33,9 @@ mode = "off"
 use = "devex"
 
 [lp.simplex.method.dual.ratio_test]
-bound_flip = false
+long_step = false
 
-[lp.simplex.factorization]
+[lp.simplex.factorization.rebuild]
 eta_budget = 50
 ```
 
@@ -43,17 +43,17 @@ The tree of the built-in simplex:
 
 | Key | What it holds |
 | --- | --- |
-| `lp.use` | the component that solves the LP: `simplex`, the built-in simplex, or a [plugin](/plugins/selecting/) backend |
-| `lp.simplex` | the built-in simplex's settings, with the tables `presolve`, `scaling`, `factorization`, `solves`, `resync`, `adaptive` and `warm_start` |
-| `lp.simplex.method.use` | the simplex method: `dual` or `primal` |
+| `lp.use` | the component that solves the LP: `simplex`, the built-in simplex; `ipm`, the built-in [interior-point method](/lp/interior-point/); or a [plugin](/plugins/selecting/) backend |
+| `lp.simplex` | the built-in simplex's settings, with the tables `presolve`, `scaling`, `dualize`, `factorization`, `solves`, `resync` and `dive` |
+| `lp.simplex.method.use` | the simplex method: `dual`, `primal`, or `by_shape` (chosen by the model's shape) |
 | `lp.simplex.method.dual` | the dual simplex's settings, with the tables `phase1`, `ratio_test`, `perturbation`, `slipstream` and `row_choice` |
-| `lp.simplex.method.dual.pricing.use` | the dual pricing rule: `steepest`, `devex` or `dantzig` |
+| `lp.simplex.method.dual.pricing.use` | the dual pricing rule: `steepest`, `devex`, `dantzig`, or `auto` (steepest edge or Devex, chosen per model) |
 | `lp.simplex.method.dual.pricing.steepest` | the steepest-edge settings |
-| `lp.simplex.method.dual.phase1.use` | the dual phase 1: `boundflip` or `costshift` |
+| `lp.simplex.method.dual.phase1.use` | the dual phase 1: `boundflip`, `costshift`, or `auto` (chosen per model by `phase1.auto.shift_share`); each has its settings in a table of its own name |
 | `lp.simplex.method.primal` | the primal simplex's settings |
 | `lp.simplex.method.primal.pricing.use` | the primal pricing rule: `devex` or `dantzig` |
 | `lp.simplex.factorization.use` | the factorization kernel: `bump`, `markowitz` or `flat_csc` |
-| `lp.ipm` | the [interior-point method](/lp/interior-point/)'s settings; `enabled = true` solves the LP with it in place of the simplex |
+| `lp.ipm` | the [interior-point method](/lp/interior-point/)'s settings, read when `lp.use = "ipm"` |
 
 The [option reference](/cli/reference/#solver-settings) lists every setting with its values and
 default. The MIP solver's settings are the `mip.*` tree, described in [MIP settings](#mip-settings).
@@ -117,7 +117,9 @@ drift_check_alpha = true
 
 [lp.simplex.factorization]
 markowitz_limit = "exact"  # the exhaustive pivot search, not the capped one
-refactor_clock = 1.0       # rebuild sooner than the shipped 2.0
+
+[lp.simplex.factorization.rebuild]
+fill_clock = 1.0           # rebuild sooner than the shipped clock
 eta_budget = 50            # and never accumulate a long eta file
 ```
 
@@ -145,12 +147,14 @@ sustain = true
 exact_on_accept = true
 
 [lp.simplex.method.dual.ratio_test]
-bound_flip = true
+long_step = true
 movability_screen = true
 
 [lp.simplex.method.dual.phase1]
 use = "boundflip"
-strategy = "adaptive"
+
+[lp.simplex.method.dual.phase1.boundflip]
+pace = "adaptive"
 
 [lp.simplex.presolve]
 mode = "on"
@@ -204,14 +208,15 @@ $ einheit config > einheit.toml
 
 [lp.ipm]
 
-# Solve the LP by the interior-point method instead of the simplex method
-# enabled = false
+# The linear system each interior-point step is solved through: the cheapest by their
+# factorizations, the normal equations, the augmented system, or the column-space normal equations
+# (a model whose rows are all inequalities) (auto | normal | augmented | column)
+# system = "auto"
 …
 ```
 
 Every line is commented out, so the printed file changes nothing until you uncomment a setting
-and edit it. A setting whose default is chosen inside the solver library prints no value; leaving
-it commented keeps that default.
+and edit it. Each setting prints the value the solver ships with.
 
 `einheit config` takes `--config` and `--set` too. The settings they change are printed as live
 lines, so the output is a file that reproduces them:
@@ -235,8 +240,8 @@ $ einheit model.mps --config tuned.toml --set lp.simplex.presolve.mode=on
 ```
 
 Inside one file, a setting that configures several others applies first, so a more specific
-setting beside it takes effect. `lp.simplex.method.dual.slipstream.enabled = true` with
-`candidate_set = false` enables the slipstream configuration without its candidate set.
+setting beside it takes effect. `lp.simplex.method.dual.slipstream.mode = "by_size"` with
+`candidate_set = "off"` engages the slipstream configuration without its candidate set.
 
 ## Errors
 

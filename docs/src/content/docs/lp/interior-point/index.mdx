@@ -32,16 +32,16 @@ The IPM is **off** by default for an LP solve. The dual simplex is the default d
 
 ## Turn it on
 
-### `lp.ipm.enabled` <B k="off">false</B> <B k="path">path change</B>
+### `lp.use = "ipm"` <B k="off">false</B> <B k="path">path change</B>
 
-Set `lp.ipm.enabled = true`. In Rust, call `einheit::lp::ipm::solve` in place of
+Set `lp.use = "ipm"`. In Rust, call `einheit::lp::ipm::solve` in place of
 `einheit::lp::simplex::solve`. With the crossover on, the IPM returns an optimal basis of the same
 optimum as the simplex, possibly at a different vertex.
 
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit lp afiro.mps --set lp.ipm.enabled=true
+    $ einheit lp afiro.mps --set lp.use=ipm
     Running einheit-lp 0.7.0
     Model status: Optimal
     Objective value: -464.753142857143
@@ -74,7 +74,7 @@ optimum as the simplex, possibly at a different vertex.
 
     ```console
     $ pip install "einheit[cli]"
-    $ einheit lp model.mps --set lp.ipm.enabled=true
+    $ einheit lp model.mps --set lp.use=ipm
     ```
 
     See [Python](/install/python/#the-command-line).
@@ -127,7 +127,7 @@ did not run.
 When presolve leaves no rows, steps 2 to 5 do not run. The dual simplex settles each column at its
 best bound.
 
-The CLI does not build the LP dual form for the IPM, so `lp.simplex.dualize` and the adaptive
+The CLI does not build the LP dual form for the IPM, so `lp.simplex.dualize.mode` and the adaptive
 dualize route have no effect under it. The library's `ipm::solve` does read `Options::dualize` and
 `Options::adaptive_dualize`. Both are off by default; turned on, they route the solve through the
 model's LP dual, as they do for the simplex.
@@ -150,13 +150,13 @@ line:
 | Label | What ran |
 | --- | --- |
 | `interior point with crossover` | The IPM and its crossover. |
-| `interior point` | The IPM with `lp.ipm.crossover = false`. |
+| `interior point` | The IPM with `lp.ipm.crossover.mode = "off"`. |
 | `dual simplex (the interior-point method gave up)` | The fallback: the dual simplex took over from scratch. |
 | `dual simplex (presolve left no rows for the interior-point method)` | Presolve removed every row, so the simplex set each column to its best bound and the IPM did not run. |
 | `presolve (no solver ran after it)` | Presolve decided the model on its own, for example by proving it infeasible. |
 
 ```console
-$ einheit lp afiro.mps --set lp.ipm.enabled=true --display pretty
+$ einheit lp afiro.mps --set lp.use=ipm --display pretty
 einheit 0.7.0  afiro.mps
 
   Model      27 rows   32 columns   83 nonzeros            read 0.07 ms
@@ -189,10 +189,10 @@ lines.
 ```rust
 // einheit::lp::ipm
 pub struct IpmOptions {
-    pub crossover: bool,               // true   lp.ipm.crossover
-    pub crossover_push: bool,          // true   lp.ipm.crossover_push
-    pub crossover_dual_push: bool,     // false  lp.ipm.crossover_dual_push
-    pub crossover_complementary: bool, // true   lp.ipm.crossover_complementary
+    pub crossover: bool,               // true   lp.ipm.crossover.mode
+    pub crossover_push: bool,          // true   `lp.ipm.crossover.mode = "push"`
+    pub crossover_dual_push: bool,     // false  `lp.ipm.crossover.mode = "push_dual"`
+    pub crossover_complementary: bool, // true   `lp.ipm.crossover.mode = "complementary"`
     pub tolerance: f64,                // 1e-8   library only
     pub max_iters: u32,                // 200    library only
     pub max_correctors: u32,           // 4      library only

@@ -1,5 +1,5 @@
 //! **per-side implied-free admission — correctness gate.** The lever
-//! ([`FillRules::implied_free_per_side`] / `lp.simplex.presolve.implied_free_per_side`) judges each side of
+//! ([`FillRules::implied_free_per_side`] / `lp.simplex.presolve.implied.free = "per_side"`) judges each side of
 //! a substitution pivot's box on its own: a side is implied when the deps' activity bounds it at
 //! least as tightly as the explicit bound, *or* the explicit bound on that side is infinite and
 //! needs nothing. The two-sided carry refused any candidate whose deps' activity was unbounded on

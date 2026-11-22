@@ -18,7 +18,7 @@
 //! use = "devex"
 //!
 //! [lp.simplex.method.dual.ratio_test]
-//! bound_flip = false
+//! long_step = false
 //! ```
 //!
 //! A setting of a component its strategy does not select is refused when the strategy is set (see
@@ -27,7 +27,7 @@
 //!
 //! A file, a `--set`, and (while they exist) the algorithm flags all apply a setting through the
 //! same table entry, so the three cannot disagree. Within one file the settings apply in table
-//! order, which puts a setting that configures several others (`lp.simplex.method.dual.slipstream.enabled`)
+//! order, which puts a setting that configures several others (`lp.simplex.method.dual.slipstream.mode = "by_size"`)
 //! before the specific ones beside it, so the specific one wins.
 //!
 //! A key the table does not know, a value a setting does not accept, and `false` for a setting
@@ -74,6 +74,9 @@ const MIP_TABLES: [&str; 1] = ["mip"];
 /// the strategy `lp`. No plugin may be named `simplex`, so no plugin item's settings sit here.
 pub(crate) const BUILTIN_PREFIX: &str = "lp.simplex.";
 
+/// The value of `lp.use` that runs the built-in interior-point method.
+pub(crate) const IPM_BACKEND: &str = "ipm";
+
 /// The built-in interior-point method's settings sit under this prefix, beside the simplex's.
 pub(crate) const BUILTIN_IPM_PREFIX: &str = "lp.ipm.";
 
@@ -101,6 +104,9 @@ fn is_pricer_plugin_key(key: &str) -> bool {
 fn replaced(key: &str) -> Option<String> {
     if let Some(new) = super::renamed::renamed(key) {
         return Some(format!("`{key}` is now `{new}`"));
+    }
+    if let Some((new, how)) = super::renamed::reshaped(key) {
+        return Some(format!("`{key}` is now `{new}`: {how}"));
     }
     Some(match key {
         "lp.backend" => format!("`{key}` is now `{BACKEND_KEY}`"),
@@ -206,7 +212,11 @@ fn apply_plugin_key(s: &mut Settings, key: &str, value: Value) -> Option<Result<
         }));
     }
     Some(match key {
-        BACKEND_KEY => single(value).map(|name| s.backend = Some(name)),
+        // The interior-point method is built in beside the simplex: `lp.use = "ipm"` runs it.
+        BACKEND_KEY => single(value).map(|name| {
+            s.ipm = name == IPM_BACKEND;
+            s.backend = (!s.ipm).then_some(name);
+        }),
         OBSERVERS_KEY => list(value).map(|names| s.observers = names),
         CONTROLLERS_KEY => list(value).map(|names| s.controllers = names),
         _ => return None,
@@ -517,6 +527,11 @@ pub(crate) fn check_components(s: &Settings, applied: &[&'static str]) -> Result
         let Some(chosen) = (flag.default)(s) else {
             continue;
         };
+        // A choice made while the model is solved (`auto`, `by_shape`) may pick any component, so
+        // each component's settings stand.
+        if chosen == "auto" || chosen == "by_shape" {
+            continue;
+        }
         let strategy = &slot_key[..slot_key.len() - ".use".len()];
         for key in applied {
             let Some((component, _)) = key
@@ -536,8 +551,8 @@ pub(crate) fn check_components(s: &Settings, applied: &[&'static str]) -> Result
     Ok(())
 }
 
-/// The table a key sits in, and its name there: `lp.simplex.method.dual.ratio_test.bound_flip` →
-/// (`lp.simplex.method.dual.ratio_test`, `bound_flip`).
+/// The table a key sits in, and its name there: `lp.simplex.method.dual.ratio_test.long_step` →
+/// (`lp.simplex.method.dual.ratio_test`, `long_step`).
 fn split(key: &str) -> (&str, &str) {
     key.rsplit_once('.').unwrap_or(("", key))
 }
@@ -549,7 +564,7 @@ fn literal(flag: &Flag, s: &Settings, applied: bool) -> Option<String> {
         Shape::Switch(_) => match current.as_deref() {
             Some("on") => Some("true".to_string()),
             Some("off") => Some("false".to_string()),
-            // A switch with no readable state (`slipstream.force`) that was applied was switched on.
+            // A switch with no readable state that was applied was switched on.
             _ => applied.then(|| "true".to_string()),
         },
         Shape::Value { choices, .. } => current.map(|v| {
@@ -642,13 +657,17 @@ pub(crate) fn render_plugins(s: &Settings, registry: &crate::plugin::Registry) -
     comment(
         &mut out,
         &format!(
-            "The LP backend that solves the model, by name. Available: {}.",
+            "The LP backend that solves the model, by name: the simplex, the interior-point \
+             method (`ipm`), or a plugin's. Available: {}, {IPM_BACKEND}.",
             registry.names(Kind::Backend).join(", ")
         ),
     );
     match &s.backend {
         Some(name) => {
             let _ = writeln!(out, "use = {name:?}");
+        }
+        None if s.ipm => {
+            let _ = writeln!(out, "use = {IPM_BACKEND:?}");
         }
         None => {
             let _ = writeln!(out, "# use = {:?}", super::plugins::BUILTIN_BACKEND);
@@ -798,8 +817,8 @@ mod tests {
         apply_toml(
             &mut s,
             "[lp.simplex.presolve]\nmode = \"off\"\n\n[lp.simplex.method.dual.pricing]\n\
-             use = \"devex\"\n\n[lp.simplex.method.dual.ratio_test]\nbound_flip = false\n\n\
-             [lp.simplex.factorization]\neta_budget = 50\n",
+             use = \"devex\"\n\n[lp.simplex.method.dual.ratio_test]\nlong_step = false\n\n\
+             [lp.simplex.factorization.rebuild]\neta_budget = 50\n",
             &mut applied,
         )
         .unwrap();
@@ -893,7 +912,7 @@ mod tests {
         assert!(e.contains("dantzig, steepest, devex"), "{e}");
         let e = apply_set(
             &mut s,
-            "lp.simplex.factorization.eta_budget=0",
+            "lp.simplex.factorization.rebuild.eta_budget=0",
             &mut Vec::new(),
         )
         .unwrap_err();
@@ -912,18 +931,18 @@ mod tests {
         let mut s = Settings::default();
         let e = apply_set(
             &mut s,
-            "lp.simplex.presolve.aggregator=false",
+            "lp.simplex.presolve.multi_sub=false",
             &mut Vec::new(),
         )
         .unwrap_err();
         assert!(e.contains("can only be set to true"), "{e}");
         apply_set(
             &mut s,
-            "lp.simplex.presolve.aggregator=true",
+            "lp.simplex.presolve.multi_sub=true",
             &mut Vec::new(),
         )
         .unwrap();
-        assert!(s.presolve_flags.aggregator);
+        assert!(s.presolve_flags.multi_sub);
     }
 
     #[test]
@@ -931,7 +950,7 @@ mod tests {
         let mut s = Settings::default();
         apply_toml(
             &mut s,
-            "lp.simplex.presolve.dup_cols = false\nlp.simplex.dualize = true\n",
+            "lp.simplex.presolve.dup_cols = false\nlp.simplex.dualize.mode = true\n",
             &mut Vec::new(),
         )
         .unwrap();
@@ -950,7 +969,7 @@ mod tests {
             &mut Vec::new(),
         )
         .unwrap();
-        apply_set(&mut s, "lp.simplex.dualize=true", &mut Vec::new()).unwrap();
+        apply_set(&mut s, "lp.simplex.dualize.mode=on", &mut Vec::new()).unwrap();
         assert_eq!(s.presolve_flags.dup_cols, Some(false));
         assert!(s.dualize && s.dualize_explicit);
     }
@@ -984,7 +1003,21 @@ mod tests {
         // A strategy's own settings are not a component's.
         components(&[
             "lp.simplex.method.dual.phase1.use=costshift",
-            "lp.simplex.method.dual.phase1.strategy=adaptive",
+            "lp.simplex.method.dual.phase1.pace_check=false",
+        ])
+        .unwrap();
+        // A component's table is refused beside another selection, and stands beside a choice
+        // made while the model is solved.
+        let e = components(&[
+            "lp.simplex.method.dual.phase1.use=costshift",
+            "lp.simplex.method.dual.phase1.boundflip.pace=adaptive",
+        ])
+        .unwrap_err();
+        assert!(e.contains("is a setting of `boundflip`"), "{e}");
+        components(&[
+            "lp.simplex.method.dual.phase1.use=auto",
+            "lp.simplex.method.dual.phase1.auto.shift_share=0.25",
+            "lp.simplex.method.dual.phase1.boundflip.pace=adaptive",
         ])
         .unwrap();
     }
@@ -1035,12 +1068,13 @@ mod tests {
         let mut applied = Vec::new();
         for set in [
             "lp.simplex.method.dual.pricing.use=devex",
-            "lp.simplex.presolve.fill_cap=5",
-            "lp.simplex.factorization.refactor_clock=off",
-            "lp.simplex.method.dual.phase1.route_shift_share=0.25",
-            "lp.simplex.method.dual.slipstream.force=true",
+            "lp.simplex.presolve.aggregator.fill_cap=5",
+            "lp.simplex.factorization.rebuild.fill_clock=off",
+            "lp.simplex.method.dual.phase1.use=auto",
+            "lp.simplex.method.dual.phase1.auto.shift_share=0.25",
+            "lp.simplex.method.dual.slipstream.mode=always",
             "lp.simplex.solves.mark_walk=false",
-            "lp.simplex.warm_start.pivot_budget=on",
+            "lp.simplex.dive.pivot_budget=1.5",
             "lp.simplex.method.dual.ratio_test.small_pivot_rel=off",
         ] {
             apply_set(&mut s, set, &mut applied).unwrap();

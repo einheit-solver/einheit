@@ -21,7 +21,7 @@
 //!   `#[ignore]`d hard tier (greenbea/25fv47) for the nightly.
 //! * **Non-vacuity** — the guard-only counter [`Solution::packed_updates`] (`on > 0 && off ==
 //!   0`), proving the Options→basis routing genuinely engaged.
-//! * **Selector** — `ft_scheme_packed: false` (`lp.simplex.factorization.update_scheme = "carry"`)
+//! * **Selector** — `ft_scheme_packed: false` (`lp.simplex.factorization.update.scheme = "carry"`)
 //!   is the off-switch and reaches the carry; an unknown scheme name fails loudly; an explicit
 //!   `append` keeps precedence over `packed`.
 //!

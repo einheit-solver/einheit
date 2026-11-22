@@ -61,7 +61,7 @@ The MILP solver is a preview: its interfaces and defaults can change between rel
 - One `einheit::solve` solves every kind of model; `einheit::solve_with` takes options.
 - A plugin system: plugins are shared libraries loaded through a C ABI, with SDKs for Rust, C and C++. Plugins can provide LP backends, dual pricers, observers, controllers, branchers, primal heuristics, cut separators and lazy-constraint checks. `cargo einheit` installs, lists, updates, removes and syncs plugins, and `einheit plugin` builds a binary with plugins compiled in.
 - `einheit.form`, a modeling layer for Python and Rust, as a preview, including indicator constraints.
-- An interior-point method with crossover (`lp.ipm.enabled`). The MILP root LP can be solved by it.
+- An interior-point method with crossover (`lp.use = "ipm"`). The MILP root LP can be solved by it.
 - Callbacks and plugins for Python.
 - `einheit mip` reads `--config` and `--set`, and every MIP search option is a `mip.*` setting.
 - A live progress display for MIP solves, with a gap plot, on a terminal by default. It follows `--color`, `EINHEIT_COLOR` and `NO_COLOR`.

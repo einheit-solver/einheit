@@ -12,18 +12,18 @@ Every pivot replaces one column of the basis. Rather than factorize again, the e
 are amended — which is what makes a simplex iteration cheap, and what the
 [rebuild triggers](/lp/factorization/rebuild/) eventually undo.
 
-## `ft_scheme_packed` <B k="carry">true</B> · `lp.simplex.factorization.update_scheme = "packed"` <B k="path">path change</B>
+## `ft_scheme_packed` <B k="carry">true</B> · `lp.simplex.factorization.update.scheme = "packed"` <B k="path">path change</B>
 
 The shipped update scheme: the append scheme's update on a **packed** column-wise U: the column store is built once per
 refactorize and only ever swap-deleted from or appended to, so no update patches or rebuilds it.
 The spike comes from the entering FTRAN's stash and the pivotal-row eta from the pivotal-row
 BTRAN's own `Uᵀ` leg, so the update does no triangular solve of its own. The dense FTRAN U leg is a
 column loop with a zero test — on a dense-factor basis it touches only the columns whose result
-entry is nonzero. `stats.packed_updates` counts how often it ran. `lp.simplex.factorization.update_scheme = "carry"`
+entry is nonzero. `stats.packed_updates` counts how often it ran. `lp.simplex.factorization.update.scheme = "carry"`
 selects bump retriangularization, the scheme that was the default before this one; an explicit
 `append` takes precedence over the packed default.
 
-## `ft_scheme_append` <B k="off">false</B> · `lp.simplex.factorization.update_scheme = "append"` <B k="path">path change</B>
+## `ft_scheme_append` <B k="off">false</B> · `lp.simplex.factorization.update.scheme = "append"` <B k="path">path change</B>
 
 Use an append-style update scheme instead of bump retriangularization. Per pivot: delete
 the pivotal row and column from the U stores, append the spike column at the end of the pivot
@@ -35,11 +35,11 @@ It replaces the update kernel *and* the U legs of the four triangular solves tog
 on, `u_back_colscatter` has no effect (the scheme's U leg is already a column scatter).
 `stats.append_updates` counts how often it ran.
 
-`lp.simplex.factorization.update_scheme` accepts `"carry"`, `"append"` or `"packed"`. It is a named value
+`lp.simplex.factorization.update.scheme` accepts `"carry"`, `"append"` or `"packed"`. It is a named value
 rather than a switch so that a misspelled scheme is rejected instead of silently running the
 default.
 
-## `ft_update_column_u` <B k="carry">true</B> · `lp.simplex.factorization.update_column_u = false` <B k="identical">byte-identical</B>
+## `ft_update_column_u` <B k="carry">true</B> · `lp.simplex.factorization.update.column_driven.enabled = false` <B k="identical">byte-identical</B>
 
 Drop the leaving column from the above-bump rows by enumerating the maintained **column** store,
 rather than scanning every above-window row: `O(nnz leaving column)` instead of `O(nnz above-window)`.
@@ -49,7 +49,7 @@ Everything else about the update — spike solve, bump elimination, rotation, bu
 untouched, and per-row content is preserved, so the flip is byte-identical. It falls back to the
 row-driven scan when the maintained store is stale.
 
-## `adj_guard_consumption` <B k="carry">true</B> · `lp.simplex.factorization.adj_guard_consumption = false` <B k="identical">byte-identical</B>
+## `adj_guard_consumption` <B k="carry">true</B> · `lp.simplex.factorization.update.column_driven.consumption_guard = false` <B k="identical">byte-identical</B>
 
 Use a relaxed live-nnz guard (`window_nnz × 1.4 ≤ live nnz(U)`) for the decision to *patch* rather
 than *invalidate* the adjacency store, instead of the older `window_nnz × 3 ≤ arena length` form.
@@ -57,18 +57,18 @@ The older guard declined the mid-width band that is worth patching; under a colu
 store is consumed on every update, so each decline forced a fallback.
 
 <Aside type="danger" title="These two are a pair">
-`lp.simplex.factorization.adj_guard_consumption` is a **no-op without** `lp.simplex.factorization.update_column_u`, and the CLI rejects the
+`lp.simplex.factorization.update.column_driven.consumption_guard` is a **no-op without** `lp.simplex.factorization.update.column_driven.enabled`, and the CLI rejects the
 orphan form outright:
 
 ```console
-$ einheit lp m.mps --set lp.simplex.factorization.adj_guard_consumption=true --set lp.simplex.factorization.update_column_u=false
-einheit lp: lp.simplex.factorization.adj_guard_consumption requires lp.simplex.factorization.update_column_u — the relaxed patch
+$ einheit lp m.mps --set lp.simplex.factorization.update.column_driven.consumption_guard=true --set lp.simplex.factorization.update.column_driven.enabled=false
+einheit lp: lp.simplex.factorization.update.column_driven.consumption_guard requires lp.simplex.factorization.update.column_driven.enabled — the relaxed patch
 guard is tuned for that every-update consumer and is inert without it; …
 ```
 
 Accepting it would let a run set the guard alone and measure no difference from the default.
-Both on, both off, or the column-driven delete alone: `lp.simplex.factorization.update_column_u = true` with
-`lp.simplex.factorization.adj_guard_consumption = false`.
+Both on, both off, or the column-driven delete alone: `lp.simplex.factorization.update.column_driven.enabled = true` with
+`lp.simplex.factorization.update.column_driven.consumption_guard = false`.
 </Aside>
 
 The non-vacuity observable is `stats.adj_guard_relaxed_patches` — patches the older guard would have

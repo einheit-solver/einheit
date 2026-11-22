@@ -4,7 +4,7 @@
 //! **fixpoint drip**: binkar10_1's root (aggressive reduction 19.5% < the 0.20 gate → REVERT)
 //! measured 201 passes / 98.7 ms to drain 200 substitutions the aggressive arm's multi-sub took in
 //! 2 passes. The lever ([`DefaultPresolve::revert_multi_sub`] /
-//! `lp.simplex.presolve.revert_sub = "multi" | "single"`) lets the revert arm inherit the shipped
+//! `lp.simplex.presolve.aggregator.revert_sub = "multi" | "single"`) lets the revert arm inherit the shipped
 //! multi-substitution + drain-cursor machinery (strict carry fill rules unchanged) — both reach the
 //! same fixpoint family, so a same-optimum (order-may-differ) change, gated two-arm:
 //!

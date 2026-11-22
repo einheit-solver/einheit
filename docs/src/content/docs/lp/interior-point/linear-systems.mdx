@@ -119,12 +119,12 @@ it. `system` is empty when the IPM did not run because presolve left no rows.
     inequality rows and 324 columns. `auto` takes the column-space system:
 
     ```console
-    $ einheit lp dualize-tall-probe.mps --set lp.ipm.enabled=true --stats | grep -E 'ipm\.(iters|system|factor_flops)='
+    $ einheit lp dualize-tall-probe.mps --set lp.use=ipm --stats | grep -E 'ipm\.(iters|system|factor_flops)='
     stats.ipm.iters=14
     stats.ipm.system=column
     stats.ipm.factor_flops=6.698e5
 
-    $ einheit lp dualize-tall-probe.mps --set lp.ipm.enabled=true --set lp.ipm.system=augmented --stats | grep -E 'ipm\.(iters|system|factor_flops)='
+    $ einheit lp dualize-tall-probe.mps --set lp.use=ipm --set lp.ipm.system=augmented --stats | grep -E 'ipm\.(iters|system|factor_flops)='
     stats.ipm.iters=14
     stats.ipm.system=augmented
     stats.ipm.factor_flops=1.039e6
@@ -134,7 +134,7 @@ it. `system` is empty when the IPM did not run because presolve left no rows.
     run. `normal_nnz` and `factor_flops` still describe the normal equations:
 
     ```console
-    $ einheit lp dualize-tall-probe.mps --set lp.ipm.enabled=true --set lp.ipm.system=normal --stats | grep -E 'ipm\.(iters|system|normal_nnz|factor_flops)='
+    $ einheit lp dualize-tall-probe.mps --set lp.use=ipm --set lp.ipm.system=normal --stats | grep -E 'ipm\.(iters|system|normal_nnz|factor_flops)='
     stats.ipm.iters=16
     stats.ipm.system=augmented
     stats.ipm.normal_nnz=7141
@@ -144,7 +144,7 @@ it. `system` is empty when the IPM did not run because presolve left no rows.
     `afiro` has equality rows, so `column` runs the normal equations:
 
     ```console
-    $ einheit lp afiro.mps --set lp.ipm.enabled=true --set lp.ipm.system=column --stats | grep 'ipm\.system='
+    $ einheit lp afiro.mps --set lp.use=ipm --set lp.ipm.system=column --stats | grep 'ipm\.system='
     stats.ipm.system=normal
     ```
   </TabItem>

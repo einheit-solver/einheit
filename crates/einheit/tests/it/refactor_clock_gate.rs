@@ -1,7 +1,7 @@
 //! **The synthetic-clock refactorize trigger — correctness gate.** The clock (eta-nnz vs base-fill
 //! rebuild condition beside the eta-count budget) is **the compiled default at α = 2** since
 //! ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default);
-//! [`SparseLu::refactor_clock_off`] / `lp.simplex.factorization.refactor_clock = "off"` reach the
+//! [`SparseLu::refactor_clock_off`] / `lp.simplex.factorization.rebuild.fill_clock = "off"` reach the
 //! disarmed pre-clock carry (the A arm of history). More/earlier rebuilds change the FT-update
 //! chains → a different (legitimately moving) pivot path, so the flip earned the two-arm
 //! same-optimum + non-vacuity gate + the Sprint ABBA (B/A 0.9362); the wall verdict is measured

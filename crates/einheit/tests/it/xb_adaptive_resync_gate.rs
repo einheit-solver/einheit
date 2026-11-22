@@ -54,7 +54,7 @@ fn solve_fixture(name: &str, adaptive: bool) -> Solution {
     sol
 }
 
-/// **ADP-1.** The positional arm (`lp.simplex.resync.adaptive = false`) is what the measured
+/// **ADP-1.** The positional arm (`lp.simplex.resync.margin.adaptive = false`) is what the measured
 /// cadence is measured against; it fires on position alone and passes over nothing.
 #[test]
 fn the_positional_arm_skips_nothing() {

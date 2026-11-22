@@ -11,7 +11,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 Under the IPM, every `Optimal`, `Infeasible` or `Unbounded` status comes from the simplex (a
 crossover cleanup, the fallback, or the path for a model with no rows) or, for `Infeasible`, from
-presolve. The one exception is a converged run with `lp.ipm.crossover = false`, which returns
+presolve. The one exception is a converged run with `lp.ipm.crossover.mode = "off"`, which returns
 `Optimal` from the tolerance test ([Crossover](/lp/interior-point/crossover/)). This page lists every
 way the iterations end, what follows each, and how the limits apply.
 
@@ -93,7 +93,7 @@ End
 ```
 
 ```console
-$ einheit lp infeasible.lp --set lp.ipm.enabled=true --stats | grep -E '^Model status|ipm\.(iters|converged|fell_back)='
+$ einheit lp infeasible.lp --set lp.use=ipm --stats | grep -E '^Model status|ipm\.(iters|converged|fell_back)='
 Model status: Infeasible
 stats.ipm.iters=33
 stats.ipm.converged=0
@@ -112,13 +112,13 @@ are not repeated, the driver is the dual simplex, and the rest of your `Options`
   the model infeasible or unbounded.
 
 The pretty display then names the method `dual simplex (the interior-point method gave up)`. With
-`lp.ipm.crossover = false` there is no handoff, so a run that does not converge always falls back.
+`lp.ipm.crossover.mode = "off"` there is no handoff, so a run that does not converge always falls back.
 
 When the model has no rows after presolve, the IPM does not run at all. The dual simplex settles
 each column at its best bound, and the IPM's counters stay at zero:
 
 ```console
-$ einheit lp box.mps --set lp.ipm.enabled=true --stats | grep -E '^Model status|ipm\.(iters|converged|fell_back|system)='
+$ einheit lp box.mps --set lp.use=ipm --stats | grep -E '^Model status|ipm\.(iters|converged|fell_back|system)='
 Model status: Optimal
 stats.ipm.iters=0
 stats.ipm.converged=0
@@ -183,14 +183,14 @@ they are the last iterate the run checked.
   <TabItem label="CLI">
     ```console
     # A 60-second limit, measured from the start of the interior-point solve.
-    $ einheit lp afiro.mps --set lp.ipm.enabled=true --time-limit 60
+    $ einheit lp afiro.mps --set lp.use=ipm --time-limit 60
     Running einheit-lp 0.7.0
     Model status: Optimal
     Objective value: -464.753142857143
     Simplex iterations: 0
 
     # Did the iterations converge, and did the dual simplex take over?
-    $ einheit lp afiro.mps --set lp.ipm.enabled=true --stats | grep -E 'ipm\.(converged|fell_back)='
+    $ einheit lp afiro.mps --set lp.use=ipm --stats | grep -E 'ipm\.(converged|fell_back)='
     stats.ipm.converged=1
     stats.ipm.fell_back=0
     ```
