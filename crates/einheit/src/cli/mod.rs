@@ -22,7 +22,7 @@
 //!
 //! Mixed-integer models are solved by einheit's branch and bound, behind the default `mip`
 //! feature, and that path is a **preview**: a MIP solve prints one line on stderr saying so
-//! (`mip.preview_notice = false` turns it off). The MIP search keeps its own parser, options and
+//! (`cli.preview_notice = false` turns it off). The MIP search keeps its own parser, options and
 //! `key=value` output contract (`cli::mip`). A build without the feature refuses an integer model
 //! rather than silently relaxing it.
 //!

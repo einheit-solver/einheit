@@ -44,8 +44,6 @@ pub struct Flag {
     pub help: &'static str,
     /// Its default as the command line spells it, or `None` when it holds no value.
     pub default: Option<fn(&Options) -> String>,
-    /// The `mip.*` strategy that selects the same component, where one does.
-    pub setting: Option<Setting>,
     /// The `mip.*` setting that holds the value, or `None` for a command-line option that holds
     /// none: a settings file or `--set` gives it a value, applied through the entry's own setter.
     /// An `on|off` setting also takes `true` and `false`.
@@ -149,14 +147,14 @@ impl Group {
     }
 }
 
-/// A `mip.*` setting an option shares a component with: the strategy's `key`, and the `item` in its
-/// list the option switches, if it switches one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Setting {
-    /// The setting, `mip.heuristics.use`.
-    pub key: &'static str,
-    /// The name in the setting's list the option switches, `pump`.
-    pub item: Option<&'static str>,
+/// Turn the pump of `variant` on or off in `pumps`, keeping the others and their settings.
+fn set_pump(pumps: &mut Vec<fp::PumpConfig>, variant: fp::PumpVariant, on: bool) {
+    let has = pumps.iter().any(|c| c.variant == variant);
+    if on && !has {
+        pumps.push(fp::PumpConfig::of(variant));
+    } else if !on {
+        pumps.retain(|c| c.variant != variant);
+    }
 }
 
 /// A [`Options`] field an option sets.
@@ -385,11 +383,7 @@ pub fn split(arg: &str) -> Option<(&'static Flag, Option<&str>)> {
 /// table, with the setting each is now.
 const FORMER_BRANCHING_FLAGS: [(&str, &str, &str); 4] = [
     ("--brancher", "mip.branching.use", "NAME"),
-    (
-        "--pseudocost-table",
-        "mip.branching.reliability.table",
-        "racer|fleet",
-    ),
+    ("--pseudocost-table", "mip.branching.table", "racer|fleet"),
     ("--sb-budget", "mip.branching.reliability.sb_budget", "QUOT"),
     (
         "--sb-chain",
@@ -478,7 +472,6 @@ pub static FLAGS: &[Flag] = &[
             }
             .to_owned()
         }),
-        setting: None,
         key: None,
         fields: &[],
         // Checked here; the loader reads the format from the arguments itself.
@@ -496,7 +489,6 @@ pub static FLAGS: &[Flag] = &[
             o.time_limit
                 .map_or_else(|| "none".to_owned(), |s| s.to_string())
         }),
-        setting: None,
         key: None,
         fields: &[field!(time_limit)],
         apply: |p, v| {
@@ -520,7 +512,6 @@ pub static FLAGS: &[Flag] = &[
             o.node_limit
                 .map_or_else(|| "none".to_owned(), |n| n.to_string())
         }),
-        setting: None,
         key: None,
         fields: &[field!(node_limit)],
         apply: |p, v| {
@@ -541,7 +532,6 @@ pub static FLAGS: &[Flag] = &[
             o.memory_limit
                 .map_or_else(|| "none".to_owned(), |b| (b >> 20).to_string())
         }),
-        setting: None,
         key: None,
         fields: &[field!(memory_limit)],
         apply: |p, v| {
@@ -563,8 +553,7 @@ pub static FLAGS: &[Flag] = &[
                which writes what it cannot keep to disk on its own thread, instead of stopping \
                with status `memlimit`.",
         default: Some(|o| on_off(o.spill)),
-        setting: None,
-        key: Some("mip.memory.spill"),
+        key: Some("mip.memory.spill.enabled"),
         fields: &[field!(spill)],
         apply: |p, v| {
             p.opts.spill = v == "on";
@@ -582,7 +571,6 @@ pub static FLAGS: &[Flag] = &[
                batch drawn from the middle of its frontier, at most once per this many seconds; \
                0 gives the most promising node instead.",
         default: Some(|o| o.node_exchange_secs.to_string()),
-        setting: None,
         key: Some("mip.exchange.interval"),
         fields: &[field!(node_exchange_secs)],
         apply: |p, v| {
@@ -599,7 +587,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Limits,
         help: "The open nodes in one exchange batch.",
         default: Some(|o| o.node_exchange_batch.to_string()),
-        setting: None,
         key: Some("mip.exchange.batch"),
         fields: &[field!(node_exchange_batch)],
         apply: |p, v| {
@@ -621,8 +608,7 @@ pub static FLAGS: &[Flag] = &[
                 .as_ref()
                 .map_or_else(|| "default".to_owned(), |d| d.display().to_string())
         }),
-        setting: None,
-        key: Some("mip.memory.spill_dir"),
+        key: Some("mip.memory.spill.dir"),
         fields: &[field!(spill_dir)],
         apply: |p, v| {
             p.opts.spill_dir = (v != "default").then(|| std::path::PathBuf::from(v));
@@ -642,15 +628,14 @@ pub static FLAGS: &[Flag] = &[
             o.spill_disk_limit
                 .map_or_else(|| "none".to_owned(), |b| (b >> 20).to_string())
         }),
-        setting: None,
-        key: Some("mip.memory.spill_disk_limit"),
+        key: Some("mip.memory.spill.disk_limit"),
         fields: &[field!(spill_disk_limit)],
         apply: |p, v| {
             p.opts.spill_disk_limit = if v == "none" {
                 None
             } else {
                 let mib: u64 = v.parse().map_err(|_| {
-                    format!("bad mip.memory.spill_disk_limit {v:?} (expected MiB or none)")
+                    format!("bad mip.memory.spill.disk_limit {v:?} (expected MiB or none)")
                 })?;
                 Some(mib.saturating_mul(1 << 20))
             };
@@ -667,7 +652,6 @@ pub static FLAGS: &[Flag] = &[
         help: "Stop with status `gaplimit` once the relative gap is at most `FRAC`, in `[0, 1)`. \
                `0` solves to a proven optimum.",
         default: Some(|o| o.mip_gap.to_string()),
-        setting: None,
         key: None,
         fields: &[field!(mip_gap)],
         apply: |p, v| {
@@ -680,26 +664,117 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "Run the classic feasibility pump at the root when no integer point is known.",
+        default: Some(|o| {
+            on_off(
+                o.pumps
+                    .iter()
+                    .any(|c| c.variant == fp::PumpVariant::Classic),
+            )
+        }),
+        key: Some("mip.heuristics.pump.enabled"),
+        fields: &[field!(pumps)],
+        apply: |p, v| {
+            set_pump(&mut p.opts.pumps, fp::PumpVariant::Classic, v == "on");
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "Run the descent pump DP2, a descent step on the squared integrality loss, at \
+               the root when no integer point is known.",
+        default: Some(|o| on_off(o.pumps.iter().any(|c| c.variant == fp::PumpVariant::Dp2))),
+        key: Some("mip.heuristics.pump_dp2.enabled"),
+        fields: &[field!(pumps)],
+        apply: |p, v| {
+            set_pump(&mut p.opts.pumps, fp::PumpVariant::Dp2, v == "on");
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "Run the descent pump DP3, a descent step on the rounded point's row \
+               violations, at the root when no integer point is known.",
+        default: Some(|o| on_off(o.pumps.iter().any(|c| c.variant == fp::PumpVariant::Dp3))),
+        key: Some("mip.heuristics.pump_dp3.enabled"),
+        fields: &[field!(pumps)],
+        apply: |p, v| {
+            set_pump(&mut p.opts.pumps, fp::PumpVariant::Dp3, v == "on");
+            Ok(())
+        },
+    },
+    Flag {
         name: "--heur-fp",
         value: ON_OFF,
         group: Group::Heuristics,
-        help: "Run the feasibility pump at the root when no integer point is known: on adds the dp4 pump \
-               when no pump is listed, off removes every pump.",
-        default: Some(|o| on_off(!o.pumps.is_empty())),
-        setting: Some(Setting {
-            key: "mip.heuristics.use",
-            item: Some("pump-dp4"),
-        }),
-        key: Some("mip.pump.enabled"),
+        help: "Run the descent pump DP4, a descent step on both losses, at the root when no \
+               integer point is known.",
+        default: Some(|o| on_off(o.pumps.iter().any(|c| c.variant == fp::PumpVariant::Dp4))),
+        key: Some("mip.heuristics.pump_dp4.enabled"),
         fields: &[field!(pumps)],
         apply: |p, v| {
-            if v == "on" {
-                if p.opts.pumps.is_empty() {
-                    p.opts.pumps.push(fp::PumpConfig::shipped());
-                }
-            } else {
-                p.opts.pumps.clear();
-            }
+            set_pump(&mut p.opts.pumps, fp::PumpVariant::Dp4, v == "on");
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "Run the reweighted pump, the classic distance weighted by the exponential \
+               integrality merit, at the root when no integer point is known.",
+        default: Some(|o| on_off(o.pumps.iter().any(|c| c.variant == fp::PumpVariant::Exp))),
+        key: Some("mip.heuristics.pump_exp.enabled"),
+        fields: &[field!(pumps)],
+        apply: |p, v| {
+            set_pump(&mut p.opts.pumps, fp::PumpVariant::Exp, v == "on");
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "Run the penalty pump with additive weight growth at the root when no integer \
+               point is known.",
+        default: Some(|o| {
+            on_off(
+                o.pumps
+                    .iter()
+                    .any(|c| c.variant == fp::PumpVariant::PenaltyAdd),
+            )
+        }),
+        key: Some("mip.heuristics.pump_penalty_add.enabled"),
+        fields: &[field!(pumps)],
+        apply: |p, v| {
+            set_pump(&mut p.opts.pumps, fp::PumpVariant::PenaltyAdd, v == "on");
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "Run the penalty pump with multiplicative weight growth at the root when no \
+               integer point is known.",
+        default: Some(|o| {
+            on_off(
+                o.pumps
+                    .iter()
+                    .any(|c| c.variant == fp::PumpVariant::PenaltyMul),
+            )
+        }),
+        key: Some("mip.heuristics.pump_penalty_mul.enabled"),
+        fields: &[field!(pumps)],
+        apply: |p, v| {
+            set_pump(&mut p.opts.pumps, fp::PumpVariant::PenaltyMul, v == "on");
             Ok(())
         },
     },
@@ -709,14 +784,23 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Heuristics,
         help: "Run a rounding dive.",
         default: Some(|o| on_off(o.dive)),
-        setting: Some(Setting {
-            key: "mip.heuristics.use",
-            item: Some("dive"),
-        }),
-        key: Some("mip.dive"),
+        key: Some("mip.heuristics.dive.enabled"),
         fields: &[field!(dive)],
         apply: |p, v| {
             p.opts.dive = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "Run parallel tempering on the heuristics worker.",
+        default: Some(|o| on_off(o.tempering)),
+        key: Some("mip.heuristics.tempering.enabled"),
+        fields: &[field!(tempering)],
+        apply: |p, v| {
+            p.opts.tempering = v == "on";
             Ok(())
         },
     },
@@ -727,11 +811,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Fix-and-propagate at the root when the root point is fractional and no integer \
                point is known.",
         default: Some(|o| on_off(o.fix_propagate)),
-        setting: Some(Setting {
-            key: "mip.heuristics.use",
-            item: Some("fix-propagate"),
-        }),
-        key: Some("mip.fix_propagate.enabled"),
+        key: Some("mip.heuristics.fix_propagate.enabled"),
         fields: &[field!(fix_propagate)],
         apply: |p, v| {
             p.opts.fix_propagate = v == "on";
@@ -744,11 +824,7 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Heuristics,
         help: "Solve a sub-MIP around the root LP point, under a node and time budget.",
         default: Some(|o| on_off(o.sub_mip)),
-        setting: Some(Setting {
-            key: "mip.heuristics.use",
-            item: Some("sub-mip"),
-        }),
-        key: Some("mip.sub_mip.enabled"),
+        key: Some("mip.heuristics.sub_mip.enabled"),
         fields: &[field!(sub_mip)],
         apply: |p, v| {
             p.opts.sub_mip = v == "on";
@@ -769,8 +845,7 @@ pub static FLAGS: &[Flag] = &[
             }
             .to_owned()
         }),
-        setting: None,
-        key: Some("mip.sub_mip.rate"),
+        key: Some("mip.heuristics.sub_mip.rate"),
         fields: &[field!(sub_mip_adaptive)],
         apply: |p, v| {
             p.opts.sub_mip_adaptive = v == "adaptive";
@@ -787,14 +862,13 @@ pub static FLAGS: &[Flag] = &[
         help: "The share of the remaining solve time a sub-MIP, a crossover or a closed-root RENS \
                may spend, at most 10 s.",
         default: Some(|o| o.sub_mip_time_share.to_string()),
-        setting: None,
-        key: Some("mip.sub_mip.time_share"),
+        key: Some("mip.heuristics.sub_mip_time_share"),
         fields: &[field!(sub_mip_time_share)],
         apply: |p, v| {
-            let f: f64 = count("`mip.sub_mip.time_share`", v)?;
+            let f: f64 = count("`mip.heuristics.sub_mip_time_share`", v)?;
             if !(f > 0.0 && f <= 1.0) {
                 return Err(format!(
-                    "`mip.sub_mip.time_share` must be in (0, 1], got {v}"
+                    "`mip.heuristics.sub_mip_time_share` must be in (0, 1], got {v}"
                 ));
             }
             p.opts.sub_mip_time_share = f;
@@ -808,7 +882,6 @@ pub static FLAGS: &[Flag] = &[
         help: "When the root heuristics find no point, cut on past the closed root bound and \
                solve RENS around that point.",
         default: Some(|o| on_off(o.closed_root)),
-        setting: None,
         key: Some("mip.closed_root.enabled"),
         fields: &[field!(closed_root)],
         apply: |p, v| {
@@ -823,7 +896,6 @@ pub static FLAGS: &[Flag] = &[
         help: "In the closed-root phase, cut 1, 2, 4, ... rounds at a time and solve RENS after \
                each stretch until it finds a point.",
         default: Some(|o| on_off(o.closed_root_ladder)),
-        setting: None,
         key: Some("mip.closed_root.ladder"),
         fields: &[field!(closed_root_ladder)],
         apply: |p, v| {
@@ -838,7 +910,6 @@ pub static FLAGS: &[Flag] = &[
         help: "When the root cut loop leaves the bound unmoved, run it again with clique and \
                zero-half cuts and keep that relaxation if it moves the bound.",
         default: Some(|o| on_off(o.closed_root_loop)),
-        setting: None,
         key: Some("mip.closed_root.loop"),
         fields: &[field!(closed_root_loop)],
         apply: |p, v| {
@@ -855,7 +926,6 @@ pub static FLAGS: &[Flag] = &[
                stands; or, for the loop alone, a closed round that accepts its full cap of cuts \
                after a loop that moved the bound and stalled.",
         default: Some(|o| o.closed_root_trigger.as_str().to_owned()),
-        setting: None,
         key: Some("mip.closed_root.trigger"),
         fields: &[field!(closed_root_trigger)],
         apply: |p, v| {
@@ -874,16 +944,15 @@ pub static FLAGS: &[Flag] = &[
             needs: "a count",
         },
         group: Group::Cuts,
-        help: "Under `mip.closed_root.trigger=capped`, end the closed-root loop it let in once \
-               this many rounds in a row are stalled.",
+        help: "The `capped` trigger's stop: end the closed-root loop it let in once this many \
+               rounds in a row are stalled.",
         default: Some(|o| o.closed_root_stall_rounds.to_string()),
-        setting: None,
-        key: Some("mip.closed_root.stall_rounds"),
+        key: Some("mip.closed_root.capped.stall_rounds"),
         fields: &[field!(closed_root_stall_rounds)],
         apply: |p, v| {
-            let k: u32 = count("`mip.closed_root.stall_rounds`", v)?;
+            let k: u32 = count("`mip.closed_root.capped.stall_rounds`", v)?;
             if k == 0 {
-                return Err("`mip.closed_root.stall_rounds` must be at least 1".into());
+                return Err("`mip.closed_root.capped.stall_rounds` must be at least 1".into());
             }
             p.opts.closed_root_stall_rounds = k;
             Ok(())
@@ -899,7 +968,6 @@ pub static FLAGS: &[Flag] = &[
         help: "End the closed-root loop an unmoved first round let in once this many rounds in a \
                row are stalled; `0` keeps the shipped loop's count.",
         default: Some(|o| o.closed_root_unmoved_stall_rounds.to_string()),
-        setting: None,
         key: Some("mip.closed_root.unmoved_stall_rounds"),
         fields: &[field!(closed_root_unmoved_stall_rounds)],
         apply: |p, v| {
@@ -918,7 +986,6 @@ pub static FLAGS: &[Flag] = &[
         help: "The least time budget, in seconds, of the closed-root loop an unmoved first round \
                let in, within its share of the time left.",
         default: Some(|o| o.closed_root_floor_secs.to_string()),
-        setting: None,
         key: Some("mip.closed_root.floor"),
         fields: &[field!(closed_root_floor_secs)],
         apply: |p, v| {
@@ -940,7 +1007,6 @@ pub static FLAGS: &[Flag] = &[
                `mip.closed_root.trigger=stalled` or `capped` let in is adopted: with no bound \
                tail-off, or as the shipped loop stops.",
         default: Some(|o| o.closed_root_restart.as_str().to_owned()),
-        setting: None,
         key: Some("mip.closed_root.restart_stop"),
         fields: &[field!(closed_root_restart)],
         apply: |p, v| {
@@ -961,11 +1027,10 @@ pub static FLAGS: &[Flag] = &[
         help: "The number of undone fixings, retries and backtracks one fix-and-propagate walk \
                may spend.",
         default: Some(|o| o.fixprop_flips.to_string()),
-        setting: None,
-        key: Some("mip.fix_propagate.flips"),
+        key: Some("mip.heuristics.fix_propagate.flips"),
         fields: &[field!(fixprop_flips)],
         apply: |p, v| {
-            p.opts.fixprop_flips = count("`mip.fix_propagate.flips`", v)?;
+            p.opts.fixprop_flips = count("`mip.heuristics.fix_propagate.flips`", v)?;
             Ok(())
         },
     },
@@ -976,8 +1041,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Backtrack to the latest fixing with an untried value when a column contradicts \
                at both values.",
         default: Some(|o| on_off(o.fixprop_backtrack)),
-        setting: None,
-        key: Some("mip.fix_propagate.backtrack"),
+        key: Some("mip.heuristics.fix_propagate.backtrack"),
         fields: &[field!(fixprop_backtrack)],
         apply: |p, v| {
             p.opts.fixprop_backtrack = v == "on";
@@ -991,8 +1055,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Repair a contradicting fixing by shifting the columns already fixed before undoing \
                it.",
         default: Some(|o| on_off(o.fixprop_repair)),
-        setting: None,
-        key: Some("mip.fix_propagate.repair"),
+        key: Some("mip.heuristics.fix_propagate.repair"),
         fields: &[field!(fixprop_repair)],
         apply: |p, v| {
             p.opts.fixprop_repair = v == "on";
@@ -1006,8 +1069,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Walk fix-and-propagate from the root LP's point, before the root cut loop, instead \
                of from the cut loop's point after it.",
         default: Some(|o| on_off(o.fixprop_before_cuts)),
-        setting: None,
-        key: Some("mip.fix_propagate.before_cuts"),
+        key: Some("mip.heuristics.fix_propagate.before_cuts"),
         fields: &[field!(fixprop_before_cuts)],
         apply: |p, v| {
             p.opts.fixprop_before_cuts = v == "on";
@@ -1028,8 +1090,7 @@ pub static FLAGS: &[Flag] = &[
             }
             .to_owned()
         }),
-        setting: None,
-        key: Some("mip.root_lp"),
+        key: Some("mip.lp.root.use"),
         fields: &[field!(root_lp)],
         apply: |p, v| {
             p.opts.root_lp = match v {
@@ -1050,11 +1111,10 @@ pub static FLAGS: &[Flag] = &[
         help: "In the raced root LP, start the interior-point method only once the root LP has \
                run this many seconds.",
         default: Some(|o| o.root_ipm_head_start.to_string()),
-        setting: None,
-        key: Some("mip.root_ipm_head_start"),
+        key: Some("mip.lp.root.ipm_head_start"),
         fields: &[field!(root_ipm_head_start)],
         apply: |p, v| {
-            p.opts.root_ipm_head_start = stop_rule("`mip.root_ipm_head_start`", v, true)?;
+            p.opts.root_ipm_head_start = stop_rule("`mip.lp.root.ipm_head_start`", v, true)?;
             Ok(())
         },
     },
@@ -1064,7 +1124,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "Run the root cut loop.",
         default: Some(|o| on_off(o.root_cuts)),
-        setting: None,
         key: Some("mip.cuts.root.enabled"),
         fields: &[field!(root_cuts)],
         apply: |p, v| {
@@ -1081,11 +1140,49 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "The most rounds of the root cut loop.",
         default: Some(|o| o.root_cut_stops.max_rounds.to_string()),
-        setting: None,
         key: Some("mip.cuts.root.rounds"),
         fields: &[field!(root_cut_stops.max_rounds)],
         apply: |p, v| {
             p.opts.root_cut_stops.max_rounds = count("`mip.cuts.root.rounds`", v)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Cuts,
+        help: "Separate c-MIR cuts from single rows in the root cut loop.",
+        default: Some(|o| on_off(o.cut_cmir)),
+        key: Some("mip.cuts.cmir.enabled"),
+        fields: &[field!(cut_cmir)],
+        apply: |p, v| {
+            p.opts.cut_cmir = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Cuts,
+        help: "Separate Gomory mixed-integer cuts in the root cut loop.",
+        default: Some(|o| on_off(o.cut_gmi)),
+        key: Some("mip.cuts.gmi.enabled"),
+        fields: &[field!(cut_gmi)],
+        apply: |p, v| {
+            p.opts.cut_gmi = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Cuts,
+        help: "Separate the cuts of indicator constraints in the root cut loop.",
+        default: Some(|o| on_off(o.indicator_cuts)),
+        key: Some("mip.cuts.indicator.enabled"),
+        fields: &[field!(indicator_cuts)],
+        apply: |p, v| {
+            p.opts.indicator_cuts = v == "on";
             Ok(())
         },
     },
@@ -1098,7 +1195,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "Separate GMI cuts in the root cut loop's first N rounds only.",
         default: Some(|o| o.gmi_rounds.map_or("all".to_owned(), |n| n.to_string())),
-        setting: None,
         key: Some("mip.cuts.gmi.rounds"),
         fields: &[field!(gmi_rounds)],
         apply: |p, v| {
@@ -1121,7 +1217,6 @@ pub static FLAGS: &[Flag] = &[
                N-th node a racer takes from its frontier; the cuts hold at every node. 0 \
                separates at the root only.",
         default: Some(|o| o.node_cut_every.to_string()),
-        setting: None,
         key: Some("mip.cuts.node.every"),
         fields: &[field!(node_cut_every)],
         apply: |p, v| {
@@ -1136,9 +1231,8 @@ pub static FLAGS: &[Flag] = &[
             needs: "a count",
         },
         group: Group::Cuts,
-        help: "With `mip.cuts.node.every`, the most rounds of the cut loop at one node.",
+        help: "The most rounds of the cut loop at one node.",
         default: Some(|o| o.node_cut_rounds.to_string()),
-        setting: None,
         key: Some("mip.cuts.node.rounds"),
         fields: &[field!(node_cut_rounds)],
         apply: |p, v| {
@@ -1157,10 +1251,9 @@ pub static FLAGS: &[Flag] = &[
             needs: "a number",
         },
         group: Group::Cuts,
-        help: "With `mip.cuts.node.every`, the rows separation below the root may add in all, as \
-               a share of the model's rows. `inf` sets no budget.",
+        help: "The rows separation below the root may add in all, as a share of the model's rows. \
+               `inf` sets no budget.",
         default: Some(|o| o.node_cut_rows.to_string()),
-        setting: None,
         key: Some("mip.cuts.node.rows"),
         fields: &[field!(node_cut_rows)],
         apply: |p, v| {
@@ -1175,10 +1268,9 @@ pub static FLAGS: &[Flag] = &[
             needs: "a count",
         },
         group: Group::Cuts,
-        help: "With `mip.cuts.node.every`, a row added below the root leaves the relaxation \
-               once no node LP has had it binding for this many nodes. `0` keeps every row.",
+        help: "A row added below the root leaves the relaxation once no node LP has had it \
+               binding for this many nodes. `0` keeps every row.",
         default: Some(|o| o.node_cut_age.to_string()),
-        setting: None,
         key: Some("mip.cuts.node.age"),
         fields: &[field!(node_cut_age)],
         apply: |p, v| {
@@ -1197,7 +1289,6 @@ pub static FLAGS: &[Flag] = &[
                binding for this many nodes, when the pool holds at least a fifth of the \
                model's rows. `0` keeps the pool.",
         default: Some(|o| o.root_cut_age.to_string()),
-        setting: None,
         key: Some("mip.cuts.root.age"),
         fields: &[field!(root_cut_age)],
         apply: |p, v| {
@@ -1217,7 +1308,6 @@ pub static FLAGS: &[Flag] = &[
                violates it, when the pool holds at least a fifth of the model's rows. `0` keeps \
                the pool in every node LP.",
         default: Some(|o| o.root_cut_path_age.to_string()),
-        setting: None,
         key: Some("mip.cuts.root.path_age"),
         fields: &[field!(root_cut_path_age)],
         apply: |p, v| {
@@ -1229,11 +1319,9 @@ pub static FLAGS: &[Flag] = &[
         name: "",
         value: ON_OFF,
         group: Group::Cuts,
-        help: "With `mip.cuts.node.every`, a racer whose cut loop at a node adds no row lets \
-               twice as many frontier nodes pass before its next one, and returns to the set \
-               frequency when a loop adds a row.",
+        help: "A racer whose cut loop at a node adds no row lets twice as many frontier nodes \
+               pass before its next one, and returns to the set frequency when a loop adds a row.",
         default: Some(|o| on_off(o.node_cut_backoff)),
-        setting: None,
         key: Some("mip.cuts.node.backoff"),
         fields: &[field!(node_cut_backoff)],
         apply: |p, v| {
@@ -1250,7 +1338,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "The most cuts one round adds.",
         default: Some(|o| o.root_cut_per_round.to_string()),
-        setting: None,
         key: Some("mip.cuts.root.per_round"),
         fields: &[field!(root_cut_per_round)],
         apply: |p, v| {
@@ -1271,7 +1358,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "End the loop when a round improves the bound by less than this relative amount.",
         default: Some(|o| o.root_cut_stops.tailoff.to_string()),
-        setting: None,
         key: Some("mip.cuts.root.tailoff"),
         fields: &[field!(root_cut_stops.tailoff)],
         apply: |p, v| {
@@ -1286,11 +1372,10 @@ pub static FLAGS: &[Flag] = &[
             needs: "a count",
         },
         group: Group::Cuts,
-        help: "End the loop once this many rounds in a row are stalled: below the tail-off, and \
-               under `mip.cuts.root.stall_fracs` without fewer fractional columns. 1 ends it on \
-               the first.",
+        help: "End the loop once this many rounds in a row are stalled: below the tail-off, and, \
+               when the fractional-column rule counts, without fewer fractional columns. 1 ends \
+               it on the first.",
         default: Some(|o| o.root_cut_stops.stall_rounds.to_string()),
-        setting: None,
         key: Some("mip.cuts.root.stall_rounds"),
         fields: &[field!(root_cut_stops.stall_rounds)],
         apply: |p, v| {
@@ -1310,7 +1395,6 @@ pub static FLAGS: &[Flag] = &[
                fallen by a tenth (a tenth more per stalled round in a row); off, the bound alone \
                decides.",
         default: Some(|o| on_off(o.root_cut_stops.stall_fracs)),
-        setting: None,
         key: Some("mip.cuts.root.stall_fracs"),
         fields: &[field!(root_cut_stops.stall_fracs)],
         apply: |p, v| {
@@ -1323,14 +1407,13 @@ pub static FLAGS: &[Flag] = &[
         value: ON_OFF,
         group: Group::Cuts,
         help: "Where the stall rule would end the loop, run on without GMI cuts: entered when the \
-               bound rose by `mip.cuts.root.run_on_gain` over the last \
-               `mip.cuts.root.run_on_window` rounds, kept up while it rises at that rate from the \
-               stall on and the loop's re-solves took at most `mip.cuts.root.run_on_work` \
+               bound rose by `mip.cuts.root.run_on.gain` over the last \
+               `mip.cuts.root.run_on.window` rounds, kept up while it rises at that rate from the \
+               stall on and the loop's re-solves took at most `mip.cuts.root.run_on.work` \
                root-LP solves in pivots. The cuts that carried the bound at the stall stay in \
                the pool.",
         default: Some(|o| on_off(o.root_cut_stops.run_on)),
-        setting: None,
-        key: Some("mip.cuts.root.run_on"),
+        key: Some("mip.cuts.root.run_on.enabled"),
         fields: &[field!(root_cut_stops.run_on)],
         apply: |p, v| {
             p.opts.root_cut_stops.run_on = v == "on";
@@ -1344,16 +1427,15 @@ pub static FLAGS: &[Flag] = &[
             needs: "a count",
         },
         group: Group::Cuts,
-        help: "The rounds `mip.cuts.root.run_on` reads the bound's rise over: all of them to \
+        help: "The rounds `mip.cuts.root.run_on.enabled` reads the bound's rise over: all of them to \
                enter, those since the stall to stay.",
         default: Some(|o| o.root_cut_stops.run_on_window.to_string()),
-        setting: None,
-        key: Some("mip.cuts.root.run_on_window"),
+        key: Some("mip.cuts.root.run_on.window"),
         fields: &[field!(root_cut_stops.run_on_window)],
         apply: |p, v| {
-            let k: u32 = count("`mip.cuts.root.run_on_window`", v)?;
+            let k: u32 = count("`mip.cuts.root.run_on.window`", v)?;
             if k == 0 {
-                return Err("`mip.cuts.root.run_on_window` must be at least 1".into());
+                return Err("`mip.cuts.root.run_on.window` must be at least 1".into());
             }
             p.opts.root_cut_stops.run_on_window = k;
             Ok(())
@@ -1370,11 +1452,10 @@ pub static FLAGS: &[Flag] = &[
                of the gap between the bound and the incumbent (of the bound's size while the \
                search holds none); fewer rounds since the stall need the same share of it.",
         default: Some(|o| o.root_cut_stops.run_on_gain.to_string()),
-        setting: None,
-        key: Some("mip.cuts.root.run_on_gain"),
+        key: Some("mip.cuts.root.run_on.gain"),
         fields: &[field!(root_cut_stops.run_on_gain)],
         apply: |p, v| {
-            p.opts.root_cut_stops.run_on_gain = stop_rule("`mip.cuts.root.run_on_gain`", v, false)?;
+            p.opts.root_cut_stops.run_on_gain = stop_rule("`mip.cuts.root.run_on.gain`", v, false)?;
             Ok(())
         },
     },
@@ -1388,11 +1469,10 @@ pub static FLAGS: &[Flag] = &[
         help: "The most pivots the loop's re-solves may have taken for it to run on, in root-LP \
                solves.",
         default: Some(|o| o.root_cut_stops.run_on_work.to_string()),
-        setting: None,
-        key: Some("mip.cuts.root.run_on_work"),
+        key: Some("mip.cuts.root.run_on.work"),
         fields: &[field!(root_cut_stops.run_on_work)],
         apply: |p, v| {
-            p.opts.root_cut_stops.run_on_work = stop_rule("`mip.cuts.root.run_on_work`", v, true)?;
+            p.opts.root_cut_stops.run_on_work = stop_rule("`mip.cuts.root.run_on.work`", v, true)?;
             Ok(())
         },
     },
@@ -1406,7 +1486,6 @@ pub static FLAGS: &[Flag] = &[
         help: "While the search holds an incumbent, end the loop when a round closes less than \
                this share of the gap to it; 0 keeps the tail-off throughout.",
         default: Some(|o| o.root_cut_stops.gap_share.to_string()),
-        setting: None,
         key: Some("mip.cuts.root.gap_share"),
         fields: &[field!(root_cut_stops.gap_share)],
         apply: |p, v| {
@@ -1424,7 +1503,6 @@ pub static FLAGS: &[Flag] = &[
         help: "The cut pool's nonzero budget as a share of the model's nonzeros. `inf` sets no \
                budget.",
         default: Some(|o| o.root_cut_stops.pool_nnz_share.to_string()),
-        setting: None,
         key: Some("mip.cuts.root.pool_share"),
         fields: &[field!(root_cut_stops.pool_nnz_share)],
         apply: |p, v| {
@@ -1440,7 +1518,6 @@ pub static FLAGS: &[Flag] = &[
         help: "Which binding cuts the pool keeps when the loop ends: all of them, or those with a \
                nonzero row dual.",
         default: Some(|o| o.root_cut_freeze.as_str().to_owned()),
-        setting: None,
         key: Some("mip.cuts.root.freeze"),
         fields: &[field!(root_cut_freeze)],
         apply: |p, v| {
@@ -1461,7 +1538,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "The loop's time budget, in multiples of the root LP's solve time.",
         default: Some(|o| o.root_cut_stops.effort_lps.to_string()),
-        setting: None,
         key: Some("mip.cuts.root.effort"),
         fields: &[field!(root_cut_stops.effort_lps)],
         apply: |p, v| {
@@ -1478,7 +1554,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "The loop's time budget is at least this many seconds.",
         default: Some(|o| o.root_cut_stops.effort_floor_secs.to_string()),
-        setting: None,
         key: Some("mip.cuts.root.floor"),
         fields: &[field!(root_cut_stops.effort_floor_secs)],
         apply: |p, v| {
@@ -1495,7 +1570,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "The loop's time budget is at most this share of the time limit.",
         default: Some(|o| o.root_cut_stops.time_share.to_string()),
-        setting: None,
         key: Some("mip.cuts.root.time_share"),
         fields: &[field!(root_cut_stops.time_share)],
         apply: |p, v| {
@@ -1509,10 +1583,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "c-MIR cuts from aggregations of rows.",
         default: Some(|o| on_off(o.cut_aggregation)),
-        setting: Some(Setting {
-            key: "mip.cuts.separators.use",
-            item: Some("aggregation"),
-        }),
         key: Some("mip.cuts.aggregation.enabled"),
         fields: &[field!(cut_aggregation)],
         apply: |p, v| {
@@ -1526,8 +1596,7 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "Lifted knapsack and flow cover cuts as candidates beside c-MIR.",
         default: Some(|o| on_off(o.cover_cuts)),
-        setting: None,
-        key: Some("mip.cuts.cover"),
+        key: Some("mip.cuts.cmir.cover.enabled"),
         fields: &[field!(cover_cuts)],
         apply: |p, v| {
             p.opts.cover_cuts = v == "on";
@@ -1541,7 +1610,6 @@ pub static FLAGS: &[Flag] = &[
         help: "Single-row c-MIR moves an integer column to its other bound when that raises the \
                cut's efficacy.",
         default: Some(|o| on_off(o.cmir_flips)),
-        setting: None,
         key: Some("mip.cuts.cmir.flips"),
         fields: &[field!(cmir_flips)],
         apply: |p, v| {
@@ -1555,8 +1623,7 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "One cut per base row: the more efficacious of its cover and its c-MIR cut.",
         default: Some(|o| on_off(o.cover_compete)),
-        setting: None,
-        key: Some("mip.cuts.cover_compete"),
+        key: Some("mip.cuts.cmir.cover.compete"),
         fields: &[field!(cover_compete)],
         apply: |p, v| {
             p.opts.cover_compete = v == "on";
@@ -1576,8 +1643,7 @@ pub static FLAGS: &[Flag] = &[
             }
             .to_owned()
         }),
-        setting: None,
-        key: Some("mip.cuts.cover_choice"),
+        key: Some("mip.cuts.cmir.cover.choice"),
         fields: &[field!(cover_choice)],
         apply: |p, v| {
             p.opts.cover_choice = if v == "knapsack" {
@@ -1600,7 +1666,6 @@ pub static FLAGS: &[Flag] = &[
             }
             .to_owned()
         }),
-        setting: None,
         key: Some("mip.cuts.aggregation.rules"),
         fields: &[field!(cut_aggregation_rules)],
         apply: |p, v| {
@@ -1625,7 +1690,6 @@ pub static FLAGS: &[Flag] = &[
             }
             .to_owned()
         }),
-        setting: None,
         key: Some("mip.cuts.selection"),
         fields: &[field!(cut_selection)],
         apply: |p, v| {
@@ -1643,11 +1707,7 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "Build a clique table and separate clique cuts.",
         default: Some(|o| on_off(o.clique_cuts)),
-        setting: Some(Setting {
-            key: "mip.cuts.separators.use",
-            item: Some("clique"),
-        }),
-        key: Some("mip.cuts.clique"),
+        key: Some("mip.cuts.clique.enabled"),
         fields: &[field!(clique_cuts)],
         apply: |p, v| {
             p.opts.clique_cuts = v == "on";
@@ -1660,11 +1720,7 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "Separate zero-half cuts.",
         default: Some(|o| on_off(o.zero_half_cuts)),
-        setting: Some(Setting {
-            key: "mip.cuts.separators.use",
-            item: Some("zero-half"),
-        }),
-        key: Some("mip.cuts.zero_half"),
+        key: Some("mip.cuts.zero_half.enabled"),
         fields: &[field!(zero_half_cuts)],
         apply: |p, v| {
             p.opts.zero_half_cuts = v == "on";
@@ -1681,7 +1737,6 @@ pub static FLAGS: &[Flag] = &[
         help: "The largest fractional part of the right-hand side a c-MIR cut may have, in \
                `(0.5, 1)`.",
         default: Some(|o| o.cmir_f0_max.to_string()),
-        setting: None,
         key: Some("mip.cuts.cmir.f0_max"),
         fields: &[field!(cmir_f0_max)],
         apply: |p, v| {
@@ -1702,8 +1757,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Solve each racer's node LPs on one persistent warm-start handle, so a child solved \
                right after its parent reuses the parent's factorization.",
         default: Some(|o| on_off(o.node_handle)),
-        setting: None,
-        key: Some("mip.search.node_handle"),
+        key: Some("mip.lp.node.handle"),
         fields: &[field!(node_handle)],
         apply: |p, v| {
             p.opts.node_handle = v == "on";
@@ -1716,7 +1770,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Presolve,
         help: "Domain propagation before the root LP and at every node.",
         default: Some(|o| on_off(o.propagation)),
-        setting: None,
         key: Some("mip.presolve.propagation"),
         fields: &[field!(propagation)],
         apply: |p, v| {
@@ -1731,7 +1784,6 @@ pub static FLAGS: &[Flag] = &[
         help: "Once an integer point is known, tighten bounds from LP reduced costs, at the root \
                and at nodes.",
         default: Some(|o| on_off(o.reduced_cost_fixing)),
-        setting: None,
         key: Some("mip.search.reduced_cost_fixing"),
         fields: &[field!(reduced_cost_fixing)],
         apply: |p, v| {
@@ -1746,7 +1798,6 @@ pub static FLAGS: &[Flag] = &[
         help: "Learn a row from every node LP that is infeasible or reaches the cutoff, and \
                propagate the learned rows at every node; needs `mip.presolve.propagation`.",
         default: Some(|o| on_off(o.conflict_analysis)),
-        setting: None,
         key: Some("mip.search.conflict.enabled"),
         fields: &[field!(conflict_analysis)],
         apply: |p, v| {
@@ -1761,7 +1812,6 @@ pub static FLAGS: &[Flag] = &[
         help: "With conflict analysis, shorten a learned row that is too long to the columns \
                whose bounds its node changed, and refuse it only when still too long.",
         default: Some(|o| on_off(o.conflict_shorten)),
-        setting: None,
         key: Some("mip.search.conflict.shorten"),
         fields: &[field!(conflict_shorten)],
         apply: |p, v| {
@@ -1776,8 +1826,7 @@ pub static FLAGS: &[Flag] = &[
         help: "After the root, restart the search on a presolved model when root fixings fix \
                enough integer columns.",
         default: Some(|o| on_off(o.restart)),
-        setting: None,
-        key: Some("mip.search.restart.enabled"),
+        key: Some("mip.restart.enabled"),
         fields: &[field!(restart)],
         apply: |p, v| {
             p.opts.restart = v == "on";
@@ -1791,20 +1840,20 @@ pub static FLAGS: &[Flag] = &[
             needs: "a value in (0, 1]",
         },
         group: Group::Search,
-        help: "The share of free integer columns the root fixings must fix for a restart, in \
-               `(0, 1]`.",
+        help: "The share of free integer columns a restart needs fixed, by the root fixings or by \
+               probing that races the root, in `(0, 1]`.",
         default: Some(|o| o.restart_share.to_string()),
-        setting: None,
-        key: Some("mip.search.restart.share"),
-        fields: &[field!(restart_share)],
+        key: Some("mip.restart.min_fixed_share"),
+        fields: &[field!(restart_share), field!(probing_restart_share)],
         apply: |p, v| {
-            let f: f64 = count("`mip.search.restart.share`", v)?;
+            let f: f64 = count("`mip.restart.min_fixed_share`", v)?;
             if !(f > 0.0 && f <= 1.0) {
                 return Err(format!(
-                    "`mip.search.restart.share` must be in (0, 1], got {v}"
+                    "`mip.restart.min_fixed_share` must be in (0, 1], got {v}"
                 ));
             }
             p.opts.restart_share = f;
+            p.opts.probing_restart_share = f;
             Ok(())
         },
     },
@@ -1816,8 +1865,7 @@ pub static FLAGS: &[Flag] = &[
                took: at every better incumbent, only while the tree has not moved the bound, or \
                never.",
         default: Some(|o| o.restart_late.as_str().to_owned()),
-        setting: None,
-        key: Some("mip.search.restart.late"),
+        key: Some("mip.restart.late"),
         fields: &[field!(restart_late)],
         apply: |p, v| {
             p.opts.restart_late = match v {
@@ -1838,14 +1886,13 @@ pub static FLAGS: &[Flag] = &[
         help: "The share of its free integer columns a restart must remove for the search it \
                starts to restart on root fixings again, in `[0, 1]`.",
         default: Some(|o| o.restart_min_reduction.to_string()),
-        setting: None,
-        key: Some("mip.search.restart.min_reduction"),
+        key: Some("mip.restart.min_reduction"),
         fields: &[field!(restart_min_reduction)],
         apply: |p, v| {
-            let f: f64 = count("`mip.search.restart.min_reduction`", v)?;
+            let f: f64 = count("`mip.restart.min_reduction`", v)?;
             if !(0.0..=1.0).contains(&f) {
                 return Err(format!(
-                    "`mip.search.restart.min_reduction` must be in [0, 1], got {v}"
+                    "`mip.restart.min_reduction` must be in [0, 1], got {v}"
                 ));
             }
             p.opts.restart_min_reduction = f;
@@ -1859,8 +1906,7 @@ pub static FLAGS: &[Flag] = &[
         help: "A restarted search carries the incumbent as a point of its own model, for the \
                neighbourhoods its heuristics centre on the incumbent.",
         default: Some(|o| on_off(o.restart_reference)),
-        setting: None,
-        key: Some("mip.search.restart.reference"),
+        key: Some("mip.restart.reference"),
         fields: &[field!(restart_reference)],
         apply: |p, v| {
             p.opts.restart_reference = v == "on";
@@ -1869,16 +1915,15 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "--heur-queue",
-        value: ON_OFF,
+        value: Value::Choice(&["beside", "before"]),
         group: Group::Heuristics,
-        help: "Run the pump, the dive and the sub-MIP beside the racers instead of before the \
-               tree.",
-        default: Some(|o| on_off(o.heur_queue)),
-        setting: None,
-        key: Some("mip.heuristic_queue.enabled"),
+        help: "Where the pump, the dive and the sub-MIP run: beside the racers, from the \
+               heuristics queue, or before the tree.",
+        default: Some(|o| if o.heur_queue { "beside" } else { "before" }.to_owned()),
+        key: Some("mip.heuristics.queue.mode"),
         fields: &[field!(heur_queue)],
         apply: |p, v| {
-            p.opts.heur_queue = v == "on";
+            p.opts.heur_queue = v == "beside";
             Ok(())
         },
     },
@@ -1888,8 +1933,7 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Heuristics,
         help: "With one racer, run the heuristics worker's work on the racer between nodes.",
         default: Some(|o| on_off(o.heur_one_racer)),
-        setting: None,
-        key: Some("mip.heuristic_queue.one_racer"),
+        key: Some("mip.heuristics.queue.one_racer"),
         fields: &[field!(heur_one_racer)],
         apply: |p, v| {
             p.opts.heur_one_racer = v == "on";
@@ -1907,13 +1951,12 @@ pub static FLAGS: &[Flag] = &[
                racer's point while another waits; above 1 a lock-free queue sorted by value that a \
                racer never blocks on, dropping its least valuable job when full.",
         default: Some(|o| o.heur_queue_capacity.to_string()),
-        setting: None,
-        key: Some("mip.heuristic_queue.capacity"),
+        key: Some("mip.heuristics.queue.capacity"),
         fields: &[field!(heur_queue_capacity)],
         apply: |p, v| {
-            let k: usize = count("`mip.heuristic_queue.capacity`", v)?;
+            let k: usize = count("`mip.heuristics.queue.capacity`", v)?;
             if k == 0 {
-                return Err("`mip.heuristic_queue.capacity` must be at least 1".into());
+                return Err("`mip.heuristics.queue.capacity` must be at least 1".into());
             }
             p.opts.heur_queue_capacity = k;
             Ok(())
@@ -1930,11 +1973,10 @@ pub static FLAGS: &[Flag] = &[
                fewer than N node jobs per incumbent they installed, plus N, have run; 0 gates \
                nothing.",
         default: Some(|o| o.heur_queue_yield.to_string()),
-        setting: None,
-        key: Some("mip.heuristic_queue.yield"),
+        key: Some("mip.heuristics.queue.post.yield"),
         fields: &[field!(heur_queue_yield)],
         apply: |p, v| {
-            p.opts.heur_queue_yield = count("`mip.heuristic_queue.yield`", v)?;
+            p.opts.heur_queue_yield = count("`mip.heuristics.queue.post.yield`", v)?;
             Ok(())
         },
     },
@@ -1945,8 +1987,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Post no node job while the last one found nothing against the current incumbent; \
                a new incumbent lets the next through.",
         default: Some(|o| on_off(o.heur_queue_novelty)),
-        setting: None,
-        key: Some("mip.heuristic_queue.novelty"),
+        key: Some("mip.heuristics.queue.post.novelty"),
         fields: &[field!(heur_queue_novelty)],
         apply: |p, v| {
             p.opts.heur_queue_novelty = v == "on";
@@ -1960,8 +2001,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Post a node job only from a node whose bound lies in the better half of the gap \
                between the racer's best open bound and the incumbent.",
         default: Some(|o| on_off(o.heur_queue_promise)),
-        setting: None,
-        key: Some("mip.heuristic_queue.promise"),
+        key: Some("mip.heuristics.queue.post.promise"),
         fields: &[field!(heur_queue_promise)],
         apply: |p, v| {
             p.opts.heur_queue_promise = v == "on";
@@ -1978,11 +2018,10 @@ pub static FLAGS: &[Flag] = &[
         help: "A racer posts its node's point only while the heuristics queue holds fewer than N \
                jobs; 0 is 1, or with the worker pool the workers waiting for work.",
         default: Some(|o| o.heur_queue_post_below.to_string()),
-        setting: None,
-        key: Some("mip.heuristic_queue.post_below"),
+        key: Some("mip.heuristics.queue.post.below"),
         fields: &[field!(heur_queue_post_below)],
         apply: |p, v| {
-            p.opts.heur_queue_post_below = count("`mip.heuristic_queue.post_below`", v)?;
+            p.opts.heur_queue_post_below = count("`mip.heuristics.queue.post.below`", v)?;
             Ok(())
         },
     },
@@ -1995,8 +2034,7 @@ pub static FLAGS: &[Flag] = &[
                the queue's trend over `mip.heuristic_queue.pool_window` asks for, changed by one \
                per check.",
         default: Some(|o| on_off(o.heur_pool)),
-        setting: None,
-        key: Some("mip.heuristic_queue.pool"),
+        key: Some("mip.heuristics.queue.pool.enabled"),
         fields: &[field!(heur_pool)],
         apply: |p, v| {
             p.opts.heur_pool = v == "on";
@@ -2013,11 +2051,10 @@ pub static FLAGS: &[Flag] = &[
         help: "Seconds between a racer's checks of the heuristics worker pool, and between two \
                changes of its size.",
         default: Some(|o| o.heur_pool_poll.to_string()),
-        setting: None,
-        key: Some("mip.heuristic_queue.pool_poll"),
+        key: Some("mip.heuristics.queue.pool.poll"),
         fields: &[field!(heur_pool_poll)],
         apply: |p, v| {
-            p.opts.heur_pool_poll = stop_rule("`mip.heuristic_queue.pool_poll`", v, false)?;
+            p.opts.heur_pool_poll = stop_rule("`mip.heuristics.queue.pool.poll`", v, false)?;
             Ok(())
         },
     },
@@ -2031,11 +2068,10 @@ pub static FLAGS: &[Flag] = &[
         help: "The heuristics pool's workers, racers that work the queue for good: a count, or \
                below 1 a share of the racers.",
         default: Some(|o| o.heur_workers.to_string()),
-        setting: None,
-        key: Some("mip.heuristic_queue.workers"),
+        key: Some("mip.heuristics.queue.pool.workers"),
         fields: &[field!(heur_workers)],
         apply: |p, v| {
-            p.opts.heur_workers = stop_rule("`mip.heuristic_queue.workers`", v, false)?;
+            p.opts.heur_workers = stop_rule("`mip.heuristics.queue.pool.workers`", v, false)?;
             Ok(())
         },
     },
@@ -2049,11 +2085,10 @@ pub static FLAGS: &[Flag] = &[
         help: "The heuristics pool's jumpers: racers beside the workers that leave the tree for \
                the queue while it holds its high band and come back at its low band.",
         default: Some(|o| o.heur_jumpers.to_string()),
-        setting: None,
-        key: Some("mip.heuristic_queue.jumpers"),
+        key: Some("mip.heuristics.queue.pool.jumpers.count"),
         fields: &[field!(heur_jumpers)],
         apply: |p, v| {
-            p.opts.heur_jumpers = count("`mip.heuristic_queue.jumpers`", v)?;
+            p.opts.heur_jumpers = count("`mip.heuristics.queue.pool.jumpers.count`", v)?;
             Ok(())
         },
     },
@@ -2066,11 +2101,11 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Heuristics,
         help: "The queue's length, as a share of its capacity, at which a jumper leaves its tree.",
         default: Some(|o| o.heur_jump_high.to_string()),
-        setting: None,
-        key: Some("mip.heuristic_queue.jump_high"),
+        key: Some("mip.heuristics.queue.pool.jumpers.high"),
         fields: &[field!(heur_jump_high)],
         apply: |p, v| {
-            p.opts.heur_jump_high = stop_rule("`mip.heuristic_queue.jump_high`", v, false)?;
+            p.opts.heur_jump_high =
+                stop_rule("`mip.heuristics.queue.pool.jumpers.high`", v, false)?;
             Ok(())
         },
     },
@@ -2083,11 +2118,10 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Heuristics,
         help: "The queue's length, as a share of its capacity, at which a jumper goes back.",
         default: Some(|o| o.heur_jump_low.to_string()),
-        setting: None,
-        key: Some("mip.heuristic_queue.jump_low"),
+        key: Some("mip.heuristics.queue.pool.jumpers.low"),
         fields: &[field!(heur_jump_low)],
         apply: |p, v| {
-            p.opts.heur_jump_low = stop_rule("`mip.heuristic_queue.jump_low`", v, false)?;
+            p.opts.heur_jump_low = stop_rule("`mip.heuristics.queue.pool.jumpers.low`", v, false)?;
             Ok(())
         },
     },
@@ -2100,14 +2134,13 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Heuristics,
         help: "The least chance of finding, by the queue's value, at which a racer posts a node job.",
         default: Some(|o| o.heur_min_value.to_string()),
-        setting: None,
-        key: Some("mip.heuristic_queue.min_value"),
+        key: Some("mip.heuristics.queue.post.min_value"),
         fields: &[field!(heur_min_value)],
         apply: |p, v| {
-            let x = stop_rule("`mip.heuristic_queue.min_value`", v, false)?;
+            let x = stop_rule("`mip.heuristics.queue.post.min_value`", v, false)?;
             if x >= 1.0 {
                 return Err(format!(
-                    "`mip.heuristic_queue.min_value` must be below 1, got {v}"
+                    "`mip.heuristics.queue.post.min_value` must be below 1, got {v}"
                 ));
             }
             p.opts.heur_min_value = x;
@@ -2121,8 +2154,7 @@ pub static FLAGS: &[Flag] = &[
         help: "In the heuristics worker pool, a racer waiting for a node also takes the queue's \
                node jobs; off, it takes only the root's job and the start work.",
         default: Some(|o| on_off(o.heur_pool_waiting)),
-        setting: None,
-        key: Some("mip.heuristic_queue.pool_waiting"),
+        key: Some("mip.heuristics.queue.pool.waiting"),
         fields: &[field!(heur_pool_waiting)],
         apply: |p, v| {
             p.opts.heur_pool_waiting = v == "on";
@@ -2140,11 +2172,10 @@ pub static FLAGS: &[Flag] = &[
                scaled by how often it found an incumbent: the node jobs' sub-MIP and every plugin \
                heuristic run at nodes. 0 budgets nothing.",
         default: Some(|o| o.heur_budget.to_string()),
-        setting: None,
-        key: Some("mip.heuristic_budget"),
+        key: Some("mip.heuristics.budget_share"),
         fields: &[field!(heur_budget)],
         apply: |p, v| {
-            p.opts.heur_budget = stop_rule("`mip.heuristic_budget`", v, false)?;
+            p.opts.heur_budget = stop_rule("`mip.heuristics.budget_share`", v, false)?;
             Ok(())
         },
     },
@@ -2158,11 +2189,10 @@ pub static FLAGS: &[Flag] = &[
         help: "The most open nodes a racer leaving the heuristics worker pool takes from the node \
                pool at once, the best bounds first.",
         default: Some(|o| o.heur_pool_take.to_string()),
-        setting: None,
-        key: Some("mip.heuristic_queue.pool_take"),
+        key: Some("mip.heuristics.queue.pool.take"),
         fields: &[field!(heur_pool_take)],
         apply: |p, v| {
-            p.opts.heur_pool_take = count("`mip.heuristic_queue.pool_take`", v)?;
+            p.opts.heur_pool_take = count("`mip.heuristics.queue.pool.take`", v)?;
             Ok(())
         },
     },
@@ -2179,8 +2209,7 @@ pub static FLAGS: &[Flag] = &[
             }
             .to_owned()
         }),
-        setting: None,
-        key: Some("mip.heuristic_queue.time"),
+        key: Some("mip.heuristics.queue.time"),
         fields: &[field!(heur_time)],
         apply: |p, v| {
             p.opts.heur_time = if v == "idle" {
@@ -2198,8 +2227,7 @@ pub static FLAGS: &[Flag] = &[
         help: "With a heuristics worker of its own: search for a first point by feasibility jump \
                from the start, beside the root LP.",
         default: Some(|o| on_off(o.feasibility_jump)),
-        setting: None,
-        key: Some("mip.feasibility_jump"),
+        key: Some("mip.heuristics.feasibility_jump.enabled"),
         fields: &[field!(feasibility_jump)],
         apply: |p, v| {
             p.opts.feasibility_jump = v == "on";
@@ -2213,8 +2241,7 @@ pub static FLAGS: &[Flag] = &[
         help: "On the heuristics worker, cross the incumbent with earlier incumbents by a sub-MIP \
                over the columns they disagree on.",
         default: Some(|o| on_off(o.crossover)),
-        setting: None,
-        key: Some("mip.crossover"),
+        key: Some("mip.heuristics.crossover.enabled"),
         fields: &[field!(crossover)],
         apply: |p, v| {
             p.opts.crossover = v == "on";
@@ -2228,8 +2255,7 @@ pub static FLAGS: &[Flag] = &[
         help: "When a sub-MIP finds no point, search the whole model for a better point nearest \
                the incumbent.",
         default: Some(|o| on_off(o.proximity)),
-        setting: None,
-        key: Some("mip.proximity"),
+        key: Some("mip.heuristics.proximity.enabled"),
         fields: &[field!(proximity)],
         apply: |p, v| {
             p.opts.proximity = v == "on";
@@ -2243,8 +2269,7 @@ pub static FLAGS: &[Flag] = &[
         help: "At the root, round the optimum of the LP over the relaxation's inner parallel set, \
                feasible on a granular model.",
         default: Some(|o| on_off(o.feasible_rounding)),
-        setting: None,
-        key: Some("mip.feasible_rounding.enabled"),
+        key: Some("mip.heuristics.feasible_rounding.enabled"),
         fields: &[field!(feasible_rounding)],
         apply: |p, v| {
             p.opts.feasible_rounding = v == "on";
@@ -2258,8 +2283,7 @@ pub static FLAGS: &[Flag] = &[
         help: "With feasible rounding, eliminate the integer equalities first and round in the \
                reduced space.",
         default: Some(|o| on_off(o.feasible_rounding_equalities)),
-        setting: None,
-        key: Some("mip.feasible_rounding.equalities"),
+        key: Some("mip.heuristics.feasible_rounding.equalities"),
         fields: &[field!(feasible_rounding_equalities)],
         apply: |p, v| {
             p.opts.feasible_rounding_equalities = v == "on";
@@ -2274,8 +2298,7 @@ pub static FLAGS: &[Flag] = &[
                from the bounds nearest zero before feasibility jump, then once from each new \
                incumbent.",
         default: Some(|o| on_off(o.local_mip)),
-        setting: None,
-        key: Some("mip.local_mip"),
+        key: Some("mip.heuristics.local_mip.enabled"),
         fields: &[field!(local_mip)],
         apply: |p, v| {
             p.opts.local_mip = v == "on";
@@ -2288,8 +2311,7 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Branching,
         help: "At the root, solve strong branching's LPs on racers that are waiting for work.",
         default: Some(|o| on_off(o.sb_parallel_root)),
-        setting: None,
-        key: Some("mip.strong_branching.parallel_root"),
+        key: Some("mip.branching.reliability.parallel_root"),
         fields: &[field!(sb_parallel_root)],
         apply: |p, v| {
             p.opts.sb_parallel_root = v == "on";
@@ -2309,17 +2331,16 @@ pub static FLAGS: &[Flag] = &[
             o.lp.dse_reopt_per_row_below
                 .map_or_else(|| "off".to_owned(), |m| m.to_string())
         }),
-        setting: None,
-        key: Some("mip.search.node_lp.dse_reopt_per_row_below"),
+        key: Some("mip.lp.node.dse_per_row_below"),
         fields: &[field!(lp.dse_reopt_per_row_below)],
         apply: |p, v| {
             if v == "off" {
                 p.opts.lp.dse_reopt_per_row_below = None;
                 return Ok(());
             }
-            let m: usize = count("`mip.search.node_lp.dse_reopt_per_row_below`", v)?;
+            let m: usize = count("`mip.lp.node.dse_per_row_below`", v)?;
             if m == 0 {
-                return Err("`mip.search.node_lp.dse_reopt_per_row_below` must be positive".into());
+                return Err("`mip.lp.node.dse_per_row_below` must be positive".into());
             }
             p.opts.lp.dse_reopt_per_row_below = Some(m);
             Ok(())
@@ -2342,8 +2363,7 @@ pub static FLAGS: &[Flag] = &[
             }
             .to_owned()
         }),
-        setting: None,
-        key: Some("mip.search.node_lp.primal_ratio_test"),
+        key: Some("mip.lp.node.primal_ratio_test"),
         fields: &[field!(lp.primal_ratio_test)],
         apply: |p, v| {
             p.opts.lp.primal_ratio_test = match v {
@@ -2351,7 +2371,7 @@ pub static FLAGS: &[Flag] = &[
                 "harris" => PrimalRatioTest::Harris,
                 _ => {
                     return Err(format!(
-                        "`mip.search.node_lp.primal_ratio_test` wants standard or harris, got `{v}`"
+                        "`mip.lp.node.primal_ratio_test` wants standard or harris, got `{v}`"
                     ));
                 }
             };
@@ -2374,7 +2394,6 @@ pub static FLAGS: &[Flag] = &[
                 o.racers.to_string()
             }
         }),
-        setting: None,
         key: Some("mip.racers"),
         fields: &[Field {
             path: "racers",
@@ -2407,7 +2426,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::InputOutput,
         help: "Print `stats.*` lines after the result.",
         default: Some(|_| on_off(Parsed::default().stats)),
-        setting: None,
         key: None,
         fields: &[],
         apply: |p, _| {
@@ -2421,7 +2439,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::InputOutput,
         help: "Print the best point as `sol.<name>=<value>` lines.",
         default: Some(|_| on_off(Parsed::default().solution)),
-        setting: None,
         key: None,
         fields: &[],
         apply: |p, _| {
@@ -2440,7 +2457,6 @@ pub static FLAGS: &[Flag] = &[
                `.sol` text (`name value` per column), or JSON with row activities when `PATH` \
                ends in `.json`.",
         default: Some(|_| "none".to_owned()),
-        setting: None,
         key: None,
         fields: &[],
         apply: |p, v| {
@@ -2455,7 +2471,6 @@ pub static FLAGS: &[Flag] = &[
         help: "Format of --solution-file; `auto` picks JSON for a `.json` path and `.sol` \
                otherwise.",
         default: Some(|_| "auto".to_owned()),
-        setting: None,
         key: None,
         fields: &[],
         apply: |p, v| {
@@ -2474,7 +2489,6 @@ pub static FLAGS: &[Flag] = &[
         help: "Search on the model reduced by presolve rules that keep every integer solution. \
                `default` is the same as leaving it unset.",
         default: Some(|o| on_off(o.presolve)),
-        setting: None,
         key: Some("mip.presolve.enabled"),
         fields: &[field!(presolve)],
         apply: |p, v| {
@@ -2491,7 +2505,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Presolve,
         help: "Also run presolve's pairwise dominated-column rule.",
         default: Some(|o| on_off(o.presolve_dominated_pairs)),
-        setting: None,
         key: Some("mip.presolve.dominated_pairs"),
         fields: &[field!(presolve_dominated_pairs)],
         apply: |p, v| {
@@ -2505,7 +2518,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Presolve,
         help: "Check integer equations for a contradiction modulo 2 before the search.",
         default: Some(|o| on_off(o.parity)),
-        setting: None,
         key: Some("mip.presolve.parity"),
         fields: &[field!(parity)],
         apply: |p, v| {
@@ -2527,7 +2539,6 @@ pub static FLAGS: &[Flag] = &[
             }
             .to_owned()
         }),
-        setting: None,
         key: Some("mip.probing.mode"),
         fields: &[field!(probing), field!(probing_race)],
         apply: |p, v| {
@@ -2548,7 +2559,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Presolve,
         help: "Probing's work budget, in passes over the model's nonzeros.",
         default: Some(|o| o.probing_budget.total_passes.to_string()),
-        setting: None,
         key: Some("mip.probing.passes"),
         fields: &[field!(probing_budget.total_passes)],
         apply: |p, v| {
@@ -2565,7 +2575,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Presolve,
         help: "The budget of one side of one probe, in passes over the model's nonzeros.",
         default: Some(|o| o.probing_budget.side_passes.to_string()),
-        setting: None,
         key: Some("mip.probing.side_passes"),
         fields: &[field!(probing_budget.side_passes)],
         apply: |p, v| {
@@ -2583,7 +2592,6 @@ pub static FLAGS: &[Flag] = &[
         help: "Stop probing after `K` probes in a row that find nothing. `0` never stops for this \
                reason.",
         default: Some(|o| o.probing_budget.stall.unwrap_or(0).to_string()),
-        setting: None,
         key: Some("mip.probing.stall"),
         fields: &[field!(probing_budget.stall)],
         apply: |p, v| {
@@ -2599,7 +2607,6 @@ pub static FLAGS: &[Flag] = &[
         help: "Each time the incumbent improves, probe the binaries with the objective cutoff as \
                a row; probes that leave no better point prove the incumbent optimal.",
         default: Some(|o| on_off(o.cutoff_probing)),
-        setting: None,
         key: Some("mip.probing.cutoff"),
         fields: &[field!(cutoff_probing)],
         apply: |p, v| {
@@ -2620,7 +2627,6 @@ pub static FLAGS: &[Flag] = &[
             }
             .to_owned()
         }),
-        setting: None,
         key: Some("mip.probing.order"),
         fields: &[field!(probing_budget.fewest_rows_first)],
         apply: |p, v| {
@@ -2635,7 +2641,6 @@ pub static FLAGS: &[Flag] = &[
         help: "The second racing probe probes each set-partitioning row first, one branch per \
                member.",
         default: Some(|o| on_off(o.probing_budget.partition_rows)),
-        setting: None,
         key: Some("mip.probing.partitions"),
         fields: &[field!(probing_budget.partition_rows)],
         apply: |p, v| {
@@ -2650,7 +2655,6 @@ pub static FLAGS: &[Flag] = &[
         help: "When probing races the root, probe in both orders on two helpers; the first \
                result that restarts the search decides it.",
         default: Some(|o| on_off(o.probing_both_orders)),
-        setting: None,
         key: Some("mip.probing.both_orders"),
         fields: &[field!(probing_both_orders)],
         apply: |p, v| {
@@ -2665,8 +2669,7 @@ pub static FLAGS: &[Flag] = &[
         help: "A search restarted on a racing probe's result races the probes again at its \
                own root, and may restart again on what they find.",
         default: Some(|o| on_off(o.probing_after_restart)),
-        setting: None,
-        key: Some("mip.probing.after_restart"),
+        key: Some("mip.restart.probe_again"),
         fields: &[field!(probing_after_restart)],
         apply: |p, v| {
             p.opts.probing_after_restart = v == "on";
@@ -2679,35 +2682,10 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Presolve,
         help: "Stop the root LP once probing that races it has a result that restarts the search.",
         default: Some(|o| on_off(o.root_lp_yields)),
-        setting: None,
         key: Some("mip.probing.root_lp_yields"),
         fields: &[field!(root_lp_yields)],
         apply: |p, v| {
             p.opts.root_lp_yields = v == "on";
-            Ok(())
-        },
-    },
-    Flag {
-        name: "",
-        value: Value::Text {
-            metavar: "F",
-            needs: "a value in (0, 1]",
-        },
-        group: Group::Presolve,
-        help: "The share of free integer columns probing that races the root must fix for the \
-               search to restart on its bounds, in `(0, 1]`.",
-        default: Some(|o| o.probing_restart_share.to_string()),
-        setting: None,
-        key: Some("mip.probing.restart_share"),
-        fields: &[field!(probing_restart_share)],
-        apply: |p, v| {
-            let f: f64 = count("`mip.probing.restart_share`", v)?;
-            if !(f > 0.0 && f <= 1.0) {
-                return Err(format!(
-                    "`mip.probing.restart_share` must be in (0, 1], got {v}"
-                ));
-            }
-            p.opts.probing_restart_share = f;
             Ok(())
         },
     },
@@ -2718,8 +2696,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Find the model's symmetries and add symmetry-breaking cuts and fixings. The \
                optimal value does not change; which optimal point is returned can.",
         default: Some(|o| on_off(o.symmetry)),
-        setting: None,
-        key: Some("mip.presolve.symmetry"),
+        key: Some("mip.presolve.symmetry.enabled"),
         fields: &[field!(symmetry)],
         apply: |p, v| {
             p.opts.symmetry = v == "on";
@@ -2732,7 +2709,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Presolve,
         help: "After presolve, set binaries that a dual argument lets follow a switch equal to it.",
         default: Some(|o| on_off(o.dual_aggregation)),
-        setting: None,
         key: Some("mip.presolve.dual_aggregation"),
         fields: &[field!(dual_aggregation)],
         apply: |p, v| {
@@ -2747,7 +2723,6 @@ pub static FLAGS: &[Flag] = &[
         help: "Shrink integer columns' coefficients in one-sided rows to the row's excess before the \
                search.",
         default: Some(|o| on_off(o.coefficient_strengthening)),
-        setting: None,
         key: Some("mip.presolve.coefficient_strengthening"),
         fields: &[field!(coefficient_strengthening)],
         apply: |p, v| {
@@ -2766,7 +2741,6 @@ pub static FLAGS: &[Flag] = &[
                and implied, `lift` also adds a probed binary to the one-sided rows its side \
                leaves slack. The racing probe counts those binaries toward the restart share.",
         default: Some(|o| o.implied_strengthening.as_str().to_owned()),
-        setting: None,
         key: Some("mip.presolve.implied_strengthening"),
         fields: &[field!(implied_strengthening)],
         apply: |p, v| {
@@ -2784,11 +2758,9 @@ pub static FLAGS: &[Flag] = &[
         name: "--symmetry-orbitopes",
         value: ON_OFF,
         group: Group::Presolve,
-        help: "With `mip.presolve.symmetry` on, fix the columns of a full orbitope's packing rows in place of \
-               Schreier-Sims cuts.",
+        help: "Fix the columns of a full orbitope's packing rows in place of Schreier-Sims cuts.",
         default: Some(|o| on_off(o.symmetry_orbitopes)),
-        setting: None,
-        key: Some("mip.presolve.symmetry_orbitopes"),
+        key: Some("mip.presolve.symmetry.orbitopes"),
         fields: &[field!(symmetry_orbitopes)],
         apply: |p, v| {
             p.opts.symmetry_orbitopes = v == "on";
@@ -2799,12 +2771,10 @@ pub static FLAGS: &[Flag] = &[
         name: "",
         value: Value::Choice(&["off", "static", "dynamic"]),
         group: Group::Presolve,
-        help: "With `mip.presolve.symmetry`, handle the generators no orbitope takes by \
-               lexicographic reduction at the nodes instead of Schreier-Sims cuts, comparing in \
+        help: "Handle the generators no orbitope takes by lexicographic reduction at the nodes instead of Schreier-Sims cuts, comparing in \
                the permutation's column order or in the order the path branched.",
         default: Some(|o| o.symmetry_lexred.map_or("off", LexOrder::as_str).to_owned()),
-        setting: None,
-        key: Some("mip.presolve.symmetry_lexred"),
+        key: Some("mip.presolve.symmetry.lexred"),
         fields: &[field!(symmetry_lexred)],
         apply: |p, v| {
             p.opts.symmetry_lexred = match v {
@@ -2819,13 +2789,11 @@ pub static FLAGS: &[Flag] = &[
         name: "",
         value: ON_OFF,
         group: Group::Presolve,
-        help: "With `mip.presolve.symmetry`, handle the generators no orbitope takes by orbital \
-               fixing at the nodes when the Schreier-Sims chain's cuts and fixings do not move \
+        help: "Handle the generators no orbitope takes by orbital fixing at the nodes when the Schreier-Sims chain's cuts and fixings do not move \
                the root LP's bound: every orbit of the stabiliser of the path's 1-branchings \
                that holds a 0-branching is fixed to 0.",
         default: Some(|o| on_off(o.symmetry_orbital)),
-        setting: None,
-        key: Some("mip.presolve.symmetry_orbital"),
+        key: Some("mip.presolve.symmetry.orbital"),
         fields: &[field!(symmetry_orbital)],
         apply: |p, v| {
             p.opts.symmetry_orbital = v == "on";
@@ -2836,11 +2804,9 @@ pub static FLAGS: &[Flag] = &[
         name: "",
         value: ON_OFF,
         group: Group::Presolve,
-        help: "With `mip.presolve.symmetry`, generators that move a column that is not binary \
-               get Schreier-Sims cuts that order those columns, and no other handling.",
+        help: "Generators that move a column that is not binary get Schreier-Sims cuts that order those columns, and no other handling.",
         default: Some(|o| on_off(o.symmetry_leaders_not_binary)),
-        setting: None,
-        key: Some("mip.presolve.symmetry_leaders_not_binary"),
+        key: Some("mip.presolve.symmetry.leaders_not_binary"),
         fields: &[field!(symmetry_leaders_not_binary)],
         apply: |p, v| {
             p.opts.symmetry_leaders_not_binary = v == "on";
@@ -2854,7 +2820,6 @@ pub static FLAGS: &[Flag] = &[
         help: "Find the continuous columns that are implied integers and count them as \
                integers in the objective lattice the search prunes by.",
         default: Some(|o| on_off(o.implied_integers)),
-        setting: None,
         key: Some("mip.presolve.implied_integers"),
         fields: &[field!(implied_integers)],
         apply: |p, v| {
@@ -2878,7 +2843,6 @@ pub static FLAGS: &[Flag] = &[
             }
             .to_owned()
         }),
-        setting: None,
         key: None,
         fields: &[],
         apply: |p, v| {
@@ -2901,7 +2865,6 @@ pub static FLAGS: &[Flag] = &[
         help: "Set one setting; `-s` for short. Repeatable. It applies where it stands among the \
                options, so a later option or setting overrides it.",
         default: None,
-        setting: None,
         key: None,
         fields: &[],
         apply: |p, v| {
@@ -2919,7 +2882,6 @@ pub static FLAGS: &[Flag] = &[
         help: "Read settings from a TOML file; `-c` for short. Its `[lp]` table is left to \
                `einheit lp`, so one file can hold both engines' settings.",
         default: None,
-        setting: None,
         key: None,
         fields: &[],
         apply: |p, v| {
@@ -2940,7 +2902,6 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Settings,
         help: "Load a plugin library, or every library in a directory. Repeatable.",
         default: None,
-        setting: None,
         key: None,
         fields: &[],
         apply: |p, v| {
@@ -3066,11 +3027,6 @@ mod tests {
                  a flag with no setting",
                 f.name
             );
-            assert!(
-                f.setting.is_none() || f.key.is_some(),
-                "{} shares a strategy's component but has no key",
-                f.name
-            );
             assert_eq!(
                 f.is_option() && f.key.is_some(),
                 OPTIONS_WITH_A_SETTING.contains(&f.name),
@@ -3085,15 +3041,13 @@ mod tests {
                     f.name
                 );
                 assert!(key.starts_with("mip."), "{key}");
-                for strategy in [
-                    "mip.branching.",
-                    "mip.heuristics.",
-                    "mip.cuts.separators.",
-                    "mip.lazy.",
-                ] {
+                // A value setting under a multi-select strategy's table is one of einheit's own
+                // components' switches or settings; it never takes the place of a plugin item,
+                // whose name holds a dot.
+                if key.starts_with("mip.branching.") {
                     assert!(
-                        !key.starts_with(strategy),
-                        "{key} sits under the strategy {strategy}"
+                        key.starts_with("mip.branching.reliability."),
+                        "{key} sits under the branching strategy but belongs to no rule"
                     );
                 }
                 assert_eq!(
@@ -3220,7 +3174,7 @@ mod tests {
             hint("--root-cuts=off")
         );
         assert!(
-            hint("--heur-fp").contains("`mip.pump.enabled`"),
+            hint("--heur-fp").contains("`mip.heuristics.pump_dp4.enabled`"),
             "{}",
             hint("--heur-fp")
         );
@@ -3284,12 +3238,12 @@ mod tests {
             err.contains("--output") && err.contains("auto|silent"),
             "{err}"
         );
-        let err = by_key("mip.presolve.symmetry")
+        let err = by_key("mip.presolve.symmetry.enabled")
             .unwrap()
             .set("maybe", &mut parsed)
             .unwrap_err();
         assert!(
-            err.contains("`mip.presolve.symmetry`") && err.contains("on | off"),
+            err.contains("`mip.presolve.symmetry.enabled`") && err.contains("on | off"),
             "{err}"
         );
     }

@@ -275,16 +275,17 @@ release.
 :::
 
 A MIP solve, by [`einheit mip`](/cli/mip/) or by `einheit` on a model with integer columns, reads
-the `mip.*` tree. Its strategies select the search's components by name: the branching rule, the primal
+the `mip.*` tree. Its strategies select the search's components: the branching rule, the primal
 heuristics, the cut separators and the lazy-constraint checks. Its other keys configure the rest of
 the search, such as `mip.probing.mode`. The limits and the output options are
 [command-line options](/cli/reference/#mip-command-line-options) and have no setting.
 
 One settings file can hold both solvers' settings. A MIP solve ignores the file's `[lp]` table, and
-an LP solve ignores its `[mip]` table. A single `--set` for the other solver is refused: a MIP solve
-refuses `--set lp.…`, and an LP solve refuses `--set mip.…`. The LP problems a MIP solve
-solves at its nodes do not read the `lp.*` settings. `einheit config` prints the `mip.*` settings
-after the LP settings, together with the names each strategy accepts. A setting a `--config` file or a
+an LP solve ignores its `[mip]` and `[cli]` tables. A single `--set` for the other solver is
+refused: a MIP solve refuses `--set lp.…`, and an LP solve refuses `--set mip.…`. The LP problems
+a MIP solve solves at its root and its nodes do not read the `lp.*` settings; their settings are the
+`mip.lp` table. `einheit config` prints the `mip.*` settings after the LP settings, together with
+the plugin items each strategy can switch on. A setting a `--config` file or a
 `--set` changed is printed live; every other setting is commented out with its default.
 
 ### Search settings
@@ -313,65 +314,81 @@ $ einheit mip model.mps --set mip.cuts.root.rounds=10
 `--config` files and `--set` settings apply from left to right, so the later one wins.
 `-c tuned.toml --set mip.racers=1` runs one racer whatever `tuned.toml` says.
 
-### The tree
+### Selecting components
 
-The tree's keys are `mip.branching.use`, `mip.heuristics.use`, `mip.cuts.separators.use`,
-`mip.lazy.use` and `mip.preview_notice`. The [setting reference](/cli/reference/#mip-settings) lists
-each one with the names it accepts and its default. `mip.preview_notice` is described in
-[The preview notice](/cli/mip/#the-preview-notice).
-
-The search's observers and controllers, and the plugin libraries to load, are the keys in
-[Plugins](#plugins), which a MIP solve reads too.
-
-A list replaces the default list. Setting `mip.heuristics.use = ["pump"]` runs the feasibility
-pump and turns fix-and-propagate off. With `--set`, separate the names of a list with commas:
-
-```console
-$ einheit mip model.mps --set mip.cuts.separators.use=cmir,gmi,clique
-```
-
-A strategy that is set overrides the setting that switches the same component. For
-example, `mip.cuts.clique=true` has no effect when `mip.cuts.separators.use` is set and does not list
-`clique`.
-
-### Built-in names
-
-The [setting reference](/cli/reference/#mip-settings) lists the built-in names each strategy accepts.
-They are described on [Branching](/milp/branching/), [Primal heuristics](/milp/heuristics/) and
-[Cutting planes](/milp/cuts/). `indicator` applies to indicator constraints, which only the Rust
-library can build.
-
-A plugin's item is named `<plugin>.<item>`, or by its item name alone when exactly one loaded
-plugin has an item of that kind and name. See [MIP plugins](/plugins/mip/).
-
-### Component settings
-
-A component's settings sit under its strategy and its name. For a plugin item, the name is qualified,
-and in a TOML file it is quoted.
+The branching rule is one component, chosen by name with `mip.branching.use`. The primal
+heuristics, the cut separators and the lazy-constraint checks are switched on one at a time: each
+has its own `enabled` setting, so turning one on or off names that component alone, whatever the
+default set is.
 
 ```toml
 [mip.branching]
-use = "reliability"
+use = "pseudocost"
+table = "racer"            # read by the rules that keep statistics: pseudocost, reliability
 
-[mip.branching.reliability]
-table = "racer"
-sb_budget = "0.5"
+[mip.heuristics.dive]
+enabled = true             # add the rounding dive to the default heuristics
+
+[mip.cuts.zero_half]
+enabled = true             # add zero-half cuts to the default separators
+
+[mip.heuristics.pump_dp4]
+enabled = false            # run no pump
 ```
 
 ```console
-$ einheit mip model.mps --set mip.branching.reliability.table=racer
+$ einheit mip model.mps --set mip.heuristics.dive.enabled=true --set mip.cuts.gmi.enabled=false
+```
+
+einheit's own heuristics are `fix_propagate`, `pump`, `pump_dp2`, `pump_dp3`, `pump_dp4`,
+`pump_exp`, `pump_penalty_add`, `pump_penalty_mul`, `dive`, `sub_mip`, `tempering`, `crossover`,
+`proximity`, `feasibility_jump`, `local_mip` and `feasible_rounding`, under `mip.heuristics`. Its
+separators are `cmir`, `aggregation`, `gmi`, `indicator`, `clique` and `zero_half`, under
+`mip.cuts`. The [setting reference](/cli/reference/#mip-settings) lists each switch with its default;
+they are described on [Primal heuristics](/milp/heuristics/) and [Cutting planes](/milp/cuts/).
+`indicator` applies to indicator constraints, which only the Rust library can build.
+
+A plugin's item is switched on by its qualified name, `<plugin>.<item>`, quoted in a TOML file:
+
+```toml
+[mip.lazy."tsp.subtours"]
+enabled = true
+```
+
+```console
+$ einheit mip model.mps --set mip.lazy.tsp.subtours.enabled=true
+```
+
+See [MIP plugins](/plugins/mip/). The search's observers and controllers, and the plugin libraries
+to load, are the keys in [Plugins](#plugins), which a MIP solve reads too. `cli.preview_notice` is
+described in [The preview notice](/cli/mip/#the-preview-notice).
+
+### Component settings
+
+A component's settings sit beside its switch, under its strategy and its name. For a plugin item,
+the name is qualified, and in a TOML file it is quoted.
+
+```toml
+[mip.branching.reliability]
+sb_budget = "0.5"
+
+[mip.heuristics.pump_dp4]
+rounding = "propagate"
+
+[mip.heuristics.fix_propagate]
+flips = 128
+```
+
+```console
+$ einheit mip model.mps --set mip.branching.reliability.sb_budget=0.5
 ```
 
 The [option reference](/cli/reference/#component-settings) lists the settings of einheit's own
-components with their values and defaults.
-
-[Branching](/milp/branching/) describes what each one changes. The built-in heuristics and
-separators have no settings under their strategies. Their budgets are
-[search settings](#search-settings), such as `mip.fix_propagate.flips` and
-`mip.cuts.cmir.f0_max`.
+components with their values and defaults, and [Branching](/milp/branching/) describes what each
+rule's settings change.
 
 A MIP setting is refused, before the model is read, when its key is unknown, its value does not
-parse, or it belongs to a component that its strategy does not select.
+parse, or it belongs to a component that is not selected.
 
 ## Plugins
 

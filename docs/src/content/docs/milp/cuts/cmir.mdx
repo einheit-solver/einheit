@@ -47,7 +47,7 @@ Rows that only give strong cuts in combination with others are the
 
 ## Options
 
-### `cut_cmir` <B k="carry">true</B> · `mip.cuts.separators.use` (`cmir`)
+### `cut_cmir` <B k="carry">true</B> · `mip.cuts.cmir.enabled=true|false`
 
 Run the single-row c-MIR separator. On the command line, leave `cmir` out of the separator list to
 turn it off.
@@ -66,7 +66,7 @@ mixed-integer cuts keep their own window, `[0.01, 0.99]`.
   <TabItem label="CLI">
     ```console
     # Single-row c-MIR and GMI only, without aggregation.
-    $ einheit mip model.mps --set mip.cuts.separators.use=cmir,gmi
+    $ einheit mip model.mps --set mip.cuts.aggregation.enabled=false
 
     # A tighter f0 window.
     $ einheit mip model.mps --set mip.cuts.cmir.f0_max=0.95

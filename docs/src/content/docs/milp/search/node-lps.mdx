@@ -33,12 +33,12 @@ recomputation. The saving grows with the size of the basis.
 
 ## Options
 
-### `node_handle` <B k="carry">true</B> · `mip.search.node_handle=true|false`
+### `node_handle` <B k="carry">true</B> · `mip.lp.node.handle=true|false`
 
 Solve node LPs on the persistent handle. Off, every node LP rebuilds its column store and factorizes
 cold; that is the comparison the handle was measured against.
 
-### `mip.search.node_lp.dse_reopt_per_row_below=M` <B k="off">off</B>
+### `mip.lp.node.dse_per_row_below=M` <B k="off">off</B>
 
 For node re-solves of a model with fewer than `M` rows, recompute dual steepest-edge weights row by
 row instead of in one batch. It sets the node LPs' `dse_reopt_per_row_below` option and has no
@@ -53,8 +53,8 @@ The node LPs' [LP options](/lp/options/). The search forces the dual simplex and
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --set mip.search.node_handle=false --stats
-    $ einheit mip model.mps --set mip.search.node_lp.dse_reopt_per_row_below=500
+    $ einheit mip model.mps --set mip.lp.node.handle=false --stats
+    $ einheit mip model.mps --set mip.lp.node.dse_per_row_below=500
     ```
   </TabItem>
   <TabItem label="Rust">

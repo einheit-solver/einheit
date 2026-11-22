@@ -3055,7 +3055,7 @@ const LONG_ABOUT: &str = if cfg!(feature = "mip") {
      linear program, which on an integer model is its continuous relaxation; `einheit mip` \
      solves any model by branch and bound.\n\n\
      MILP is a preview: its interfaces and defaults may change between releases. A MILP solve \
-     says so on stderr; `--set mip.preview_notice=false` turns that line off."
+     says so on stderr; `--set cli.preview_notice=false` turns that line off."
 } else {
     "einheit — a linear-programming solver. Solves an MPS or CPLEX LP file and prints a report \
      in the same shape as HiGHS's.\n\n\
@@ -3292,11 +3292,13 @@ pub(crate) fn resolve(
     Ok((s, applied))
 }
 
-/// Whether `--set` `assignment` names a setting of the MIP search (`mip.…`).
+/// Whether `--set` `assignment` names a setting only a MIP solve reads: the search's (`mip.…`) or
+/// the MIP command line's (`cli.…`, the preview notice).
 fn is_mip_assignment(assignment: &str) -> bool {
-    assignment
-        .split_once('=')
-        .is_some_and(|(key, _)| key.trim().starts_with("mip."))
+    assignment.split_once('=').is_some_and(|(key, _)| {
+        let key = key.trim();
+        key.starts_with("mip.") || key.starts_with("cli.")
+    })
 }
 
 /// A Markdown table cell: pipes escaped so they do not split the cell.

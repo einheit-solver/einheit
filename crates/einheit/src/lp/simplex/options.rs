@@ -2484,7 +2484,7 @@ pub struct Options {
     /// applied only on the warm re-solve path; cold solves (the root, the LP lane) never read it.
     /// **Default `None`** (off, byte-identical): the reoptimize entry leaves the shipped batched
     /// default untouched. One `O(1)` compare per re-solve at entry — the pivot loop never sees it.
-    /// The MIP CLI exposes `mip.search.node_lp.dse_reopt_per_row_below=M`; its effect shows on the aggregated
+    /// The MIP CLI exposes `mip.lp.node.dse_per_row_below=M`; its effect shows on the aggregated
     /// node-stream counters (`Solution::lp_dse_batched_recomputes` pinned to 0 below the bar). Only
     /// meaningful under `lp.simplex.method.dual.pricing.use = "steepest"` (like the knob it
     /// routes).
@@ -2500,7 +2500,7 @@ pub struct Options {
     // path; cold solves (the root, the LP lane) never read it. **Default `None`** (off, carry
     // byte-identical): the reoptimize entry leaves the shipped batched default untouched. One
     // `O(1)` compare per re-solve at entry — the pivot loop never sees it. The MIP CLI exposes
-    // `mip.search.node_lp.dse_reopt_per_row_below=M`; non-vacuity is observable on the aggregated node-stream
+    // `mip.lp.node.dse_per_row_below=M`; non-vacuity is observable on the aggregated node-stream
     // counters (`Solution::lp_dse_batched_recomputes` pinned to 0 below the bar). Only
     // meaningful under `lp.simplex.method.dual.pricing.use = "steepest"` (like the knob it routes).
     pub dse_reopt_per_row_below: Option<usize>,

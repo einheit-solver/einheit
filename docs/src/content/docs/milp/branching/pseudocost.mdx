@@ -40,7 +40,7 @@ fixes this by strong-branching those columns.
 
 ## Options
 
-### `table` <B k="carry">fleet</B> · `mip.branching.pseudocost.table=fleet|racer`
+### `table` <B k="carry">fleet</B> · `mip.branching.table=fleet|racer`
 
 One table every racer reads and writes (`fleet`), or one per racer (`racer`). With `fleet`, what one
 racer learns is used by every racer at once. See [Branching](/milp/branching/#the-selector).
@@ -51,7 +51,7 @@ racer learns is used by every racer at once. See [Branching](/milp/branching/#th
   <TabItem label="CLI">
     ```console
     $ einheit mip model.mps --set mip.branching.use=pseudocost
-    $ einheit mip model.mps --set mip.branching.use=pseudocost --set mip.branching.pseudocost.table=racer
+    $ einheit mip model.mps --set mip.branching.use=pseudocost --set mip.branching.table=racer
     ```
   </TabItem>
   <TabItem label="Rust">

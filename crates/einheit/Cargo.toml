@@ -108,7 +108,7 @@ einheit-plugin-sdk = { workspace = true, features = ["discover"] }
 # Opening plugin libraries (`einheit::plugin`).
 libloading = "0.9"
 # The MILP heuristics queue's job queue: a bounded lock-free multi-producer queue, so a racer
-# posting a job never blocks (`mip.heuristic_queue.capacity`).
+# posting a job never blocks (`mip.heuristics.queue.capacity`).
 # The built-in `tracing` observer. Optional: without the `tracing` feature the observer and the
 # crate are not compiled.
 tracing = { version = "0.1", optional = true, default-features = false, features = [

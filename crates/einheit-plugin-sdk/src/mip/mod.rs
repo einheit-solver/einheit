@@ -31,7 +31,7 @@
 //! einheit_plugin_sdk::export_plugin!(plugin);
 //! ```
 //!
-//! einheit-mip then selects it as `tsp.subtours` (`mip.lazy.use`).
+//! einheit-mip then selects it as `tsp.subtours` (`mip.lazy.tsp.subtours.enabled = true`).
 
 #![warn(missing_docs)]
 

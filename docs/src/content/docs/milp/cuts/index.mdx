@@ -37,11 +37,10 @@ Each round runs the selected separators in this order, then the [plugin separato
 | [`gmi`](/milp/cuts/gmi/) | `cut_gmi` | <B k="carry">on</B> | Gomory mixed-integer cuts from the optimal tableau. |
 | [`indicator`](/milp/cuts/indicator/) | `indicator_cuts` | <B k="off">off</B> | Hull cuts for indicator constraints. |
 | [`clique`](/milp/cuts/clique/) | `clique_cuts` | <B k="off">off</B> | Clique cuts over the model's clique table. |
-| [`zero-half`](/milp/cuts/zero-half/) | `zero_half_cuts` | <B k="off">off</B> | Zero-half cuts. |
+| [`zero_half`](/milp/cuts/zero-half/) | `zero_half_cuts` | <B k="off">off</B> | Zero-half cuts. |
 
-The command line selects them with `mip.cuts.separators.use`; a list there replaces the default
-list. `mip.cuts.aggregation.enabled`, `mip.cuts.clique` and `mip.cuts.zero_half` switch one separator when the list
-is not set. See [MIP settings](/cli/config/#mip-settings).
+The command line switches each one on or off with `mip.cuts.<name>.enabled`. See
+[MIP settings](/cli/config/#mip-settings).
 
 The separators work on the current relaxation, cuts included, so a cut from one round can feed a
 cut in a later round.

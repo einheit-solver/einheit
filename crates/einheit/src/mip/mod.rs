@@ -307,8 +307,8 @@ pub struct Options {
     /// The root **feasibility pumps** ([`fp`]), run in order when the root LP is fractional and no
     /// incumbent exists yet — the no-incumbent breaker (without one the cutoff stays `+inf` and
     /// nothing prunes); each runs only while no point is known. Default: the dp4 pump alone
-    /// ([`fp::PumpConfig::shipped`]); empty runs none. They are the pump items of
-    /// `mip.heuristics.use` (`pump`, `pump-dp2`, …), in their order. A pump incumbent is verified
+    /// ([`fp::PumpConfig::shipped`]); empty runs none. They are the pumps switched on
+    /// with `mip.heuristics.<pump>.enabled` (`pump`, `pump_dp2`, …), in their declared order. A pump incumbent is verified
     /// on the original model exactly like any other; it can only tighten the cutoff, never change
     /// the answer.
     pub pumps: Vec<fp::PumpConfig>,
@@ -332,7 +332,7 @@ pub struct Options {
     /// rows after each fixing, flip a fixing that propagation proves impossible, and solve one LP
     /// over the continuous columns at the end. Its candidate is verified on the original model
     /// like any other. Default **on** (ADR 0138, fix-and-propagate runs by
-    /// default); `false` (`mip.fix_propagate.enabled=false`) skips it.
+    /// default); `false` (`mip.heuristics.fix_propagate.enabled=false`) skips it.
     pub fix_propagate: bool,
     /// Run a **sub-MIP at the root** ([`submip`]) after the root heuristics, over a neighbourhood
     /// of the root LP point: RINS around their incumbent when they found one (fix the integer
@@ -447,13 +447,13 @@ pub struct Options {
     pub fixprop_repair: bool,
     /// Where root fix-and-propagate ([`fix_propagate`](Self::fix_propagate)) walks from: the root
     /// LP's own point and basis, before the root cut loop and before the root is branched (`true`,
-    /// `mip.fix_propagate.before_cuts=true`), or the cut loop's point, after the root is processed (`false`).
+    /// `mip.heuristics.fix_propagate.before_cuts=true`), or the cut loop's point, after the root is processed (`false`).
     /// Before the loop, a point that prunes the root ends the search there without the loop, and a
     /// walk that finds no point walks again from the cut loop's point. Default **off**: a root that
     /// the cut loop makes integral would otherwise pay for a walk it does not need.
     // Where root fix-and-propagate ([`fix_propagate`](Self::fix_propagate)) walks from: the root
     // LP's own point and basis, before the root cut loop and before the root is branched
-    // (`true`, `mip.fix_propagate.before_cuts=true`), or the cut loop's point, after the root is processed
+    // (`true`, `mip.heuristics.fix_propagate.before_cuts=true`), or the cut loop's point, after the root is processed
     // (`false`). Before the loop, a point that prunes the root ends the search there without the
     // loop, and a walk that finds no point walks again from the cut loop's point. Default **off**: on the MILP ladder's Tempo gate the earlier walk was slower overall
     // (B/A 1.0346), where a root that the cut loop makes integral now pays for a walk.
@@ -1765,7 +1765,7 @@ pub struct Solution {
     /// Rounds of the root cut loop whose cuts were kept; `0` when it is off.
     pub root_cut_rounds: u32,
     /// Of [`root_cut_rounds`](Self::root_cut_rounds), the rounds the loop ran after its stall rule
-    /// would have ended it (`mip.cuts.root.run_on`).
+    /// would have ended it (`mip.cuts.root.run_on.enabled`).
     pub root_cut_run_on_rounds: u32,
     /// Cuts in the frozen pool the tree solved against (rows appended to the original model).
     pub root_cuts: u64,
@@ -1774,7 +1774,7 @@ pub struct Solution {
     /// Of [`root_cuts`](Self::root_cuts), how many are c-MIR cuts over aggregated rows.
     pub root_cuts_agg: u64,
     /// Of [`root_cuts`](Self::root_cuts), the cuts a loop that ran on had retired and kept all
-    /// the same because they carried the bound when it stalled (`mip.cuts.root.run_on`).
+    /// the same because they carried the bound when it stalled (`mip.cuts.root.run_on.enabled`).
     pub root_cuts_stalled: u64,
     /// Of [`root_cuts`](Self::root_cuts), indicator hull cuts ([`Options::indicator_cuts`]).
     pub root_cuts_indicator: u64,

@@ -326,7 +326,7 @@ fn a_loaded_lazy_plugin_solves_the_tour_from_the_command_line() {
         .arg(library())
         .args([
             "--set",
-            "mip.lazy.use=tsp.subtours",
+            "mip.lazy.tsp.subtours.enabled=true",
             "--set",
             "mip.racers=2",
             "--stats",
@@ -365,7 +365,7 @@ fn the_documented_six_city_tour_solves_as_the_docs_say() {
         if lazy {
             cmd.arg("--plugin")
                 .arg(library())
-                .args(["--set", "mip.lazy.use=tsp.subtours"]);
+                .args(["--set", "mip.lazy.tsp.subtours.enabled=true"]);
         }
         let out = cmd.output().unwrap();
         assert!(

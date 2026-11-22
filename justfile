@@ -278,7 +278,7 @@ docs-examples: docs-plugin-examples
     knapsack="$root/crates/einheit/examples/knapsack.lp"
     cargo run -q -p einheit -- "$knapsack" > "$tmp/knapsack.cli.txt" 2>&1
     cargo run -q -p einheit -- "$knapsack" --solution \
-        --set mip.preview_notice=false > "$tmp/knapsack.cli-solution.txt"
+        --set cli.preview_notice=false > "$tmp/knapsack.cli-solution.txt"
     cargo run -q -p einheit --example mip_knapsack > "$tmp/mip-knapsack.rust.txt"
     # The custom-logs guide's observer: one racer, so its log is the same on every run.
     cargo run -q -p einheit --example custom_log > "$tmp/custom-log.rust.txt"
@@ -286,7 +286,7 @@ docs-examples: docs-plugin-examples
     # search stops at the same node every time.
     cargo run -q -p einheit --example mip_limits > "$tmp/mip-limits.rust.txt"
     cargo run -q -p einheit -- mip "$knapsack" --racers 1 --node-limit 3 \
-        --set mip.preview_notice=false --stats \
+        --set cli.preview_notice=false --stats \
         | grep -E '^(status|objective|stats\.(dual_bound|gap|nodes))=' > "$tmp/mip-limits.cli.txt"
     # The stop-a-solve guide's controller.
     cargo run -q -p einheit --example stop_solve > "$tmp/stop-solve.rust.txt"
@@ -358,7 +358,7 @@ docs-plugin-examples mode="check":
     c_box="plugins.path=$ex/c-box/c-box.$so"
     cpp_box="plugins.path=$ex/cpp-box/cpp-box.$so"
     c_mip="plugins.path=$ex/c-mip/c-mip.$so"
-    mip=(--racers 1 --set mip.preview_notice=false)
+    mip=(--racers 1 --set cli.preview_notice=false)
     # The lines of `--stats` a page discusses; the rest are the solver's diagnostics.
     lp_stats='^(Model status|Objective value|stats\.(composition|iters)=)'
     cut_stats='^(status|objective|plugins\.|stats\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
@@ -384,14 +384,17 @@ docs-plugin-examples mode="check":
     # The four MILP kinds: the knapsack, and the six-city TSP for the lazy-constraint check.
     run brancher.rust "$einheit" mip "$knapsack" "${mip[@]}" --set "$rust" --set mip.branching.use=$x.max-cost --set mip.branching.$x.max-cost.log=true
     run brancher.c "$einheit" mip "$knapsack" "${mip[@]}" --set "$c_mip" --set mip.branching.use=c-mip.max-cost --set mip.branching.c-mip.max-cost.log=true
-    run heuristic.rust "$einheit" mip "$knapsack" "${mip[@]}" --set "$rust" --set mip.heuristics.use=$x.round-down
-    run heuristic.c "$einheit" mip "$knapsack" "${mip[@]}" --set "$c_mip" --set mip.heuristics.use=c-mip.round-down
-    run separator.none sh -c "'$einheit' mip '$knapsack' --racers 1 --set mip.preview_notice=false --stats --set mip.cuts.separators.use= | grep -E '$cut_stats'"
-    run separator.rust sh -c "'$einheit' mip '$knapsack' --racers 1 --set mip.preview_notice=false --stats --set '$rust' --set mip.cuts.separators.use=$x.cover | grep -E '$cut_stats'"
-    run separator.c sh -c "'$einheit' mip '$knapsack' --racers 1 --set mip.preview_notice=false --stats --set '$c_mip' --set mip.cuts.separators.use=c-mip.cover | grep -E '$cut_stats'"
+    # einheit's own default heuristics and separators off, so a plugin's runs alone.
+    no_heur=(--set mip.heuristics.fix_propagate.enabled=false --set mip.heuristics.pump_dp4.enabled=false)
+    no_cuts="--set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false --set mip.cuts.gmi.enabled=false"
+    run heuristic.rust "$einheit" mip "$knapsack" "${mip[@]}" --set "$rust" "${no_heur[@]}" --set mip.heuristics.$x.round-down.enabled=true
+    run heuristic.c "$einheit" mip "$knapsack" "${mip[@]}" --set "$c_mip" "${no_heur[@]}" --set mip.heuristics.c-mip.round-down.enabled=true
+    run separator.none sh -c "'$einheit' mip '$knapsack' --racers 1 --set cli.preview_notice=false --stats $no_cuts | grep -E '$cut_stats'"
+    run separator.rust sh -c "'$einheit' mip '$knapsack' --racers 1 --set cli.preview_notice=false --stats --set '$rust' $no_cuts --set mip.cuts.$x.cover.enabled=true | grep -E '$cut_stats'"
+    run separator.c sh -c "'$einheit' mip '$knapsack' --racers 1 --set cli.preview_notice=false --stats --set '$c_mip' $no_cuts --set mip.cuts.c-mip.cover.enabled=true | grep -E '$cut_stats'"
     run lazy.none "$einheit" mip "$tsp6" "${mip[@]}"
-    run lazy.rust "$einheit" mip "$tsp6" "${mip[@]}" --set "$tsp" --set mip.lazy.use=tsp.subtours
-    run lazy.c "$einheit" mip "$tsp6" "${mip[@]}" --set "$c_mip" --set mip.lazy.use=c-mip.subtours
+    run lazy.rust "$einheit" mip "$tsp6" "${mip[@]}" --set "$tsp" --set mip.lazy.tsp.subtours.enabled=true
+    run lazy.c "$einheit" mip "$tsp6" "${mip[@]}" --set "$c_mip" --set mip.lazy.c-mip.subtours.enabled=true
 
     # The brancher prints no plugin name, so the Rust and the C brancher, which make the same
     # decisions, print the same lines.

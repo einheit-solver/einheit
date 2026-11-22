@@ -26,7 +26,7 @@ pub(super) const SEPARATORS: [(&str, Family); 6] = [
     ("gmi", Family::Gmi),
     ("indicator", Family::Indicator),
     ("clique", Family::Clique),
-    ("zero-half", Family::ZeroHalf),
+    ("zero_half", Family::ZeroHalf),
 ];
 
 /// The cut loop family of einheit's own separator `name`.

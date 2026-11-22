@@ -109,19 +109,21 @@ MILP settings:
 | Setting | Selects | Default |
 | --- | --- | --- |
 | `mip.branching.use` | the branching rule; one name | `"reliability"` |
-| `mip.heuristics.use` | the primal heuristics; a list | `["fix-propagate", "pump-dp4"]` |
-| `mip.cuts.separators.use` | the cut separators; a list | `["cmir", "aggregation", "gmi"]` |
-| `mip.lazy.use` | the lazy-constraint checks; a list | `[]` |
+| `mip.heuristics."<plugin>.<item>".enabled` | a primal heuristic | `false` |
+| `mip.cuts."<plugin>.<item>".enabled` | a cut separator | `false` |
+| `mip.lazy."<plugin>.<item>".enabled` | a lazy-constraint check | `false` |
 
-A list replaces the default list. To add a plugin heuristic and keep fix-and-propagate, list both:
+Each plugin item has its own switch, and runs beside einheit's own components, which keep theirs.
+To add a plugin heuristic and keep the default heuristics:
 
 ```toml
-[mip.heuristics]
-use = ["fix-propagate", "my-plugin.round"]
+[mip.heuristics."my-plugin.round"]
+enabled = true
 ```
 
-An item's settings sit under its strategy and its qualified name. See
-[Plugin settings](/plugins/settings/), and [Solver settings](/cli/config/#built-in-names) for the built-in names.
+An item's settings sit beside its switch, under its strategy and its qualified name. See
+[Plugin settings](/plugins/settings/), and [Solver settings](/cli/config/#selecting-components) for
+einheit's own components.
 
 ## Write a MIP plugin
 

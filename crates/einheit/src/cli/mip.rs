@@ -216,7 +216,7 @@ Solver settings: everything that configures the search is a `mip.*` setting, and
 components (the branching rule, the heuristics, the cut separators, lazy constraints, observers \
 and controllers) are selected in the `mip.*` strategies. Settings go in a TOML file read by \
 -c/--config, or one at a time with -s/--set mip.key=value, for example \
-`--set mip.cuts.clique=true`; `einheit config` prints them with their defaults. Settings, and \
+`--set mip.cuts.clique.enabled=true`; `einheit config` prints them with their defaults. Settings, and \
 --racers with its setting mip.racers, apply left to right, so a later one wins; a strategy that is \
 set decides over the settings that switch its components. An on|off setting takes true or false. A settings file may also hold `lp.*` \
 settings, which `einheit lp` reads and a MIP solve leaves alone.";
@@ -348,16 +348,7 @@ pub(super) fn reference_markdown() -> String {
                     d => format!("`{d}`"),
                 },
             );
-            let mut description = flag.help.to_owned();
-            if let Some(strategy) = flag.setting
-                && let Some(item) = strategy.item
-            {
-                let _ = write!(
-                    description,
-                    " Decided by `{}` instead when that is set: there, the component is `{item}`.",
-                    strategy.key
-                );
-            }
+            let description = flag.help.to_owned();
             let former = match flag.name {
                 "" => "—".to_owned(),
                 name if flag.is_option() => format!("`{name}`, still an option"),
@@ -376,10 +367,11 @@ pub(super) fn reference_markdown() -> String {
     let registry = crate::mip::plugin::registry();
     let keys = crate::mip::settings::keys(&registry);
     out.push_str(
-        "\n### Strategies\n\nEach `use` key is a strategy that selects components by name; see \
-         [MIP settings](/cli/config/#mip-settings). A list replaces the default list. \
-         `mip.preview_notice` sits beside them.\n\n| Setting | Values | Default | Description |\n\
-         | --- | --- | --- | --- |\n",
+        "\n### Strategies\n\nThe branching rule is chosen by name with `use`. Heuristics, \
+         separators and lazy-constraint checks are switched on one by one: einheit's own by their \
+         `enabled` settings above, a plugin's item by its qualified name; see \
+         [MIP settings](/cli/config/#mip-settings). `cli.preview_notice` sits beside them.\n\n\
+         | Setting | Values | Default | Description |\n| --- | --- | --- | --- |\n",
     );
     let names = |names: &[String]| {
         names
@@ -390,10 +382,9 @@ pub(super) fn reference_markdown() -> String {
     };
     for key in &keys {
         let values = match (key.names.is_empty(), key.list) {
+            (_, true) => "`true` \\| `false`".to_owned(),
             (true, false) => "`true` \\| `false`".to_owned(),
-            (true, true) => "a list of plugins' names".to_owned(),
             (false, false) => format!("one of {}, or a plugin's", names(&key.names)),
-            (false, true) => format!("a list of {}, or plugins'", names(&key.names)),
         };
         let _ = writeln!(
             out,
@@ -403,6 +394,12 @@ pub(super) fn reference_markdown() -> String {
             cell(key.help)
         );
     }
+    let _ = writeln!(
+        out,
+        "| `mip.branching.table` | `fleet` \\| `racer` | `\"fleet\"` | Where a rule that keeps \
+         statistics (pseudocost, reliability) keeps them: one table every racer reads and writes, \
+         or one per racer. |"
+    );
     out.push_str(
         "\n### Component settings\n\nThe settings of einheit's own components. A setting sits \
          under its component's strategy and name, and is refused when the strategy does not select the \
@@ -413,7 +410,8 @@ pub(super) fn reference_markdown() -> String {
             continue;
         };
         for item in &key.names {
-            for spec in registry.settings(item) {
+            // A rule's statistics table is the strategy's `mip.branching.table`, listed once.
+            for spec in registry.settings(item).iter().filter(|s| s.key != "table") {
                 let values = match &spec.kind {
                     SettingKind::Bool => "`true` \\| `false`".to_owned(),
                     SettingKind::Int => "an integer".to_owned(),

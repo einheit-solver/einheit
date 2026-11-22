@@ -16,13 +16,13 @@ The MILP solver is a preview: its interfaces and defaults can change between rel
 
 ### Added
 
-- New MILP cut settings, all off by default: `mip.cuts.cover_choice = "knapsack"` takes the most violated cover of each row, `mip.cuts.cover_compete` keeps one cover cut per base row, `mip.cuts.selection = "hybrid"` ranks cuts by a combined efficacy, parallelism and objective score, and `mip.cuts.root.gap_share` stops the root cut loop by the share of the gap to the incumbent it has closed. `mip.cuts.gmi.rounds` limits Gomory mixed-integer cuts to the first rounds of the root loop.
-- Lifted knapsack cover and flow cover cuts (`mip.cuts.cover`).
+- New MILP cut settings, all off by default: `mip.cuts.cmir.cover.choice = "knapsack"` takes the most violated cover of each row, `mip.cuts.cmir.cover.compete` keeps one cover cut per base row, `mip.cuts.selection = "hybrid"` ranks cuts by a combined efficacy, parallelism and objective score, and `mip.cuts.root.gap_share` stops the root cut loop by the share of the gap to the incumbent it has closed. `mip.cuts.gmi.rounds` limits Gomory mixed-integer cuts to the first rounds of the root loop.
+- Lifted knapsack cover and flow cover cuts (`mip.cuts.cmir.cover.enabled`).
 - Coefficient strengthening before the search (`mip.presolve.coefficient_strengthening`, off by default) and dual aggregation of binaries that gate a variable (`mip.presolve.dual_aggregation`).
-- Orbitopal fixing on full orbitopes under symmetry handling (`mip.presolve.symmetry_orbitopes`).
-- New primal heuristics on the heuristics worker: feasibility jump, crossover from a pool of earlier incumbents, Local-MIP (`mip.local_mip`, off by default), proximity search (`mip.proximity`, off by default), and feasible rounding over the root's inner parallel set (`mip.feasible_rounding.enabled`, off by default; `mip.feasible_rounding.equalities` eliminates integer equalities first).
+- Orbitopal fixing on full orbitopes under symmetry handling (`mip.presolve.symmetry.orbitopes`).
+- New primal heuristics on the heuristics worker: feasibility jump, crossover from a pool of earlier incumbents, Local-MIP (`mip.heuristics.local_mip.enabled`, off by default), proximity search (`mip.heuristics.proximity.enabled`, off by default), and feasible rounding over the root's inner parallel set (`mip.heuristics.feasible_rounding.enabled`, off by default; `mip.heuristics.feasible_rounding.equalities` eliminates integer equalities first).
 - The feasibility pump offers the named variants from the literature, including the propagation rounding of feasibility pump 2.0. The pumps and parallel tempering are items of the heuristics list (`mip.heuristics`).
-- Fix-and-propagate can repair a contradicting fixing (`mip.fix_propagate.repair`, off by default).
+- Fix-and-propagate can repair a contradicting fixing (`mip.heuristics.fix_propagate.repair`, off by default).
 - Probing can probe set-partitioning rows (`mip.probing.partitions`).
 - A plugin heuristic can solve a modified copy of its LP.
 
@@ -32,7 +32,7 @@ The MILP solver is a preview: its interfaces and defaults can change between rel
 - The feasibility pump runs by default.
 - Lifted cover cuts are on by default outside the closed-root phase.
 - The heuristics queue runs on a worker thread by default. A search with one racer runs the heuristics on that racer.
-- The root LP races the dual simplex against the interior-point method. The interior-point method starts after a head start for the dual simplex (`mip.root_ipm_head_start`, 1 s).
+- The root LP races the dual simplex against the interior-point method. The interior-point method starts after a head start for the dual simplex (`mip.lp.root.ipm_head_start`, 1 s).
 - Messages, the progress display and thread names say `einheit mip` instead of `einheit-mip`.
 
 ### Performance

@@ -112,32 +112,37 @@ set_tests_properties(c-box-prices-the-dual-simplex PROPERTIES
 # One racer, so each run takes one path.
 set(knapsack "${CMAKE_CURRENT_SOURCE_DIR}/../../einheit/examples/knapsack.lp")
 set(tsp6 "${CMAKE_CURRENT_SOURCE_DIR}/../../einheit/tests/tsp-plugin/tsp6.lp")
-set(mip_common --racers 1 --set mip.preview_notice=false --set "plugins.path=$<TARGET_FILE:c-mip>")
+set(mip_common --racers 1 --set cli.preview_notice=false --set "plugins.path=$<TARGET_FILE:c-mip>")
+# einheit's own default heuristics and separators off, so a plugin's runs alone.
+set(no_heuristics --set mip.heuristics.fix_propagate.enabled=false
+    --set mip.heuristics.pump_dp4.enabled=false)
+set(no_cuts --set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false
+    --set mip.cuts.gmi.enabled=false)
 # No cuts and no heuristics, so the root is the plain LP relaxation, whose only fractional column is
 # column 4: the first branch shows the max-cost rule chose it. With either on, the root point
 # depends on what they find first.
 add_test(NAME c-mip-branches
     COMMAND "${EINHEIT_EXECUTABLE}" mip "${knapsack}" ${mip_common}
-        --set mip.cuts.separators.use= --set mip.heuristics.use=
+        ${no_cuts} ${no_heuristics}
         --set mip.branching.use=c-mip.max-cost --set mip.branching.c-mip.max-cost.log=true)
 set_tests_properties(c-mip-branches PROPERTIES
     PASS_REGULAR_EXPRESSION "max-cost: depth 0, branch on column 4.*objective=29")
 
 add_test(NAME c-mip-offers-a-point
     COMMAND "${EINHEIT_EXECUTABLE}" mip "${knapsack}" ${mip_common}
-        --set mip.heuristics.use=c-mip.round-down)
+        ${no_heuristics} --set mip.heuristics.c-mip.round-down.enabled=true)
 set_tests_properties(c-mip-offers-a-point PROPERTIES
     PASS_REGULAR_EXPRESSION "plugins.contributed=c-mip.round-down@1.0.0")
 
 add_test(NAME c-mip-separates-a-cover
     COMMAND "${EINHEIT_EXECUTABLE}" mip "${knapsack}" ${mip_common} --stats
-        --set mip.cuts.separators.use=c-mip.cover)
+        ${no_cuts} --set mip.cuts.c-mip.cover.enabled=true)
 set_tests_properties(c-mip-separates-a-cover PROPERTIES
     PASS_REGULAR_EXPRESSION "stats.root_cut_bound=30\n")
 
 add_test(NAME c-mip-eliminates-subtours
     COMMAND "${EINHEIT_EXECUTABLE}" mip "${tsp6}" ${mip_common}
-        --set mip.lazy.use=c-mip.subtours)
+        --set mip.lazy.c-mip.subtours.enabled=true)
 set_tests_properties(c-mip-eliminates-subtours PROPERTIES
     PASS_REGULAR_EXPRESSION "objective=52")
 

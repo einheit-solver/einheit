@@ -40,7 +40,7 @@ a simplex that differs in more than that is supplied as a whole LP backend.
 A plugin's part has a qualified name, `<plugin>.<item>`, such as `my-plugin.fast`. einheit's own
 parts have no plugin name: the built-in simplex is the backend `simplex`, its dual pricers are
 `steepest`, `devex` and `dantzig`, and the built-in observer is `tracing`. The MILP solver's own
-branching rules and cut separators are listed in [Solver settings](/cli/config/#built-in-names).
+branching rules and cut separators are listed in [Solver settings](/cli/config/#selecting-components).
 No plugin may be named like one of them.
 
 A name without a plugin, such as `fast`, names einheit's own part of that name if there is one,

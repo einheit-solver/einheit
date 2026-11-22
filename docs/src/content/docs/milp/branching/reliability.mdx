@@ -47,7 +47,7 @@ time on them. `sb_budget` bounds what each racer may spend and is off by default
 
 ## Options
 
-### `table` <B k="carry">fleet</B> · `mip.branching.reliability.table=fleet|racer`
+### `table` <B k="carry">fleet</B> · `mip.branching.table=fleet|racer`
 
 One pseudocost table for all racers, or one per racer. See
 [Branching](/milp/branching/#the-selector).
@@ -95,7 +95,7 @@ its pseudocosts. Where the pseudocosts tie, as on a model without an objective, 
 branchings were cut off more often is chosen. <B k="path">path change</B>: off, the score is the
 pseudocosts alone.
 
-### `sb_parallel_root` <B k="off">false</B> · `mip.strong_branching.parallel_root=true|false`
+### `sb_parallel_root` <B k="off">false</B> · `mip.branching.reliability.parallel_root=true|false`
 
 At the root, the other racers are waiting for the first nodes. With this on, the lead posts the
 probes of every unreliable column, the waiting racers solve them on their own LP handles, and the

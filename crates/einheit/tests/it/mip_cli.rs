@@ -143,7 +143,7 @@ fn no_output_names_the_deleted_einheit_mip_binary() {
                 "--color",
                 "never",
                 "--set",
-                "mip.local_mip=false",
+                "mip.heuristics.local_mip.enabled=false",
             ],
             "einheit mip",
         ),
@@ -166,13 +166,13 @@ fn an_lp_solve_prints_no_notice() {
     assert!(!stderr.contains(NOTICE), "{stderr}");
 }
 
-/// `mip.preview_notice = false` turns the notice off, from `--set` and from a `--config` file.
+/// `cli.preview_notice = false` turns the notice off, from `--set` and from a `--config` file.
 #[test]
 fn the_notice_is_suppressed_by_the_setting() {
     let path = fixture("quiet.mps", INTEGER_MPS);
-    let config = fixture("quiet.toml", "[mip]\npreview_notice = false\n");
+    let config = fixture("quiet.toml", "[cli]\npreview_notice = false\n");
     for argv in [
-        vec![arg(&path), "--set", "mip.preview_notice=false"],
+        vec![arg(&path), "--set", "cli.preview_notice=false"],
         vec!["mip", arg(&path), "--config", arg(&config)],
     ] {
         let (stdout, stderr) = ok(&einheit(&argv));
@@ -180,7 +180,7 @@ fn the_notice_is_suppressed_by_the_setting() {
         assert_eq!(value(&stdout, "status"), "optimal", "{argv:?}");
     }
     // A value that is not a bool is refused, not read as "on".
-    let out = einheit(&[arg(&path), "--set", "mip.preview_notice=no"]);
+    let out = einheit(&[arg(&path), "--set", "cli.preview_notice=no"]);
     assert!(!out.status.success());
     assert!(
         text(&out.stderr).contains("takes true or false"),
@@ -352,11 +352,13 @@ fn help_lists_mip() {
 fn config_prints_the_mip_keys_commented() {
     let (stdout, _) = ok(&einheit(&["config"]));
     for line in [
+        "# [cli]",
         "# [mip]",
         "# [mip.branching]",
-        "# [mip.cuts.separators]",
-        "# [mip.heuristics]",
-        "# [mip.lazy]",
+        "# [mip.cuts.\"<plugin>.<item>\"]",
+        "# [mip.heuristics.\"<plugin>.<item>\"]",
+        "# [mip.lazy.\"<plugin>.<item>\"]",
+        "# [mip.heuristics.pump_dp4]",
     ] {
         assert!(stdout.lines().any(|l| l == line), "no `{line}`:\n{stdout}");
     }
@@ -364,7 +366,7 @@ fn config_prints_the_mip_keys_commented() {
         stdout.lines().any(|l| l.starts_with("# preview_notice = ")),
         "no `preview_notice`:\n{stdout}"
     );
-    let tail = &stdout[stdout.find("# [mip]").unwrap()..];
+    let tail = &stdout[stdout.find("# [cli]").unwrap()..];
     assert!(
         tail.lines().all(|l| l.is_empty() || l.starts_with('#')),
         "a live mip line would not load into `einheit lp --config`:\n{tail}"

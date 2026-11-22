@@ -70,14 +70,14 @@ These keyword arguments apply to a MIP solve:
 | `racers` | `int \| None` | one per physical core | The number of racers. `1` is a deterministic search. |
 | `presolve` | `bool \| None` | `True` | Presolve the model before the search. |
 | `brancher` | `str \| None` | `"reliability"` | The branching rule, as `mip.branching.use`. |
-| `heuristics` | `list[str] \| None` | `["fix-propagate", "pump-dp4"]` | The primal heuristics, as `mip.heuristics.use`. |
-| `separators` | `list[str] \| None` | `["cmir", "aggregation", "gmi"]` | The cut separators, as `mip.cuts.separators.use`. |
-| `lazy` | `list[str] \| None` | `[]` | The lazy-constraint checks, as `mip.lazy.use`. |
+| `heuristics` | `list[str] \| None` | `["fix_propagate", "pump_dp4"]` | The primal heuristics; a list replaces the default set, as turning the `mip.heuristics.<name>.enabled` switches does. |
+| `separators` | `list[str] \| None` | `["cmir", "aggregation", "gmi"]` | The cut separators; a list replaces the default set, as the `mip.cuts.<name>.enabled` switches do. |
+| `lazy` | `list[str] \| None` | `[]` | The lazy-constraint checks, as the `mip.lazy.<plugin>.<item>.enabled` switches. |
 | `observers`, `controllers` | `list[str] \| None` | `[]` | Plugin observers and controllers by name. |
 | `plugin_settings` | `dict[str, dict]` | none | Settings by qualified item name. |
 
 `None` uses the default. A list replaces the default list, as in the
-[MIP settings](/cli/config/#mip-settings), which also list the [built-in names](/cli/config/#built-in-names).
+[MIP settings](/cli/config/#mip-settings), which also list the [built-in names](/cli/config/#selecting-components).
 
 `plugin_settings` sets the settings of any selected item, einheit's own included, keyed by the
 name the item was selected by. Settings for an item no argument selects raise `ValueError`:

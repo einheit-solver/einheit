@@ -37,12 +37,12 @@ budgets.
 
 ## Options
 
-### `sub_mip` <B k="off">false</B> · `mip.sub_mip.enabled=true|false` · `mip.heuristics.use` (`sub-mip`)
+### `sub_mip` <B k="off">false</B> · `mip.heuristics.sub_mip.enabled=true|false`
 
 Run the sub-MIP. `stats.sub_mip_kind`, `stats.sub_mip_fixed_share`, `stats.sub_mip_nodes` and
 `stats.sub_mip_found` report what it did.
 
-### `sub_mip_adaptive` <B k="off">false</B> · `mip.sub_mip.rate=fixed|adaptive`
+### `sub_mip_adaptive` <B k="off">false</B> · `mip.heuristics.sub_mip.rate=fixed|adaptive`
 
 Adapt the share of fixed columns from one sub-MIP to the next. A neighbourhood with no point makes
 the next sub-MIP fix 10 percentage points fewer, down to 30 %, and drops RENS's bounds; one whose
@@ -54,8 +54,8 @@ sub-MIPs run, as with the heuristics queue. `stats.sub_mip_rate` reports the sha
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --set mip.sub_mip.enabled=true --stats
-    $ einheit mip model.mps --set mip.sub_mip.enabled=true --set mip.sub_mip.rate=adaptive --set mip.heuristic_queue.enabled=true
+    $ einheit mip model.mps --set mip.heuristics.sub_mip.enabled=true --stats
+    $ einheit mip model.mps --set mip.heuristics.sub_mip.enabled=true --set mip.heuristics.sub_mip.rate=adaptive --set mip.heuristics.queue.mode=beside
     ```
   </TabItem>
   <TabItem label="Rust">
@@ -75,7 +75,7 @@ sub-MIPs run, as with the heuristics queue. `stats.sub_mip_rate` reports the sha
     import einheit
 
     lp = einheit.parse_mps(open("model.mps").read())
-    sol = einheit.solve(lp, heuristics=["fix-propagate", "sub-mip"])
+    sol = einheit.solve(lp, heuristics=["fix_propagate", "sub_mip"])
     ```
 
     The adaptive rate is not available from Python.

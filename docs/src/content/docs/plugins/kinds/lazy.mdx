@@ -67,8 +67,8 @@ state).
 
 | Where | How |
 | --- | --- |
-| Command line | `--set mip.lazy.use=<plugin>.<item>,<plugin>.<item>` |
-| Settings file | `[mip.lazy]` `use = ["<plugin>.<item>"]` |
+| Command line | `--set mip.lazy.<plugin>.<item>.enabled=true` |
+| Settings file | `[mip.lazy."<plugin>.<item>"]` `enabled = true` |
 | Python | `einheit.solve(lp, lazy=["<plugin>.<item>"])` |
 | Rust | `mip::Options::lazy`, from `einheit::mip::plugin::lazy(&registry, "<plugin>.<item>")` |
 
@@ -91,7 +91,7 @@ triangles:
 
 <Code code={tsp6} lang="text" title="tsp6.lp" />
 
-<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set mip.preview_notice=false
+<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set cli.preview_notice=false
 ${noneOut}`} />
 
 The Rust example is the plugin `tsp`, a crate of its own with the check `subtours`. The C example
@@ -102,16 +102,16 @@ the four LP kinds only.
 <TabItem label="Rust">
 <Code code={rustPlugin} lang="rust" title="crates/einheit/tests/tsp-plugin/src/lib.rs" />
 <Code code={rust} lang="rust" title="crates/einheit/tests/tsp-plugin/src/subtours.rs" />
-<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set mip.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set cli.preview_notice=false \\
     --set plugins.path=target/debug/libeinheit_tsp_plugin.so \\
-    --set mip.lazy.use=tsp.subtours
+    --set mip.lazy.tsp.subtours.enabled=true
 ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
 <Code code={c} lang="c" title="crates/einheit-plugin-sdk/examples/c-mip/subtours.c" />
-<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set mip.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set cli.preview_notice=false \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
-    --set mip.lazy.use=c-mip.subtours
+    --set mip.lazy.c-mip.subtours.enabled=true
 ${cOut}`} />
 </TabItem>
 </Tabs>

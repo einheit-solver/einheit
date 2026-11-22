@@ -45,20 +45,20 @@ infeasible LP.
 
 ## Options
 
-### `fix_propagate` <B k="carry">true</B> · `mip.fix_propagate.enabled=true|false` · `mip.heuristics.use` (`fix-propagate`)
+### `fix_propagate` <B k="carry">true</B> · `mip.heuristics.fix_propagate.enabled=true|false`
 
 Run the heuristic.
 
-### `fixprop_flips` <B k="carry">64</B> · `mip.fix_propagate.flips=N`
+### `fixprop_flips` <B k="carry">64</B> · `mip.heuristics.fix_propagate.flips=N`
 
 The undone contradictions, retries and backtracks one walk may spend together. Provisional and not
 fitted.
 
-### `fixprop_backtrack` <B k="carry">true</B> · `mip.fix_propagate.backtrack=true|false`
+### `fixprop_backtrack` <B k="carry">true</B> · `mip.heuristics.fix_propagate.backtrack=true|false`
 
 Backtrack when a column contradicts at both values, instead of ending the walk.
 
-### `fixprop_repair` <B k="off">false</B> · `mip.fix_propagate.repair=true|false`
+### `fixprop_repair` <B k="off">false</B> · `mip.heuristics.fix_propagate.repair=true|false`
 
 Repair a fixing that contradicts before undoing it, after fix-propagate-repair (Salvagnin, Roberti &
 Fischetti 2025). The fixing is kept, and a WalkSAT-style walk shifts the intervals of the columns
@@ -68,7 +68,7 @@ the walk fails is the fixing undone and its other value tried. Each walk counts 
 `fixprop_flips`. `stats.fixprop_repairs` and `stats.fixprop_repaired` count the walks and the
 fixings they kept.
 
-### `fixprop_before_cuts` <B k="off">false</B> · `mip.fix_propagate.before_cuts=true|false`
+### `fixprop_before_cuts` <B k="off">false</B> · `mip.heuristics.fix_propagate.before_cuts=true|false`
 
 Walk from the root LP's own point, right after the root LP and before the root cut loop, so the root
 is branched with the walk's point in place. When that point already proves the root optimal, the cut
@@ -86,8 +86,8 @@ prints what the walks cost (`stats.fixprop_secs`, `stats.fixprop_lp_iters`).
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --set mip.fix_propagate.flips=256 --stats
-    $ einheit mip model.mps --set mip.fix_propagate.enabled=false
+    $ einheit mip model.mps --set mip.heuristics.fix_propagate.flips=256 --stats
+    $ einheit mip model.mps --set mip.heuristics.fix_propagate.enabled=false
     ```
   </TabItem>
   <TabItem label="Rust">

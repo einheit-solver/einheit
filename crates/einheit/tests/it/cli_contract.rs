@@ -120,7 +120,7 @@ fn branching_rule_setting_survives_intact() {
         "--set",
         "mip.cuts.root.enabled=false",
         "--set",
-        "mip.local_mip=false",
+        "mip.heuristics.local_mip.enabled=false",
         "--set",
         "mip.presolve.coefficient_strengthening=false",
         "--stats",
@@ -131,7 +131,7 @@ fn branching_rule_setting_survives_intact() {
         "--set",
         "mip.cuts.root.enabled=false",
         "--set",
-        "mip.local_mip=false",
+        "mip.heuristics.local_mip.enabled=false",
         "--set",
         "mip.presolve.coefficient_strengthening=false",
         "--stats",
@@ -142,7 +142,7 @@ fn branching_rule_setting_survives_intact() {
         "--set",
         "mip.cuts.root.enabled=false",
         "--set",
-        "mip.local_mip=false",
+        "mip.heuristics.local_mip.enabled=false",
         "--set",
         "mip.presolve.coefficient_strengthening=false",
         "--stats",
@@ -214,7 +214,7 @@ fn always_prints_status_and_objective() {
 fn stats_block_carries_decimal_obj_bits() {
     // Local-MIP off: with its point the cutoff probe can prove this model before the root LP
     // ends, and the test reads a search that solved its root.
-    let kv = run(&["--stats", "--set", "mip.local_mip=false"]);
+    let kv = run(&["--stats", "--set", "mip.heuristics.local_mip.enabled=false"]);
     // fp.obj_bits is DECIMAL (the LP-binary convention) and must round-trip to the objective.
     let bits: u64 = kv["fp.obj_bits"].parse().expect("decimal u64");
     let obj: f64 = kv["objective"].parse().unwrap();
@@ -291,20 +291,16 @@ fn stats_block_carries_the_node_stream_dse_counters() {
 fn dse_reopt_bar_setting_is_parsed_not_swallowed() {
     // The lever-gate wiring rule: a valid value accepted, a missing/invalid one REJECTED —
     // proving the setting is genuinely read (a renamed/dropped one fails quietly otherwise).
-    let kv = run(&[
-        "--set",
-        "mip.search.node_lp.dse_reopt_per_row_below=600",
-        "--stats",
-    ]);
+    let kv = run(&["--set", "mip.lp.node.dse_per_row_below=600", "--stats"]);
     assert_eq!(kv["status"], "optimal");
     let obj: f64 = kv["objective"].parse().unwrap();
     assert!((obj - (-3.0)).abs() < 1e-9, "routing changed the answer");
 
     let path = write_instance();
     for bad in [
-        &["--set", "mip.search.node_lp.dse_reopt_per_row_below="][..],
-        &["--set", "mip.search.node_lp.dse_reopt_per_row_below=0"][..],
-        &["--set", "mip.search.node_lp.dse_reopt_per_row_below=abc"][..],
+        &["--set", "mip.lp.node.dse_per_row_below="][..],
+        &["--set", "mip.lp.node.dse_per_row_below=0"][..],
+        &["--set", "mip.lp.node.dse_per_row_below=abc"][..],
     ] {
         let out = einheit_mip()
             .arg(&path)
@@ -703,14 +699,25 @@ fn the_settings_tree_refuses_before_the_model_is_read() {
         err.contains("`mip.branching.use`") && err.contains("reliability"),
         "{err}"
     );
-    let err = refuse(&["--set", "mip.lazy.use=acme.subtours"]);
-    assert!(err.contains("`mip.lazy.use`"), "{err}");
-    let err = refuse(&["--set", "mip.cuts.separators.use=gmi,nope"]);
-    assert!(err.contains("`mip.cuts.separators.use`"), "{err}");
+    let err = refuse(&["--set", "mip.lazy.acme.subtours.enabled=true"]);
+    assert!(err.contains("`mip.lazy`"), "{err}");
+    let err = refuse(&["--set", "mip.cuts.acme.nope.enabled=true"]);
+    assert!(err.contains("`mip.cuts`"), "{err}");
+    // A multi-select strategy's list is gone, and its refusal names the switches.
+    let err = refuse(&["--set", "mip.heuristics.use=pump"]);
+    assert!(err.contains("each component has its own switch"), "{err}");
     let err = refuse(&["--set", "mip.branching.reliability.nope=1"]);
     assert!(err.contains("nope"), "{err}");
+    // The statistics table is the strategy's, read by the selected rule.
     let err = refuse(&["--set", "mip.branching.pseudocost.table=racer"]);
-    assert!(err.contains("does not select"), "{err}");
+    assert!(err.contains("is now `mip.branching.table`"), "{err}");
+    let err = refuse(&[
+        "--set",
+        "mip.branching.use=most-fractional",
+        "--set",
+        "mip.branching.table=racer",
+    ]);
+    assert!(err.contains("keeps a statistics table"), "{err}");
     let err = refuse(&["--set", "mip.nodes.use=x"]);
     assert!(err.contains("unknown setting"), "{err}");
     let err = refuse(&["--plugin", "/no/such/plugin.dylib"]);
@@ -726,7 +733,7 @@ fn a_settings_file_selects_what_set_selects() {
         "--set",
         "mip.racers=1",
         "--set",
-        "mip.root_lp=dual",
+        "mip.lp.root.use=dual",
         "--stats",
     ]);
     assert_eq!(by_tree["stats.sb_probes"], "0");
@@ -734,7 +741,7 @@ fn a_settings_file_selects_what_set_selects() {
         "--set",
         "mip.branching.use=pseudocost",
         "--set",
-        "mip.branching.pseudocost.table=racer",
+        "mip.branching.table=racer",
         "--stats",
     ]);
     assert_eq!(racer["stats.pseudocost_table"], "racer");
@@ -744,7 +751,7 @@ fn a_settings_file_selects_what_set_selects() {
     let file = dir.join("mip.toml");
     std::fs::write(
         &file,
-        "[mip.branching]\nuse = \"pseudocost\"\n[mip.branching.pseudocost]\ntable = \"racer\"\n",
+        "[mip.branching]\nuse = \"pseudocost\"\ntable = \"racer\"\n",
     )
     .unwrap();
     let from_file = run(&["--config", file.to_str().unwrap(), "--stats"]);
@@ -753,6 +760,14 @@ fn a_settings_file_selects_what_set_selects() {
     std::fs::remove_dir_all(&dir).ok();
 
     // No separator at all: the root cut loop finds nothing to add.
-    let none = run(&["--set", "mip.cuts.separators.use=", "--stats"]);
+    let none = run(&[
+        "--set",
+        "mip.cuts.cmir.enabled=false",
+        "--set",
+        "mip.cuts.aggregation.enabled=false",
+        "--set",
+        "mip.cuts.gmi.enabled=false",
+        "--stats",
+    ]);
     assert_eq!(none["stats.root_cuts"], "0");
 }

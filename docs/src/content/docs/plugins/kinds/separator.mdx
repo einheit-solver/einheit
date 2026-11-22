@@ -77,14 +77,14 @@ names the separator it depends on.
 
 | Where | How |
 | --- | --- |
-| Command line | `--set mip.cuts.separators.use=<plugin>.<item>,<plugin>.<item>` |
-| Settings file | `[mip.cuts.separators]` `use = ["<plugin>.<item>"]` |
+| Command line | `--set mip.cuts.<plugin>.<item>.enabled=true` |
+| Settings file | `[mip.cuts."<plugin>.<item>"]` `enabled = true` |
 | Python | `einheit.solve(lp, separators=["<plugin>.<item>"])` |
 | Rust | `mip::Options::separators`, from `einheit::mip::plugin::separator(&registry, "<plugin>.<item>")` |
 
-The list replaces the default, `["cmir", "aggregation", "gmi"]`. To keep einheit's own
-separators, list them beside the plugin's. The item's own settings sit under
-`mip.cuts.separators.<plugin>.<item>.<key>`.
+The plugin's separator runs beside einheit's own, `cmir`, `aggregation` and `gmi` by default; turn
+those off with their own switches to run it alone. Python and Rust take a list that replaces the
+default set. The item's own settings sit beside its switch, under `mip.cuts.<plugin>.<item>.<key>`.
 
 ## Example
 
@@ -98,8 +98,8 @@ Each run solves the knapsack on the [brancher](/plugins/kinds/brancher/#example)
 `cover` as the only separator, and keeps the lines of `--stats` about the root. With no
 separator, the root bound stays at the LP bound:
 
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false --stats \\
-    --set mip.cuts.separators.use= \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false --stats \\
+    --set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false --set mip.cuts.gmi.enabled=false \\
     | grep -E '^(status|objective|plugins\\.|stats\\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
 ${noneOut}`} />
 
@@ -108,17 +108,19 @@ There is no C++ example: `einheit/plugin.hpp` covers the four LP kinds only.
 <Tabs syncKey="plugin-language">
 <TabItem label="Rust">
 <Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/separator.rs" />
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false --stats \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false --stats \\
     --set plugins.path=target/debug/libeinheit_example_plugin.so \\
-    --set mip.cuts.separators.use=einheit-example-plugin.cover \\
+    --set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false --set mip.cuts.gmi.enabled=false \\
+    --set mip.cuts.einheit-example-plugin.cover.enabled=true \\
     | grep -E '^(status|objective|plugins\\.|stats\\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
 ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
 <Code code={c} lang="c" title="crates/einheit-plugin-sdk/examples/c-mip/separator.c" />
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false --stats \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false --stats \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
-    --set mip.cuts.separators.use=c-mip.cover \\
+    --set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false --set mip.cuts.gmi.enabled=false \\
+    --set mip.cuts.c-mip.cover.enabled=true \\
     | grep -E '^(status|objective|plugins\\.|stats\\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
 ${cOut}`} />
 </TabItem>

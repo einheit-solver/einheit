@@ -64,7 +64,7 @@ edge and one row per city, which says that two of the city's edges are chosen:
 These rows allow **subtours**: several separate cycles instead of one tour. Solved as it is, the
 model's optimum is two triangles, each one cheap and neither connected to the other:
 
-<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set mip.preview_notice=false
+<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set cli.preview_notice=false
 ${noneOut}`} />
 
 The objective, 24, is the cost of the two triangles. A tour has to cross between the groups twice,
@@ -167,32 +167,32 @@ The library is in `target/release/`: `libeinheit_tsp_plugin.so` on Linux,
 
 ## Step 6: Solve with the check
 
-Load the library with `plugins.path`, and select the check with `mip.lazy.use`:
+Load the library with `plugins.path`, and turn the check on with its own switch:
 
 <Tabs syncKey="plugin-language">
 <TabItem label="Rust">
-<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set mip.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set cli.preview_notice=false \\
     --set plugins.path=target/release/libeinheit_tsp_plugin.so \\
-    --set mip.lazy.use=tsp.subtours
+    --set mip.lazy.tsp.subtours.enabled=true
 ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
-<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set mip.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set cli.preview_notice=false \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
-    --set mip.lazy.use=c-mip.subtours
+    --set mip.lazy.c-mip.subtours.enabled=true
 ${cOut}`} />
 </TabItem>
 </Tabs>
 
 The optimum is now 52, the cheapest single tour. Loading a plugin does not run any of its items:
-the check runs only because `mip.lazy.use` names it. In a settings file, the same selection is:
+the check runs only because its switch is on. In a settings file, the same selection is:
 
 ```toml
 [plugins]
 path = ["target/release/libeinheit_tsp_plugin.so"]
 
-[mip.lazy]
-use = ["tsp.subtours"]
+[mip.lazy."tsp.subtours"]
+enabled = true
 ```
 
 ## Step 7: Use the check from a program
@@ -230,7 +230,7 @@ check never added a row, the solve does not name it.
 | You see | Cause | Fix |
 | --- | --- | --- |
 | `status=unknown` | The check rejected a candidate without writing a row that the candidate violates, or returned an error. | Make every rejection write a violated row. Compare values against a tolerance, not for equality. |
-| `objective=24` and no `plugins.contributed=` line | The check is loaded but not selected. | Set `mip.lazy.use=tsp.subtours`. |
+| `objective=24` and no `plugins.contributed=` line | The check is loaded but not selected. | Set `mip.lazy.tsp.subtours.enabled=true`. |
 | An error naming `tsp.subtours` before the solve starts | The plugin is not loaded. | Set `plugins.path`. `einheit config` lists the items of every loaded plugin. |
 | A slower solve than expected | Presolve, symmetry handling and restarts are off with a check selected. | Write the constraints you know are needed into the model, and leave only the rest to the check. |
 

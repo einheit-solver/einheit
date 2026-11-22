@@ -66,9 +66,9 @@ pub(crate) const DISABLE_KEY: &str = "plugins.disable";
 /// Whether a run reads the user plugin folder.
 pub(crate) const DISCOVER_KEY: &str = "plugins.discover";
 
-/// The top-level tables of a config file or the project file that belong to the MIP search, which
-/// `einheit lp` leaves to it.
-const MIP_TABLES: [&str; 1] = ["mip"];
+/// The top-level tables of a config file or the project file that only a MIP solve reads, which
+/// `einheit lp` leaves to it: the search's and the MIP command line's (the preview notice).
+const MIP_TABLES: [&str; 2] = ["mip", "cli"];
 
 /// Where the built-in simplex's settings sit: the settings of the component `simplex` selected in
 /// the strategy `lp`. No plugin may be named `simplex`, so no plugin item's settings sit here.
@@ -232,10 +232,10 @@ pub(crate) fn entry(key: &str) -> Option<&'static Flag> {
 /// The candidates are the tree's keys and the flat keys it replaced, so a misspelt flat key (from
 /// an old script) is answered with the tree key of the flat key it is closest to.
 fn unknown(key: &str) -> String {
-    if key.starts_with("mip.") {
+    if key.starts_with("mip.") || key.starts_with("cli.") {
         return format!(
             "`{key}` is a setting of the MIP search, which `einheit lp` does not read; a config \
-             file's `[mip]` table is left to `einheit mip`"
+             file's `[mip]` and `[cli]` tables are left to `einheit mip`"
         );
     }
     let current = FLAGS

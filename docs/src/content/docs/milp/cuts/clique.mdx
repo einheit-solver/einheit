@@ -40,7 +40,7 @@ otherwise.
 
 ## Options
 
-### `clique_cuts` <B k="off">false</B> · `mip.cuts.clique=true|false` · `mip.cuts.separators.use` (`clique`)
+### `clique_cuts` <B k="off">false</B> · `mip.cuts.clique.enabled=true|false`
 
 Build the clique table and separate clique cuts in the root cut loop. With probing on, it also
 records probing's conflicts, and a probing race that publishes conflicts after the table was built
@@ -51,7 +51,7 @@ restarts the search so the table includes them. `stats.root_cuts_clique` counts 
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --set mip.cuts.clique=true --stats
+    $ einheit mip model.mps --set mip.cuts.clique.enabled=true --stats
     ```
   </TabItem>
   <TabItem label="Rust">

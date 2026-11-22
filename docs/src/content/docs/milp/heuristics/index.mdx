@@ -26,21 +26,20 @@ The heuristics run at the root, after the cut loop, in this order:
 5. plugin heuristics placed deferred;
 6. the [sub-MIP](/milp/heuristics/sub-mip/).
 
-Fix-and-propagate, the pumps and the dive run only while no point is known. A list may hold several
-pumps; they run in its order. `tempering` runs on the heuristics worker after feasibility jump, on
+Fix-and-propagate, the pumps and the dive run only while no point is known. Several pumps may be
+on; they run in their declared order. `tempering` runs on the heuristics worker after feasibility jump, on
 pure-binary models.
 
 | Name | Field | Default |
 | --- | --- | --- |
-| `fix-propagate` | `fix_propagate` | <B k="carry">on</B> |
-| `pump-dp4` | `pumps` | <B k="carry">on</B> |
-| `pump-dp2`, `pump-dp3`, `pump-dp4`, `pump-exp`, `pump-penalty-add`, `pump-penalty-mul` | `pumps` | <B k="off">off</B> |
+| `fix_propagate` | `fix_propagate` | <B k="carry">on</B> |
+| `pump_dp4` | `pumps` | <B k="carry">on</B> |
+| `pump`, `pump_dp2`, `pump_dp3`, `pump_exp`, `pump_penalty_add`, `pump_penalty_mul` | `pumps` | <B k="off">off</B> |
 | `dive` | `dive` | <B k="off">off</B> |
-| `sub-mip` | `sub_mip` | <B k="off">off</B> |
+| `sub_mip` | `sub_mip` | <B k="off">off</B> |
 | `tempering` | `tempering` | <B k="off">off</B> |
 
-The command line selects them with `mip.heuristics.use`, a list that replaces the default
-`["fix-propagate", "pump-dp4"]`; the switches on each page apply when the list is not set. See
+The command line switches each one on or off with `mip.heuristics.<name>.enabled`. See
 [MIP settings](/cli/config/#mip-settings).
 
 ## When it matters
@@ -52,17 +51,17 @@ least on models where the root LP or the first dive is already integral.
 
 ## The heuristics queue
 
-### `heur_queue` <B k="carry">true</B> · `mip.heuristic_queue.enabled=true|false`
+### `heur_queue` <B k="carry">true</B> · `mip.heuristics.queue.mode=beside|before`
 
 The queue is on by default. Without it, every root heuristic runs before the tree starts. With it, fix-and-propagate and
 inline plugin heuristics still run on the lead, but the pump, the dive, deferred plugin heuristics
 and the sub-MIP run **beside the racers**: the lead posts the root's point and starts the tree at
 once. While the queue is empty, a racer posts the point of the node it just solved, and a sub-MIP
 runs from each posted point. Points found reach the racers as incumbents. With one racer there is no
-queue: `mip.heuristic_queue.one_racer` (on by default) runs the heuristics worker's work on the racer
+queue: `mip.heuristics.queue.one_racer` (on by default) runs the heuristics worker's work on the racer
 between nodes instead.
 
-### `heur_time` <B k="carry">thread</B> · `mip.heuristic_queue.time=thread|idle`
+### `heur_time` <B k="carry">thread</B> · `mip.heuristics.queue.time=thread|idle`
 
 Where the queue's work gets its time:
 
@@ -73,7 +72,7 @@ Where the queue's work gets its time:
 
 `stats.heur_jobs` counts the queue's work and `stats.heur_incumbents` the points it found.
 
-### `heur_pool` <B k="carry">on</B> · `mip.heuristic_queue.pool=true|false`
+### `heur_pool` <B k="carry">on</B> · `mip.heuristics.queue.pool.enabled=true|false`
 
 On by default. A worker pool in place of a dedicated worker, with a queue capacity above 1. Every thread searches
 the tree, and none is set aside. The pool's size follows the queue's trend: it grows by one racer
@@ -90,10 +89,11 @@ many threads are on the tree, on heuristics and idle; `stats.heur_pool_joins` co
   <TabItem label="CLI">
     ```console
     # Every built-in heuristic.
-    $ einheit mip model.mps --set mip.heuristics.use=fix-propagate,pump,dive,sub-mip
+    $ einheit mip model.mps --set mip.heuristics.pump.enabled=true \
+        --set mip.heuristics.dive.enabled=true --set mip.heuristics.sub_mip.enabled=true
 
     # The sub-MIP beside the racers, on a thread of its own.
-    $ einheit mip model.mps --set mip.sub_mip.enabled=true --set mip.heuristic_queue.time=thread
+    $ einheit mip model.mps --set mip.heuristics.sub_mip.enabled=true --set mip.heuristics.queue.time=thread
     ```
   </TabItem>
   <TabItem label="Rust">
@@ -114,7 +114,7 @@ many threads are on the tree, on heuristics and idle; `stats.heur_pool_joins` co
     import einheit
 
     lp = einheit.parse_mps(open("model.mps").read())
-    sol = einheit.solve(lp, heuristics=["fix-propagate", "pump", "dive", "sub-mip"])
+    sol = einheit.solve(lp, heuristics=["fix_propagate", "pump", "dive", "sub_mip"])
     ```
 
     Python selects the heuristics and runs the queue at its defaults.

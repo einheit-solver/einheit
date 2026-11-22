@@ -77,7 +77,7 @@ Plugin::new("einheit-example-plugin", env!("CARGO_PKG_VERSION"))
 | In the tree | `n`: at every `n`-th node each racer solves, from the node's LP point. `0`: never. |
 
 A heuristic that is cheap and works from any LP point can run in the tree. One that is expensive
-belongs at the root only. With `mip.heuristic_budget` set, a heuristic run in the tree is held to a
+belongs at the root only. With `mip.heuristics.budget_share` set, a heuristic run in the tree is held to a
 share of the racers' time on the tree, scaled by how often it found an incumbent: einheit times
 each call itself, so a plugin heuristic is budgeted the same way as a built-in one. Build the plugin with `cargo build --release`.
 
@@ -110,20 +110,23 @@ and local otherwise.
 
 ## Step 3: Solve with it
 
-Select the heuristic with `mip.heuristics.use`. The runs solve the knapsack from
+Turn the heuristic on with its own switch, `mip.heuristics.<plugin>.<item>.enabled`. These runs
+turn einheit's own default heuristics off, so yours runs alone, and solve the knapsack from
 [Plug in your own branching rule](/guides/milp/branching-rule/#step-3-solve-with-it):
 
 <Tabs syncKey="plugin-language">
 <TabItem label="Rust">
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false \\
     --set plugins.path=target/release/libeinheit_example_plugin.so \\
-    --set mip.heuristics.use=einheit-example-plugin.round-down
+    --set mip.heuristics.fix_propagate.enabled=false --set mip.heuristics.pump_dp4.enabled=false \\
+    --set mip.heuristics.einheit-example-plugin.round-down.enabled=true
 ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
-    --set mip.heuristics.use=c-mip.round-down
+    --set mip.heuristics.fix_propagate.enabled=false --set mip.heuristics.pump_dp4.enabled=false \\
+    --set mip.heuristics.c-mip.round-down.enabled=true
 ${cOut}`} />
 </TabItem>
 </Tabs>
@@ -132,10 +135,10 @@ The heuristic offered a point with objective 25. It became the search's first be
 result names the heuristic in `plugins.contributed=`, although the search found the optimum, 29,
 later.
 
-The list replaces einheit's own heuristic, `fix-propagate`. To keep it, list it beside yours:
+Without the two `false` switches, einheit's own heuristics run beside yours:
 
 ```console
-$ einheit mip model.lp --set mip.heuristics.use=fix-propagate,einheit-example-plugin.round-down
+$ einheit mip model.lp --set mip.heuristics.einheit-example-plugin.round-down.enabled=true
 ```
 
 From Python, pass `heuristics=["einheit-example-plugin.round-down"]` to `einheit.solve`. From Rust,

@@ -167,9 +167,12 @@ fn without_fixed(lp: &Model) -> Option<(Model, Vec<usize>)> {
     Some((model, kept))
 }
 
-/// The options a search run inside another runs under: `opts` on at most `threads` racers (at
-/// least one, and never more than `opts` asks for), with no heuristics worker, no cutoff prober,
-/// no probing after a restart and a root LP that races no interior-point thread. The caller grants the threads: its own,
+/// The options a search run inside another runs under, the **sub-search profile**: `opts` on at
+/// most `threads` racers (at least one, and never more than `opts` asks for), with no heuristics
+/// worker, no cutoff prober, no probing after a restart, a root LP that races no interior-point
+/// thread, and no restart. The profile is owned here, not by a setting: a sub-MIP, a crossover
+/// and a closed-root RENS run under it, and `the_sub_search_profile_overrides_exactly_its_listed_fields`
+/// pins the list. The caller grants the threads: its own,
 /// plus racers that wait idle and cannot be woken while the sub-search runs. A sub-MIP thus
 /// never takes the search over its thread budget, where eight racers each running an
 /// eight-racer sub-MIP would load 64 threads (USER-directed, 2026-11-14).
@@ -10390,6 +10393,38 @@ mod tests {
             nested_options(&ipm, 1).root_lp,
             RootLp::Ipm,
             "a lone method keeps its thread"
+        );
+    }
+
+    /// The sub-search profile is exactly these overrides of the outer search's options, and no
+    /// other field differs: the racer cap, no heuristics queue, no cutoff probing, no probing
+    /// after a restart, a root LP that races no interior-point thread, and no restart. A change
+    /// to the profile changes this list.
+    #[test]
+    fn the_sub_search_profile_overrides_exactly_its_listed_fields() {
+        let opts = Options {
+            racers: 4,
+            ..Options::default()
+        };
+        let nested = nested_options(&opts, 2);
+        let listed = Options {
+            racers: nested.racers,
+            heur_queue: nested.heur_queue,
+            cutoff_probing: nested.cutoff_probing,
+            probing_after_restart: nested.probing_after_restart,
+            root_lp: nested.root_lp,
+            restart: nested.restart,
+            ..opts.clone()
+        };
+        assert_eq!(format!("{nested:?}"), format!("{listed:?}"));
+        assert_eq!(
+            (
+                nested.racers,
+                nested.heur_queue,
+                nested.cutoff_probing,
+                nested.restart
+            ),
+            (2, false, false, false)
         );
     }
 

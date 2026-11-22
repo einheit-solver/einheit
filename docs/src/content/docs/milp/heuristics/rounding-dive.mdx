@@ -33,7 +33,7 @@ fix-and-propagate and less than the pump's cold solves.
 
 ## Options
 
-### `dive` <B k="off">false</B> · `mip.dive=true|false` · `mip.heuristics.use` (`dive`)
+### `dive` <B k="off">false</B> · `mip.heuristics.dive.enabled=true|false`
 
 Run the dive.
 
@@ -42,7 +42,7 @@ Run the dive.
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --set mip.dive=true
+    $ einheit mip model.mps --set mip.heuristics.dive.enabled=true
     ```
   </TabItem>
   <TabItem label="Rust">
@@ -61,7 +61,7 @@ Run the dive.
     import einheit
 
     lp = einheit.parse_mps(open("model.mps").read())
-    sol = einheit.solve(lp, heuristics=["fix-propagate", "dive"])
+    sol = einheit.solve(lp, heuristics=["fix_propagate", "dive"])
     ```
   </TabItem>
 </Tabs>

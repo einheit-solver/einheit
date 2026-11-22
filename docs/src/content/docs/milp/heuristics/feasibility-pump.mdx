@@ -77,16 +77,16 @@ round by their weights and ignore this setting.
 
 ### Choosing pumps
 
-Each pump is an item of `mip.heuristics.use`: `pump` (the classic one), `pump-dp2`, `pump-dp3`,
-`pump-dp4`, `pump-exp`, `pump-penalty-add` and `pump-penalty-mul`. A list may hold several, and they
-run at the root in the list's order, each only while no point is known. Each item takes two
-settings of its own under `mip.heuristics.<item>`:
+Each pump is a heuristic of its own under `mip.heuristics`, with its own `enabled` switch: `pump`
+(the classic one), `pump_dp2`, `pump_dp3`, `pump_dp4`, `pump_exp`, `pump_penalty_add` and
+`pump_penalty_mul`. Several may be on; they run at the root in that order, each only while no point
+is known. Each takes two settings of its own beside its switch, under `mip.heuristics.<pump>`:
 
 - `rounding`: `nearest` or `propagate`, the [propagation rounding](#propagation-rounding). The
   classic `pump` propagates by default and the others round to nearest, as their papers ran them;
 - `rounds`: the most pump LPs it solves, 60 by default.
 
-The default list holds `pump-dp4`, so the dp4 pump runs by default.
+`pump_dp4` is on by default, so the dp4 pump runs by default.
 
 ## When it matters
 
@@ -96,21 +96,19 @@ models where fix-and-propagate already finds a point, it does not run.
 
 ## Options
 
-### `pumps` <B k="carry">[dp4]</B> · `mip.heuristics.use` (`pump`, `pump-dp2`, …) · `mip.pump.enabled=true|false`
+### `pumps` <B k="carry">[dp4]</B> · `mip.heuristics.pump.enabled`, `mip.heuristics.pump_dp2.enabled`, …
 
-The pumps to run, from the pump items of `mip.heuristics.use` and their settings. `mip.pump.enabled`
-is a switch over them: `true` adds the dp4 pump when no pump is listed, `false` removes every
-pump.
+The pumps to run, one switch each, with their settings.
 
 ## Examples
 
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --set mip.pump.enabled=false
-    $ einheit mip model.mps --set mip.heuristics.use=fix-propagate,pump-dp2
-    $ einheit mip model.mps --set mip.heuristics.use=fix-propagate,pump-dp4,pump \
-        --set mip.heuristics.pump-dp4.rounding=propagate
+    $ einheit mip model.mps --set mip.heuristics.pump_dp4.enabled=false
+    $ einheit mip model.mps --set mip.heuristics.pump_dp4.enabled=false --set mip.heuristics.pump_dp2.enabled=true
+    $ einheit mip model.mps --set mip.heuristics.pump.enabled=true \
+        --set mip.heuristics.pump_dp4.rounding=propagate
     ```
   </TabItem>
   <TabItem label="Rust">
@@ -129,7 +127,7 @@ pump.
     import einheit
 
     lp = einheit.parse_mps(open("model.mps").read())
-    sol = einheit.solve(lp, heuristics=["fix-propagate"])
+    sol = einheit.solve(lp, heuristics=["fix_propagate"])
     ```
   </TabItem>
 </Tabs>

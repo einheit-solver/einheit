@@ -2,44 +2,43 @@
 //! and each component's settings — from a TOML file (`--config`) and one at a time
 //! (`--set key=value`), checked against the plugin registry before the model is read.
 //!
-//! The strategies, in the style of `einheit`'s `lp.use`:
+//! Two kinds of strategy select the search's components:
 //!
 //! | key | selects | |
 //! |---|---|---|
 //! | `mip.branching.use` | the branching rule | one name; `reliability` by default |
-//! | `mip.heuristics.use` | the primal heuristics | a list; `["fix-propagate", "pump-dp4"]` by default |
-//! | `mip.cuts.separators.use` | the root cut loop's separators | a list; `["cmir", "aggregation", "gmi"]` by default |
-//! | `mip.lazy.use` | the lazy-constraint checks | a list; none by default |
-//! | `observers.use`, `controllers.use` | the search's observers and controllers | lists |
+//! | `mip.heuristics.<name>.enabled` | the primal heuristics | one switch per heuristic |
+//! | `mip.cuts.<name>.enabled` | the root cut loop's separators | one switch per separator |
+//! | `mip.lazy.<plugin>.<item>.enabled` | the lazy-constraint checks | none by default |
+//! | `observers.use`, `controllers.use` | the search's observers and controllers | lists, in order |
 //!
-//! Beside the strategies, `mip.preview_notice` (`true` by default) says whether the `einheit` binary
-//! prints its one-line preview notice on stderr before a MIP solve.
+//! A single-select strategy names its component with `use`. A multi-select strategy has no list:
+//! each component is turned on or off by its own `enabled`, so a run that turns one heuristic on
+//! names that heuristic alone, whatever the default set is. einheit's own components' switches are
+//! value settings of the option table (`mip.heuristics.dive.enabled`); a plugin's item is turned on
+//! by its qualified name, `mip.heuristics."<plugin>.<item>".enabled = true`. Observers and
+//! controllers stay lists: they run in the order given and serve the LP engine too.
 //!
-//! einheit's own components are unqualified (`reliability`, `gmi`); a plugin's are
-//! `<plugin>.<item>`, or the item's name alone when exactly one plugin has it. A component's
-//! settings sit under its strategy at its name: `mip.branching.reliability.chain`, and for a plugin's
-//! `mip.lazy.<plugin>.<item>.<key>`. A setting of a component its strategy does not select is refused,
-//! naming the key and what the strategy selects. `plugins.path` lists the plugin libraries, or
+//! A component's settings sit under its strategy at its name: `mip.branching.reliability.chain`,
+//! `mip.heuristics.pump_dp4.rounding`, and for a plugin's `mip.lazy.<plugin>.<item>.<key>`. A setting
+//! of a component that is not selected is refused, naming the key. `mip.branching.table` is read by
+//! whichever selected rule keeps a statistics table. `plugins.path` lists the plugin libraries, or
 //! directories of them, a run loads, after those `EINHEIT_PLUGIN_PATH` lists.
 //!
 //! ```toml
 //! [plugins]
 //! path = ["target/release/libtsp.dylib"]
 //!
-//! [mip.lazy]
-//! use = ["tsp.subtours"]
+//! [mip.lazy."tsp.subtours"]
+//! enabled = true
 //!
 //! [mip.branching]
 //! use = "pseudocost"
-//!
-//! [mip.branching.pseudocost]
 //! table = "racer"
 //! ```
 //!
-//! The built-in heuristics (`fix-propagate`, `pump`, `dive`, `sub-mip`) and separators (`cmir`,
-//! `aggregation`, `gmi`, `indicator`, `clique`, `zero-half`) in a list turn the same switches their
-//! value settings do (`mip.fix_propagate.enabled`, `mip.cuts.clique`, …); a list that is set
-//! decides them all.
+//! Beside the strategies, `cli.preview_notice` (`true` by default) says whether the `einheit`
+//! binary prints its one-line preview notice on stderr before a MIP solve.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -50,12 +49,19 @@ use crate::mip::Options;
 use crate::mip::fp;
 use crate::mip::plugin::{self, BranchingRule};
 
+/// The setting a statistics-keeping branching rule reads for where it keeps its table.
+pub(crate) const BRANCHING_TABLE: &str = "mip.branching.table";
+/// What `mip.branching.table` chooses.
+const TABLE_HELP: &str = "Where a rule that keeps statistics (pseudocost, reliability) keeps them: \
+                          one table every racer reads and writes (fleet), or one per racer (racer).";
+/// The setting a plugin item of a multi-select strategy is turned on by.
+const ENABLED: &str = "enabled";
 /// The strategy of the branching rule.
 pub(crate) const BRANCHING: &str = "mip.branching";
 /// The strategy of the primal heuristics.
 pub(crate) const HEURISTICS: &str = "mip.heuristics";
 /// The strategy of the root cut loop's separators.
-pub(crate) const SEPARATORS: &str = "mip.cuts.separators";
+pub(crate) const SEPARATORS: &str = "mip.cuts";
 /// The strategy of the lazy-constraint checks.
 pub(crate) const LAZY: &str = "mip.lazy";
 /// The strategy of the search's observers.
@@ -63,7 +69,7 @@ pub(crate) const OBSERVERS: &str = "observers";
 /// The strategy of the search's controllers.
 pub(crate) const CONTROLLERS: &str = "controllers";
 /// Whether the `einheit` binary prints the preview notice before a MIP solve.
-pub(crate) const PREVIEW_NOTICE: &str = "mip.preview_notice";
+pub(crate) const PREVIEW_NOTICE: &str = "cli.preview_notice";
 /// The plugin libraries a run loads.
 pub(crate) const PATH_KEY: &str = "plugins.path";
 /// Installed plugins a run never loads from the user plugin folder.
@@ -92,16 +98,16 @@ pub(crate) const DEFAULT_BRANCHING: &str = "reliability";
 /// switches. Each pump item is one pump ([`crate::mip::fp::PumpVariant::ITEMS`]), and a list may
 /// hold several.
 pub(crate) const BUILTIN_HEURISTICS: [&str; 11] = [
-    "fix-propagate",
+    "fix_propagate",
     "pump",
-    "pump-dp2",
-    "pump-dp3",
-    "pump-dp4",
-    "pump-exp",
-    "pump-penalty-add",
-    "pump-penalty-mul",
+    "pump_dp2",
+    "pump_dp3",
+    "pump_dp4",
+    "pump_exp",
+    "pump_penalty_add",
+    "pump_penalty_mul",
     "dive",
-    "sub-mip",
+    "sub_mip",
     "tempering",
 ];
 
@@ -112,7 +118,7 @@ pub(crate) const BUILTIN_SEPARATORS: [&str; 6] = [
     "gmi",
     "indicator",
     "clique",
-    "zero-half",
+    "zero_half",
 ];
 
 /// A setting's value as a file or `--set` gives it.
@@ -142,7 +148,9 @@ pub(crate) struct Tree {
     /// What each strategy that was set selects.
     pub(crate) selections: BTreeMap<&'static str, Vec<String>>,
     pub(crate) settings: Vec<ItemSetting>,
-    /// `mip.preview_notice`, when it was set.
+    /// `mip.branching.table`, when it was set.
+    pub(crate) branching_table: Option<String>,
+    /// `cli.preview_notice`, when it was set.
     pub(crate) preview_notice: Option<bool>,
     /// The settings that hold an option's value ([`Flag::key`](crate::mip::cli::flags::Flag::key)),
     /// in the order they were given, not yet applied.
@@ -181,6 +189,13 @@ impl Tree {
             self.values.push((key, single(key, value)?));
             return Ok(());
         }
+        if key == BRANCHING_TABLE {
+            self.branching_table = Some(single(key, value)?);
+            return Ok(());
+        }
+        if let Some(why) = replaced(key) {
+            return Err(why);
+        }
         let Some((strategy, rest)) = STRATEGIES.iter().find_map(|&strategy| {
             key.strip_prefix(strategy)
                 .and_then(|r| r.strip_prefix('.'))
@@ -189,7 +204,9 @@ impl Tree {
             return Err(unknown(key));
         };
         let segments: Vec<&str> = rest.split('.').collect();
+        let multi = [HEURISTICS, SEPARATORS, LAZY].contains(&strategy);
         match segments.as_slice() {
+            ["use"] if multi => return Err(no_list(strategy)),
             ["use"] => {
                 let names = if strategy == BRANCHING {
                     vec![single(key, value)?]
@@ -197,6 +214,27 @@ impl Tree {
                     list(key, value)?
                 };
                 self.selections.insert(strategy, names);
+            }
+            // A plugin item of a multi-select strategy turned on or off by its own switch.
+            [plugin, item, last] if multi && *last == ENABLED => {
+                let on = match single(key, value)?.as_str() {
+                    "true" | "on" => true,
+                    "false" | "off" => false,
+                    other => return Err(format!("`{key}` takes true or false, got `{other}`")),
+                };
+                let name = format!("{plugin}.{item}");
+                let names = self.selections.entry(strategy).or_default();
+                names.retain(|n| *n != name);
+                if on {
+                    names.push(name);
+                }
+            }
+            [item, last] if multi && *last == ENABLED => {
+                return Err(format!(
+                    "`{key}`: `{item}` is not one of einheit's own components of `{strategy}`; a \
+                     plugin's item is turned on by its qualified name, \
+                     `{strategy}.\"<plugin>.<item>\".{ENABLED}`"
+                ));
             }
             [item, setting] => self.settings.push(ItemSetting {
                 strategy,
@@ -221,9 +259,8 @@ impl Tree {
             .split_once('=')
             .ok_or_else(|| format!("--set expects key=value, got `{assignment}`"))?;
         let (key, text) = (key.trim(), text.trim());
-        let is_list = key == PATH_KEY
-            || key == DISABLE_KEY
-            || (key.ends_with(".use") && !key.starts_with(BRANCHING));
+        // The lists: the plugin paths, and the strategies that run their components in order.
+        let is_list = [PATH_KEY, DISABLE_KEY, "observers.use", "controllers.use"].contains(&key);
         let value = if is_list {
             Value::List(
                 text.split(',')
@@ -284,7 +321,274 @@ impl Tree {
     }
 }
 
+/// The `mip.*` keys the settings tree replaced: `(old key, new key, how an old value reads now)`,
+/// sorted by the old key. A key that only moved has no note. A file or `--set` naming one is
+/// refused with the new key named, so an old settings file or benchmark arm stops on its first run
+/// instead of solving with the default.
+pub(crate) const RENAMED: &[(&str, &str, &str)] = &[
+    (
+        "mip.closed_root.stall_rounds",
+        "mip.closed_root.capped.stall_rounds",
+        "",
+    ),
+    ("mip.crossover", "mip.heuristics.crossover.enabled", ""),
+    ("mip.cuts.clique", "mip.cuts.clique.enabled", ""),
+    ("mip.cuts.cover", "mip.cuts.cmir.cover.enabled", ""),
+    ("mip.cuts.cover_choice", "mip.cuts.cmir.cover.choice", ""),
+    ("mip.cuts.cover_compete", "mip.cuts.cmir.cover.compete", ""),
+    ("mip.cuts.root.run_on", "mip.cuts.root.run_on.enabled", ""),
+    ("mip.cuts.root.run_on_gain", "mip.cuts.root.run_on.gain", ""),
+    (
+        "mip.cuts.root.run_on_window",
+        "mip.cuts.root.run_on.window",
+        "",
+    ),
+    ("mip.cuts.root.run_on_work", "mip.cuts.root.run_on.work", ""),
+    (
+        "mip.cuts.separators.use",
+        "mip.cuts.<name>.enabled",
+        "each component has its own switch, and `einheit config` lists them",
+    ),
+    ("mip.cuts.zero_half", "mip.cuts.zero_half.enabled", ""),
+    ("mip.dive", "mip.heuristics.dive.enabled", ""),
+    (
+        "mip.feasibility_jump",
+        "mip.heuristics.feasibility_jump.enabled",
+        "",
+    ),
+    (
+        "mip.feasible_rounding.enabled",
+        "mip.heuristics.feasible_rounding.enabled",
+        "",
+    ),
+    (
+        "mip.feasible_rounding.equalities",
+        "mip.heuristics.feasible_rounding.equalities",
+        "",
+    ),
+    (
+        "mip.fix_propagate.backtrack",
+        "mip.heuristics.fix_propagate.backtrack",
+        "",
+    ),
+    (
+        "mip.fix_propagate.before_cuts",
+        "mip.heuristics.fix_propagate.before_cuts",
+        "",
+    ),
+    (
+        "mip.fix_propagate.enabled",
+        "mip.heuristics.fix_propagate.enabled",
+        "",
+    ),
+    (
+        "mip.fix_propagate.flips",
+        "mip.heuristics.fix_propagate.flips",
+        "",
+    ),
+    (
+        "mip.fix_propagate.repair",
+        "mip.heuristics.fix_propagate.repair",
+        "",
+    ),
+    ("mip.heuristic_budget", "mip.heuristics.budget_share", ""),
+    (
+        "mip.heuristic_queue.capacity",
+        "mip.heuristics.queue.capacity",
+        "",
+    ),
+    (
+        "mip.heuristic_queue.enabled",
+        "mip.heuristics.queue.mode",
+        "`true` is `\"beside\"`, `false` is `\"before\"`",
+    ),
+    (
+        "mip.heuristic_queue.jump_high",
+        "mip.heuristics.queue.pool.jumpers.high",
+        "",
+    ),
+    (
+        "mip.heuristic_queue.jump_low",
+        "mip.heuristics.queue.pool.jumpers.low",
+        "",
+    ),
+    (
+        "mip.heuristic_queue.jumpers",
+        "mip.heuristics.queue.pool.jumpers.count",
+        "",
+    ),
+    (
+        "mip.heuristic_queue.min_value",
+        "mip.heuristics.queue.post.min_value",
+        "",
+    ),
+    (
+        "mip.heuristic_queue.novelty",
+        "mip.heuristics.queue.post.novelty",
+        "",
+    ),
+    (
+        "mip.heuristic_queue.one_racer",
+        "mip.heuristics.queue.one_racer",
+        "",
+    ),
+    (
+        "mip.heuristic_queue.pool",
+        "mip.heuristics.queue.pool.enabled",
+        "",
+    ),
+    (
+        "mip.heuristic_queue.pool_poll",
+        "mip.heuristics.queue.pool.poll",
+        "",
+    ),
+    (
+        "mip.heuristic_queue.pool_take",
+        "mip.heuristics.queue.pool.take",
+        "",
+    ),
+    (
+        "mip.heuristic_queue.pool_waiting",
+        "mip.heuristics.queue.pool.waiting",
+        "",
+    ),
+    (
+        "mip.heuristic_queue.post_below",
+        "mip.heuristics.queue.post.below",
+        "",
+    ),
+    (
+        "mip.heuristic_queue.promise",
+        "mip.heuristics.queue.post.promise",
+        "",
+    ),
+    ("mip.heuristic_queue.time", "mip.heuristics.queue.time", ""),
+    (
+        "mip.heuristic_queue.workers",
+        "mip.heuristics.queue.pool.workers",
+        "",
+    ),
+    (
+        "mip.heuristic_queue.yield",
+        "mip.heuristics.queue.post.yield",
+        "",
+    ),
+    (
+        "mip.heuristics.use",
+        "mip.heuristics.<name>.enabled",
+        "each component has its own switch, and `einheit config` lists them",
+    ),
+    (
+        "mip.lazy.use",
+        "mip.lazy.<plugin>.<item>.enabled",
+        "each component has its own switch, and `einheit config` lists them",
+    ),
+    ("mip.local_mip", "mip.heuristics.local_mip.enabled", ""),
+    ("mip.memory.spill", "mip.memory.spill.enabled", ""),
+    ("mip.memory.spill_dir", "mip.memory.spill.dir", ""),
+    (
+        "mip.memory.spill_disk_limit",
+        "mip.memory.spill.disk_limit",
+        "",
+    ),
+    ("mip.presolve.symmetry", "mip.presolve.symmetry.enabled", ""),
+    (
+        "mip.presolve.symmetry_leaders_not_binary",
+        "mip.presolve.symmetry.leaders_not_binary",
+        "",
+    ),
+    (
+        "mip.presolve.symmetry_lexred",
+        "mip.presolve.symmetry.lexred",
+        "",
+    ),
+    (
+        "mip.presolve.symmetry_orbital",
+        "mip.presolve.symmetry.orbital",
+        "",
+    ),
+    (
+        "mip.presolve.symmetry_orbitopes",
+        "mip.presolve.symmetry.orbitopes",
+        "",
+    ),
+    ("mip.preview_notice", "cli.preview_notice", ""),
+    ("mip.probing.after_restart", "mip.restart.probe_again", ""),
+    (
+        "mip.probing.restart_share",
+        "mip.restart.min_fixed_share",
+        "one share for the root restart and the racing probe's",
+    ),
+    ("mip.proximity", "mip.heuristics.proximity.enabled", ""),
+    (
+        "mip.pump.enabled",
+        "mip.heuristics.pump_dp4.enabled",
+        "`true` is `mip.heuristics.pump_dp4.enabled = true`; `false` is every pump's switch `false`",
+    ),
+    ("mip.root_ipm_head_start", "mip.lp.root.ipm_head_start", ""),
+    ("mip.root_lp", "mip.lp.root.use", ""),
+    ("mip.search.node_handle", "mip.lp.node.handle", ""),
+    (
+        "mip.search.node_lp.dse_reopt_per_row_below",
+        "mip.lp.node.dse_per_row_below",
+        "",
+    ),
+    (
+        "mip.search.node_lp.primal_ratio_test",
+        "mip.lp.node.primal_ratio_test",
+        "",
+    ),
+    ("mip.search.restart.enabled", "mip.restart.enabled", ""),
+    ("mip.search.restart.late", "mip.restart.late", ""),
+    (
+        "mip.search.restart.min_reduction",
+        "mip.restart.min_reduction",
+        "",
+    ),
+    ("mip.search.restart.reference", "mip.restart.reference", ""),
+    (
+        "mip.search.restart.share",
+        "mip.restart.min_fixed_share",
+        "",
+    ),
+    (
+        "mip.strong_branching.parallel_root",
+        "mip.branching.reliability.parallel_root",
+        "",
+    ),
+    ("mip.sub_mip.enabled", "mip.heuristics.sub_mip.enabled", ""),
+    ("mip.sub_mip.rate", "mip.heuristics.sub_mip.rate", ""),
+    (
+        "mip.sub_mip.time_share",
+        "mip.heuristics.sub_mip_time_share",
+        "",
+    ),
+];
+
+/// The refusal of a key the tree replaced, naming the key it is now.
+fn replaced(key: &str) -> Option<String> {
+    let i = RENAMED.binary_search_by(|(o, _, _)| (*o).cmp(key)).ok()?;
+    let (_, new, how) = RENAMED[i];
+    Some(if how.is_empty() {
+        format!("`{key}` is now `{new}`")
+    } else {
+        format!("`{key}` is now `{new}`: {how}")
+    })
+}
+
+/// The refusal of a multi-select strategy's `use`, which the per-component switches replaced.
+fn no_list(strategy: &str) -> String {
+    format!(
+        "`{strategy}.use` is gone: each component has its own switch, \
+         `{strategy}.<name>.{ENABLED}` for einheit's own and `{strategy}.\"<plugin>.<item>\".{ENABLED}` \
+         for a plugin's (`einheit config` lists them)"
+    )
+}
+
 fn unknown(key: &str) -> String {
+    if let Some(why) = replaced(key) {
+        return why;
+    }
     if key.starts_with("lp.") {
         return format!(
             "`{key}` is a setting of the LP engine, and a MIP solve does not read the `lp.*` \
@@ -293,9 +597,10 @@ fn unknown(key: &str) -> String {
         );
     }
     format!(
-        "unknown setting `{key}`; settings are `<strategy>.use`, `<strategy>.<component>.<key>` and \
-         `<strategy>.<plugin>.<item>.<key>` for the strategies {}, `{PREVIEW_NOTICE}`, `{PATH_KEY}`, \
-         `{DISABLE_KEY}` and `{DISCOVER_KEY}`",
+        "unknown setting `{key}`; settings are the option table's `mip.*` keys, `<strategy>.use` \
+         for a single-select strategy, `<strategy>.<component>.<key>` and \
+         `<strategy>.<plugin>.<item>.<key>` for the strategies {}, `{BRANCHING_TABLE}`, \
+         `{PREVIEW_NOTICE}`, `{PATH_KEY}`, `{DISABLE_KEY}` and `{DISCOVER_KEY}`",
         STRATEGIES.join(", ")
     )
 }
@@ -411,14 +716,16 @@ pub(crate) fn resolve(
     let rule = registry
         .resolve(Kind::Other(EH_KIND_MIP_BRANCHER), &rule_named)
         .map_err(|e| format!("`{BRANCHING}.use`: {e}"))?;
-    let heuristics: Vec<String> = match tree.selected(HEURISTICS) {
-        Some(names) => names.to_vec(),
-        None => switched_heuristics(opts),
+    // einheit's own components by their switches, then the plugin items turned on by name.
+    let plugins_of = |strategy| {
+        tree.selected(strategy)
+            .map(<[String]>::to_vec)
+            .unwrap_or_default()
     };
-    let separators: Vec<String> = match tree.selected(SEPARATORS) {
-        Some(names) => names.to_vec(),
-        None => switched_separators(opts),
-    };
+    let mut heuristics = switched_heuristics(opts);
+    heuristics.extend(plugins_of(HEURISTICS));
+    let mut separators = switched_separators(opts);
+    separators.extend(plugins_of(SEPARATORS));
     let lazy: Vec<String> = tree
         .selected(LAZY)
         .map(<[String]>::to_vec)
@@ -442,7 +749,7 @@ pub(crate) fn resolve(
                     }
                     registry
                         .resolve(kind, n)
-                        .map_err(|e| format!("`{strategy}.use`: {e}"))
+                        .map_err(|e| format!("`{strategy}`: {e}"))
                 })
                 .collect::<Result<Vec<String>, String>>()
         };
@@ -467,6 +774,13 @@ pub(crate) fn resolve(
     let mut values: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
     // Every setting names a component its strategy selects.
     for s in &tree.settings {
+        if s.strategy == BRANCHING && s.key == "table" {
+            return Err(format!(
+                "`{BRANCHING}.{}.table` is now `{BRANCHING_TABLE}`, read by whichever rule is \
+                 selected",
+                s.item
+            ));
+        }
         let (selected, kind): (Vec<&String>, Kind) = match s.strategy {
             BRANCHING => (vec![&rule], Kind::Other(EH_KIND_MIP_BRANCHER)),
             HEURISTICS => (
@@ -500,7 +814,7 @@ pub(crate) fn resolve(
                     .join(", ")
             };
             return Err(format!(
-                "`{key}` is a setting of `{item}`, which `{}.use` does not select; it selects {what}",
+                "`{key}` is a setting of `{item}`, which `{}` does not select; it selects {what}",
                 s.strategy
             ));
         }
@@ -508,6 +822,19 @@ pub(crate) fn resolve(
             .entry(item)
             .or_default()
             .push((s.key.clone(), s.text.clone()));
+    }
+    // `mip.branching.table` is the selected rule's, when the rule keeps a statistics table.
+    if let Some(table) = &tree.branching_table {
+        if !registry.settings(&rule).iter().any(|s| s.key == "table") {
+            return Err(format!(
+                "`{BRANCHING_TABLE}` is read by a rule that keeps a statistics table \
+                 (pseudocost, reliability); `{BRANCHING}.use` selects `{rule}`"
+            ));
+        }
+        values
+            .entry(rule.clone())
+            .or_default()
+            .insert(0, ("table".to_owned(), table.clone()));
     }
     // A pump item's own settings: `rounding` and `rounds`.
     let mut pump_settings: BTreeMap<String, (Option<fp::PumpRounding>, Option<usize>)> =
@@ -577,7 +904,7 @@ pub(crate) fn resolve(
 
     // The selections into the options; each component is created with its settings now, so one
     // that refuses its settings does so before the model is read.
-    opts.fix_propagate = heuristic_items.iter().any(|n| n == "fix-propagate");
+    opts.fix_propagate = heuristic_items.iter().any(|n| n == "fix_propagate");
     opts.pumps = heuristic_items
         .iter()
         .filter_map(|n| {
@@ -592,7 +919,7 @@ pub(crate) fn resolve(
         .collect();
     opts.tempering = heuristic_items.iter().any(|n| n == "tempering");
     opts.dive = heuristic_items.iter().any(|n| n == "dive");
-    opts.sub_mip = heuristic_items.iter().any(|n| n == "sub-mip");
+    opts.sub_mip = heuristic_items.iter().any(|n| n == "sub_mip");
     opts.heuristics = heuristic_items
         .iter()
         .filter(|n| !BUILTIN_HEURISTICS.contains(&n.as_str()))
@@ -604,7 +931,7 @@ pub(crate) fn resolve(
     opts.cut_gmi = on("gmi");
     opts.indicator_cuts = on("indicator");
     opts.clique_cuts = on("clique");
-    opts.zero_half_cuts = on("zero-half");
+    opts.zero_half_cuts = on("zero_half");
     opts.separators = separator_items
         .iter()
         .filter(|n| !BUILTIN_SEPARATORS.contains(&n.as_str()))
@@ -661,17 +988,16 @@ fn s_is_builtin_heuristic(item: &str) -> bool {
     BUILTIN_HEURISTICS.contains(&item)
 }
 
-/// The built-in heuristics whose switches `opts` turns on: what `mip.heuristics.use` selects when
-/// it is not set.
+/// The built-in heuristics whose switches `opts` turns on (`mip.heuristics.<name>.enabled`).
 fn switched_heuristics(opts: &Options) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     if opts.fix_propagate {
-        names.push("fix-propagate".to_owned());
+        names.push("fix_propagate".to_owned());
     }
     names.extend(opts.pumps.iter().map(|p| p.variant.item().to_owned()));
     for (name, on) in [
         ("dive", opts.dive),
-        ("sub-mip", opts.sub_mip),
+        ("sub_mip", opts.sub_mip),
         ("tempering", opts.tempering),
     ] {
         if on {
@@ -681,8 +1007,7 @@ fn switched_heuristics(opts: &Options) -> Vec<String> {
     names
 }
 
-/// The built-in separators whose switches `opts` turns on: what `mip.cuts.separators.use`
-/// selects when it is not set.
+/// The built-in separators whose switches `opts` turns on (`mip.cuts.<name>.enabled`).
 fn switched_separators(opts: &Options) -> Vec<String> {
     [
         ("cmir", opts.cut_cmir),
@@ -690,7 +1015,7 @@ fn switched_separators(opts: &Options) -> Vec<String> {
         ("gmi", opts.cut_gmi),
         ("indicator", opts.indicator_cuts),
         ("clique", opts.clique_cuts),
-        ("zero-half", opts.zero_half_cuts),
+        ("zero_half", opts.zero_half_cuts),
     ]
     .into_iter()
     .filter(|&(_, on)| on)
@@ -707,12 +1032,13 @@ fn switched_separators(opts: &Options) -> Vec<String> {
 pub struct Components {
     /// `mip.branching.use`: the branching rule; `reliability` when `None`.
     pub brancher: Option<String>,
-    /// `mip.heuristics.use`: the primal heuristics; the switches of [`Options`] when `None`.
+    /// The primal heuristics, which replace the default set; the switches of [`Options`]
+    /// (`mip.heuristics.<name>.enabled` on the command line) when `None`.
     pub heuristics: Option<Vec<String>>,
-    /// `mip.cuts.separators.use`: the root cut loop's separators; the switches of
-    /// [`Options`] when `None`.
+    /// The root cut loop's separators, which replace the default set; the switches of [`Options`]
+    /// (`mip.cuts.<name>.enabled` on the command line) when `None`.
     pub separators: Option<Vec<String>>,
-    /// `mip.lazy.use`: the lazy-constraint checks.
+    /// The lazy-constraint checks (`mip.lazy.<plugin>.<item>.enabled` on the command line).
     pub lazy: Vec<String>,
     /// `observers.use`: the search's observers.
     pub observers: Vec<String>,
@@ -742,10 +1068,23 @@ pub fn configure(
     if let Some(rule) = &components.brancher {
         tree.selections.insert(BRANCHING, vec![rule.clone()]);
     }
+    // A list given here replaces the default set: einheit's own components' switches are turned
+    // off first, so the list alone decides which run.
     if let Some(names) = &components.heuristics {
+        opts.fix_propagate = false;
+        opts.pumps.clear();
+        opts.dive = false;
+        opts.sub_mip = false;
+        opts.tempering = false;
         tree.selections.insert(HEURISTICS, names.clone());
     }
     if let Some(names) = &components.separators {
+        opts.cut_cmir = false;
+        opts.cut_aggregation = false;
+        opts.cut_gmi = false;
+        opts.indicator_cuts = false;
+        opts.clique_cuts = false;
+        opts.zero_half_cuts = false;
         tree.selections.insert(SEPARATORS, names.clone());
     }
     for (strategy, names) in [
@@ -807,6 +1146,12 @@ pub fn configure(
             })
             .map(|(strategy, _, _)| *strategy)
             .ok_or_else(|| format!("settings are given for `{item}`, which no strategy selects"))?;
+        // A rule's statistics table is the branching strategy's setting on the command line; the
+        // library keeps naming it on the rule it selects.
+        if strategy == BRANCHING && key == "table" {
+            tree.branching_table = Some(text.clone());
+            continue;
+        }
         tree.settings.push(ItemSetting {
             strategy,
             item: item.clone(),
@@ -846,13 +1191,13 @@ pub struct Key {
     pub names: Vec<String>,
     /// Whether the strategy takes a list of names rather than one.
     pub list: bool,
-    /// The default, as a settings-file literal: `true`, `"reliability"`, `["fix-propagate", "pump-dp4"]`.
+    /// The default, as a settings-file literal: `true`, `"reliability"`, `["fix_propagate", "pump_dp4"]`.
     pub default: String,
     /// One sentence on what it does.
     pub help: &'static str,
 }
 
-/// The `mip.*` settings, `mip.preview_notice` and then each strategy, with the names `registry` offers
+/// The `mip.*` settings, `cli.preview_notice` and then each strategy, with the names `registry` offers
 /// for each strategy and the defaults [`Options::default`] implies.
 #[must_use]
 pub fn keys(registry: &Registry) -> Vec<Key> {
@@ -861,11 +1206,6 @@ pub fn keys(registry: &Registry) -> Vec<Key> {
         EH_KIND_MIP_BRANCHER, EH_KIND_MIP_HEURISTIC, EH_KIND_MIP_LAZY, EH_KIND_MIP_SEPARATOR,
     };
 
-    let opts = Options::default();
-    let quoted = |names: &[String]| {
-        let names: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
-        format!("[{}]", names.join(", "))
-    };
     let offered = |kind: Kind, builtin: &[&str]| {
         let mut names: Vec<String> = builtin.iter().map(|n| (*n).to_owned()).collect();
         for n in registry.names(kind) {
@@ -880,6 +1220,14 @@ pub fn keys(registry: &Registry) -> Vec<Key> {
         names,
         list,
         default,
+        help,
+    };
+    // Einheit's own names offered for a plugin's are removed: a plugin item has a dot in its name.
+    let plugin_switch = |strategy: &str, names: Vec<String>, help| Key {
+        key: format!("{strategy}.\"<plugin>.<item>\".{ENABLED}"),
+        names: names.into_iter().filter(|n| n.contains('.')).collect(),
+        list: true,
+        default: "false".to_owned(),
         help,
     };
     vec![
@@ -897,32 +1245,29 @@ pub fn keys(registry: &Registry) -> Vec<Key> {
             format!("\"{DEFAULT_BRANCHING}\""),
             "The branching rule.",
         ),
-        strategy(
+        plugin_switch(
             HEURISTICS,
-            true,
-            offered(Kind::Other(EH_KIND_MIP_HEURISTIC), &BUILTIN_HEURISTICS),
-            quoted(&switched_heuristics(&opts)),
-            "The primal heuristics.",
+            registry.names(Kind::Other(EH_KIND_MIP_HEURISTIC)),
+            "A plugin's primal heuristic, turned on by its qualified name. einheit's own each have \
+             an `enabled` setting under `mip.heuristics`.",
         ),
-        strategy(
+        plugin_switch(
             SEPARATORS,
-            true,
-            offered(Kind::Other(EH_KIND_MIP_SEPARATOR), &[]),
-            quoted(&switched_separators(&opts)),
-            "The separators of the root cut loop.",
+            registry.names(Kind::Other(EH_KIND_MIP_SEPARATOR)),
+            "A plugin's separator for the root cut loop, turned on by its qualified name. \
+             einheit's own each have an `enabled` setting under `mip.cuts`.",
         ),
-        strategy(
+        plugin_switch(
             LAZY,
-            true,
-            offered(Kind::Other(EH_KIND_MIP_LAZY), &[]),
-            "[]".to_owned(),
-            "The lazy-constraint checks. Only plugins provide them.",
+            registry.names(Kind::Other(EH_KIND_MIP_LAZY)),
+            "A plugin's lazy-constraint check, turned on by its qualified name. Only plugins \
+             provide them.",
         ),
     ]
 }
 
 /// The `mip.*` settings with their defaults, as commented TOML lines a settings file can hold:
-/// `mip.preview_notice`, then each strategy's default selection beside the names `registry` offers
+/// `cli.preview_notice`, then each strategy's default selection beside the names `registry` offers
 /// for it. Every line is a comment, so the text loads to exactly the defaults.
 #[must_use]
 pub fn render(registry: &Registry) -> String {
@@ -1005,6 +1350,29 @@ pub(crate) fn render_with(registry: &Registry, tree: &Tree) -> String {
     let mut printed: Vec<&str> = Vec::new();
     let mut blocks: Vec<Block> = Vec::new();
     for key in keys(registry) {
+        if key.list {
+            // A multi-select strategy's plugin items: what is on, and what could be.
+            let strategy = key
+                .key
+                .split_once(".\"")
+                .map_or(key.key.as_str(), |(s, _)| s);
+            for name in tree.selected(strategy).unwrap_or_default() {
+                let mut block = Block::new(&format!("{strategy}.{}", quote(name)));
+                block.lines.push(format!("{ENABLED} = true"));
+                block.live = true;
+                blocks.push(block);
+            }
+            let mut block = Block::new(&format!("{strategy}.\"<plugin>.<item>\""));
+            block.lines.push(format!("# {}", key.help));
+            block.lines.push(if key.names.is_empty() {
+                "# No plugin item is registered for this strategy.".to_owned()
+            } else {
+                format!("# Registered: {}", key.names.join(", "))
+            });
+            block.lines.push(format!("# {ENABLED} = false"));
+            blocks.push(block);
+            continue;
+        }
         let Some(strategy) = key.key.strip_suffix(".use") else {
             let (table, name) = key.key.rsplit_once('.').unwrap_or(("", &key.key));
             let mut block = Block::new(table);
@@ -1047,6 +1415,11 @@ pub(crate) fn render_with(registry: &Registry, tree: &Tree) -> String {
                 block.live = true;
             }
             None => block.lines.push(format!("# use = {}", key.default)),
+        }
+        if strategy == BRANCHING {
+            let set = tree.branching_table.as_deref().map(literal);
+            block.live |= set.is_some();
+            block.setting(TABLE_HELP, "table", "\"fleet\"", set);
         }
         blocks.push(block);
     }
@@ -1111,7 +1484,7 @@ pub fn value_keys() -> Vec<(&'static str, String, &'static str)> {
         })
         .collect();
     // By table, then by name, so a table's settings are not split by a subtable's
-    // (`mip.search.node_lp` sorts between `mip.search.node_handle` and its other keys).
+    // (`mip.search.node_lp` sorts between `mip.lp.node.handle` and its other keys).
     keys.sort_by_key(|(key, ..)| key.rsplit_once('.').unwrap_or(("", key)));
     keys
 }
@@ -1124,15 +1497,26 @@ mod tests {
     fn keys_split_into_slots_components_and_settings() {
         let mut t = Tree::default();
         t.set_text("mip.branching.use=pseudocost").unwrap();
-        t.set_text("mip.cuts.separators.use=gmi, acme.cover")
-            .unwrap();
-        t.set_text("mip.branching.pseudocost.table=racer").unwrap();
+        t.set_text("mip.cuts.acme.cover.enabled=true").unwrap();
+        t.set_text("mip.cuts.acme.other.enabled=true").unwrap();
+        t.set_text("mip.cuts.acme.other.enabled=false").unwrap();
+        t.set_text("mip.branching.pseudocost.chain=true").unwrap();
         t.set_text("mip.lazy.tsp.subtours.depth=3").unwrap();
         t.set_text("plugins.path=a.dylib,b.dylib").unwrap();
         assert_eq!(t.selected(BRANCHING), Some(&["pseudocost".to_owned()][..]));
-        assert_eq!(
-            t.selected(SEPARATORS),
-            Some(&["gmi".to_owned(), "acme.cover".to_owned()][..])
+        // A plugin item is on by its own switch, and the later setting of a switch wins.
+        assert_eq!(t.selected(SEPARATORS), Some(&["acme.cover".to_owned()][..]));
+        // A multi-select strategy's list is gone.
+        assert!(
+            t.set_text("mip.heuristics.use=pump")
+                .unwrap_err()
+                .contains("each component has its own switch")
+        );
+        // einheit's own components are switched by the option table's settings.
+        assert!(
+            t.set_text("mip.heuristics.nope.enabled=true")
+                .unwrap_err()
+                .contains("is not one of einheit's own components")
         );
         assert_eq!(t.settings[0].item, "pseudocost");
         assert_eq!(
@@ -1148,17 +1532,46 @@ mod tests {
         assert!(t.set_text("no-equals").is_err());
     }
 
+    /// A key the tree replaced is refused with the key it is now, and the table is sorted so the
+    /// lookup finds every one.
+    #[test]
+    fn a_replaced_key_names_its_new_key() {
+        assert!(
+            RENAMED.windows(2).all(|w| w[0].0 < w[1].0),
+            "RENAMED is not sorted"
+        );
+        let mut t = Tree::default();
+        let why = t.set_text("mip.dive=true").unwrap_err();
+        assert!(
+            why.contains("is now `mip.heuristics.dive.enabled`"),
+            "{why}"
+        );
+        let why = t.set_text("mip.pump.enabled=false").unwrap_err();
+        assert!(
+            why.contains("is now `mip.heuristics.pump_dp4.enabled`"),
+            "{why}"
+        );
+        let why = t.set_text("mip.cuts.separators.use=gmi").unwrap_err();
+        assert!(why.contains("is now `mip.cuts.<name>.enabled`"), "{why}");
+        for (old, _, _) in RENAMED {
+            assert!(
+                crate::mip::cli::flags::by_key(old).is_none(),
+                "{old} is still a setting"
+            );
+        }
+    }
+
     #[test]
     fn a_toml_file_and_set_give_the_same_tree() {
         let mut file = Tree::default();
         file.read_toml(
-            "[mip.lazy]\nuse = [\"tsp.subtours\"]\n[mip.lazy.\"tsp.subtours\"]\ndepth = 3\n\
+            "[mip.lazy.\"tsp.subtours\"]\nenabled = true\ndepth = 3\n\
              [mip.branching]\nuse = \"most-fractional\"\n",
         )
         .unwrap();
         let mut set = Tree::default();
         set.set_text("mip.branching.use=most-fractional").unwrap();
-        set.set_text("mip.lazy.use=tsp.subtours").unwrap();
+        set.set_text("mip.lazy.tsp.subtours.enabled=true").unwrap();
         set.set_text("mip.lazy.tsp.subtours.depth=3").unwrap();
         assert_eq!(file.selections, set.selections);
         assert_eq!(file.settings, set.settings);
@@ -1279,36 +1692,91 @@ mod tests {
             "{err}"
         );
         let mut tree = Tree::default();
-        tree.set_text("mip.lazy.use=nope").unwrap();
+        tree.set_text("mip.lazy.acme.nope.enabled=true").unwrap();
         let err = resolve(&mut registry, &tree, &mut Options::default())
             .err()
             .unwrap();
-        assert!(err.contains("`mip.lazy.use`"), "{err}");
+        assert!(err.contains("`mip.lazy`"), "{err}");
     }
 
     #[test]
     fn a_setting_of_an_unselected_component_is_refused() {
         let mut registry = plugin::registry();
         let mut tree = Tree::default();
-        tree.set_text("mip.branching.pseudocost.table=racer")
+        tree.set_text("mip.branching.pseudocost.sb_budget=1")
             .unwrap();
         let err = resolve(&mut registry, &tree, &mut Options::default())
             .err()
             .unwrap();
         assert!(err.contains("does not select"), "{err}");
         assert!(err.contains("`reliability`"), "{err}");
+        // A heuristic's settings are refused while its switch is off.
+        let mut tree = Tree::default();
+        tree.set_text("mip.heuristics.pump.rounds=3").unwrap();
+        let err = resolve(&mut registry, &tree, &mut Options::default())
+            .err()
+            .unwrap();
+        assert!(err.contains("does not select"), "{err}");
+    }
+
+    /// The library names a rule's statistics table on the rule, as it always has; it reaches the
+    /// strategy's `mip.branching.table`.
+    #[test]
+    fn the_library_names_the_table_on_its_rule() {
+        let mut registry = plugin::registry();
+        let mut opts = Options::default();
+        let components = Components {
+            brancher: Some("pseudocost".to_owned()),
+            settings: vec![(
+                "pseudocost".to_owned(),
+                "table".to_owned(),
+                "racer".to_owned(),
+            )],
+            ..Components::default()
+        };
+        configure(&mut registry, &components, &mut opts).unwrap();
+        assert!(opts.brancher.is_some());
+    }
+
+    /// `mip.branching.table` is read by the selected rule when it keeps statistics, and refused
+    /// beside one that keeps none; the rule's own `table` is the strategy's now.
+    #[test]
+    fn the_statistics_table_is_the_strategy_setting() {
+        let mut registry = plugin::registry();
+        let mut tree = Tree::default();
+        tree.set_text("mip.branching.use=pseudocost").unwrap();
+        tree.set_text("mip.branching.table=racer").unwrap();
+        let resolved = resolve(&mut registry, &tree, &mut Options::default()).unwrap();
+        assert_eq!(resolved.table, "racer");
+        let mut tree = Tree::default();
+        tree.set_text("mip.branching.use=most-fractional").unwrap();
+        tree.set_text("mip.branching.table=racer").unwrap();
+        let err = resolve(&mut registry, &tree, &mut Options::default())
+            .err()
+            .unwrap();
+        assert!(err.contains("keeps a statistics table"), "{err}");
+        let mut tree = Tree::default();
+        tree.set_text("mip.branching.reliability.table=racer")
+            .unwrap();
+        let err = resolve(&mut registry, &tree, &mut Options::default())
+            .err()
+            .unwrap();
+        assert!(err.contains("is now `mip.branching.table`"), "{err}");
     }
 
     #[test]
-    fn the_heuristics_list_runs_several_pumps_each_with_its_own_settings() {
+    fn several_pumps_run_each_with_its_own_settings() {
         let mut registry = plugin::registry();
         let mut tree = Tree::default();
-        tree.set_text("mip.heuristics.use=fix-propagate, pump-dp4, pump, tempering")
-            .unwrap();
-        tree.set_text("mip.heuristics.pump-dp4.rounding=propagate")
+        tree.set_text("mip.heuristics.pump_dp4.rounding=propagate")
             .unwrap();
         tree.set_text("mip.heuristics.pump.rounds=7").unwrap();
+        // The switches are the option table's (`mip.heuristics.pump.enabled`, ...), applied to the
+        // options before the strategies resolve.
         let mut opts = Options::default();
+        opts.pumps
+            .push(fp::PumpConfig::of(fp::PumpVariant::Classic));
+        opts.tempering = true;
         resolve(&mut registry, &tree, &mut opts).unwrap();
         assert_eq!(
             opts.pumps,
@@ -1327,16 +1795,19 @@ mod tests {
         assert_eq!(opts.pumps[1].rounding, fp::PumpRounding::Propagate);
         assert!(opts.tempering && opts.fix_propagate && !opts.dive);
         let mut tree = Tree::default();
-        tree.set_text("mip.heuristics.use=tempering").unwrap();
         tree.set_text("mip.heuristics.tempering.temperature=0.5")
             .unwrap();
-        let mut opts = Options::default();
+        let mut opts = Options {
+            tempering: true,
+            pumps: Vec::new(),
+            ..Options::default()
+        };
         resolve(&mut registry, &tree, &mut opts).unwrap();
         assert_eq!(opts.tempering_params.temperature, 0.5);
         assert!(opts.pumps.is_empty());
         let mut tree = Tree::default();
-        // An item of the default list, so the refusal is about the key, not the selection.
-        tree.set_text("mip.heuristics.pump-dp4.speed=3").unwrap();
+        // A heuristic on by default, so the refusal is about the key, not the selection.
+        tree.set_text("mip.heuristics.pump_dp4.speed=3").unwrap();
         let err = resolve(&mut registry, &tree, &mut Options::default())
             .err()
             .unwrap();

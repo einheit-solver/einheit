@@ -228,7 +228,7 @@ def test_mip_arguments_are_refused_on_an_lp_solve(kwargs: dict[str, object]) -> 
         ({"racers": 0}, "racers"),
         ({"time_limit": 0.0}, "time_limit"),
         ({"brancher": "nope"}, "mip.branching.use"),
-        ({"separators": ["nope"]}, "mip.cuts.separators.use"),
+        ({"separators": ["nope"]}, "mip.cuts"),
         ({"plugin_settings": {"pseudocost": {"table": "racer"}}}, "no strategy selects"),
         ({"plugin_settings": {"reliability": {"nope": 1}}}, "nope"),
     ],
@@ -251,7 +251,7 @@ def test_einheits_own_components_are_selected_by_name(brancher: str) -> None:
         lp,
         racers=1,
         brancher=brancher,
-        heuristics=["fix-propagate", "pump"],
+        heuristics=["fix_propagate", "pump"],
         separators=["gmi", "cmir"],
         plugin_settings=settings,
     )

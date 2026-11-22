@@ -55,31 +55,31 @@ most 5 seconds.
 
 ## Options
 
-### `symmetry` <B k="carry">true</B> · `mip.presolve.symmetry=true|false`
+### `symmetry` <B k="carry">true</B> · `mip.presolve.symmetry.enabled=true|false`
 
 Detect symmetries and handle them. The detection spends at most 5 % of the time limit and at most
 5 seconds. Skipped on a search with a plugin separator or lazy-constraint check.
 `stats.symmetry_*` reports what it found. <B k="path">path change</B>: the optimal value is the same,
 the point returned can differ.
 
-### `symmetry_orbitopes` <B k="carry">true</B> · `mip.presolve.symmetry_orbitopes=true|false`
+### `symmetry_orbitopes` <B k="carry">true</B> · `mip.presolve.symmetry.orbitopes=true|false`
 
 Handle a packing orbitope by orbitopal fixing at the nodes. With `false`, its generators go to
 the cuts or to orbital fixing. Needs node propagation (`mip.presolve.propagation`).
 
-### `symmetry_orbital` <B k="carry">true</B> · `mip.presolve.symmetry_orbital=true|false`
+### `symmetry_orbital` <B k="carry">true</B> · `mip.presolve.symmetry.orbital=true|false`
 
 Let the root choose orbital fixing at the nodes for a group whose cuts do not raise the root
 bound. With `false`, every group that is not an orbitope gets the cuts.
 `stats.symmetry_choice` reports the method kept, and `stats.orbital_fixings` the columns fixed at
 the nodes.
 
-### `symmetry_lexred` <B k="off">None</B> · `mip.presolve.symmetry_lexred=off|static|dynamic`
+### `symmetry_lexred` <B k="off">None</B> · `mip.presolve.symmetry.lexred=off|static|dynamic`
 
 Handle the groups that are not orbitopes by lexicographic reduction at the nodes instead of the
 cuts and orbital fixing.
 
-### `symmetry_leaders_not_binary` <B k="carry">true</B> · `mip.presolve.symmetry_leaders_not_binary=true|false`
+### `symmetry_leaders_not_binary` <B k="carry">true</B> · `mip.presolve.symmetry.leaders_not_binary=true|false`
 
 For a group that moves a continuous or general integer column, take the cuts' leaders among
 those columns. The cuts then order those columns and no binary is cut. What is left of the group
@@ -90,7 +90,7 @@ is not handled. With the option off, such a group is handled as if it moved bina
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --set mip.presolve.symmetry=false --stats
+    $ einheit mip model.mps --set mip.presolve.symmetry.enabled=false --stats
     ```
   </TabItem>
   <TabItem label="Rust">

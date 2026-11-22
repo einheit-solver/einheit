@@ -99,37 +99,40 @@ Build the plugin with `cargo build --release`.
 
 ## Step 4: Solve with it
 
-With an empty separator list, no separator runs, and the root bound stays at the LP bound, 30.14:
+With einheit's own separators switched off, no separator runs, and the root bound stays at the LP
+bound, 30.14:
 
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false --stats \\
-    --set mip.cuts.separators.use= \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false --stats \\
+    --set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false --set mip.cuts.gmi.enabled=false \\
     | grep -E '^(status|objective|plugins\\.|stats\\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
 ${noneOut}`} />
 
-Select the separator with `mip.cuts.separators.use`:
+Turn the separator on with its own switch, `mip.cuts.<plugin>.<item>.enabled`, with einheit's own
+default separators off so that yours runs alone:
 
 <Tabs syncKey="plugin-language">
 <TabItem label="Rust">
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false --stats \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false --stats \\
     --set plugins.path=target/release/libeinheit_example_plugin.so \\
-    --set mip.cuts.separators.use=einheit-example-plugin.cover \\
+    --set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false --set mip.cuts.gmi.enabled=false \\
+    --set mip.cuts.einheit-example-plugin.cover.enabled=true \\
     | grep -E '^(status|objective|plugins\\.|stats\\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
 ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false --stats \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false --stats \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
-    --set mip.cuts.separators.use=c-mip.cover \\
+    --set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false --set mip.cuts.gmi.enabled=false \\
+    --set mip.cuts.c-mip.cover.enabled=true \\
     | grep -E '^(status|objective|plugins\\.|stats\\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
 ${cOut}`} />
 </TabItem>
 </Tabs>
 
-The list replaces einheit's own separators, `cmir`, `aggregation` and `gmi`. To keep them, list
-them beside yours:
+Without the three `false` switches, einheit's own separators run beside yours:
 
 ```console
-$ einheit mip model.lp --set mip.cuts.separators.use=cmir,aggregation,gmi,einheit-example-plugin.cover
+$ einheit mip model.lp --set mip.cuts.einheit-example-plugin.cover.enabled=true
 ```
 
 From Python, pass `separators=["einheit-example-plugin.cover"]` to `einheit.solve`. From Rust, put

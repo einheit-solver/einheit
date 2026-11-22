@@ -40,7 +40,7 @@ hull cuts give more. Both are off by default until a measurement on indicator mo
 
 ## Options
 
-### `indicator_cuts` <B k="off">false</B> · `mip.cuts.separators.use` (`indicator`)
+### `indicator_cuts` <B k="off">false</B> · `mip.cuts.indicator.enabled=true|false`
 
 Separate hull cuts for every indicator side in the root cut loop. `mip::Solution::root_cuts_indicator`
 counts them.
@@ -62,7 +62,7 @@ longer on such rows than on the slack form.
 <Tabs>
   <TabItem label="CLI">
     The command line reads MPS and LP files, which hold no indicator constraints. Selecting
-    `indicator` in `mip.cuts.separators.use` is accepted and finds nothing to cut.
+    `mip.cuts.indicator.enabled = true` is accepted and finds nothing to cut.
   </TabItem>
   <TabItem label="Rust">
     ```rust

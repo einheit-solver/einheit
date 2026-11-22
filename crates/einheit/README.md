@@ -49,7 +49,7 @@ einheit mip --help                              # every MILP option
 
 `einheit` reads MPS and CPLEX LP format, chosen by file extension. A model with integer or binary
 variables is solved by branch and bound; `einheit lp` solves its continuous relaxation on purpose.
-A MILP solve prints a one-line preview notice on stderr, which `--set mip.preview_notice=false`
+A MILP solve prints a one-line preview notice on stderr, which `--set cli.preview_notice=false`
 turns off.
 
 ## As a library

@@ -55,8 +55,8 @@
 //! stats.root_cuts_gmi=1     # --stats: of those, GMI cuts (the rest are c-MIR)
 //! stats.root_cuts_agg=0     # --stats: of those, c-MIR cuts over aggregated rows
 //! stats.root_cuts_stalled=0 # --stats: of those, cuts a loop that ran on kept from its stall
-//! stats.root_cuts_clique=0  # --stats: of those, clique cuts (mip.cuts.clique)
-//! stats.root_cuts_zerohalf=0 # --stats: of those, zero-half cuts (mip.cuts.zero_half)
+//! stats.root_cuts_clique=0  # --stats: of those, clique cuts (mip.cuts.clique.enabled)
+//! stats.root_cuts_zerohalf=0 # --stats: of those, zero-half cuts (mip.cuts.zero_half.enabled)
 //! stats.root_cuts_dual_free=0 # --stats: binding cuts the freeze left out, row dual zero
 //!                           #          (mip.cuts.root.freeze=dual, the default)
 //! stats.root_rows_live=0    # --stats: pool rows that joined the tree to leave by age
@@ -68,7 +68,7 @@
 //! stats.path_full_returns=0 # --stats: of the nodes they came back at, those sent to the whole
 //!                           #          pool for want of room for a new version
 //! stats.clique_table=0/0/0/0/0 # --stats: the clique table's cliques/row cliques/extended/
-//!                           #          dominated/largest clique (all 0 without mip.cuts.clique)
+//!                           #          dominated/largest clique (all 0 without mip.cuts.clique.enabled)
 //! stats.clique_table_secs=0 # --stats: wall seconds building it took
 //! stats.last_root_cut_bound=-8.5 # --stats: the last root's cut bound (after restarts, the
 //!                           #          last restarted search's root; else the root's)
@@ -87,7 +87,7 @@
 //! stats.root_lp_secs=0.0002 # --stats: wall seconds of the root LP (the loop's effort unit)
 //! stats.root_lp_iters=3     # --stats: its simplex iterations (a fix-and-propagate walk's
 //!                           #          final LP may take at most as many)
-//! stats.root_lp=race:dual   # --stats: the root LP's method (mip.root_lp; race:dual|race:ipm names the winner)
+//! stats.root_lp=race:dual   # --stats: the root LP's method (mip.lp.root.use; race:dual|race:ipm names the winner)
 //! stats.root_ipm_iters=0    # --stats: its interior-point iterations (0 on the dual simplex)
 //! stats.root_ipm=/0/0/0.000/0.000/0.000/0 # --stats: system/converged/fell back/analyze s/
 //!                           #          iterate s/crossover s/crossover iterations
@@ -98,7 +98,7 @@
 //! stats.tree_basis_bytes=96000 # --stats: the most bytes of stored warm-start bases
 //! stats.tree_bytes=371000   # --stats: the most bytes the trees held (nodes, open entries, bases)
 //! stats.tree_reserved_bytes=524000 # --stats: the most bytes the trees had reserved, used or not
-//! stats.spill=off          # --stats: whether racers give open nodes to the pool under memory pressure (mip.memory.spill)
+//! stats.spill=off          # --stats: whether racers give open nodes to the pool under memory pressure (mip.memory.spill.enabled)
 //! stats.spill_nodes=0      # --stats: open nodes racers gave to the pool in batches
 //! stats.spill_read_back=0  # --stats: open nodes racers took back from batches
 //! stats.spill_pruned=0     # --stats: open nodes a better incumbent pruned in the pool or on taking
@@ -146,15 +146,15 @@
 //!
 //! The search's settings, each written `key=value` as `--set` takes it:
 //!
-//! - `mip.pump.enabled=true|false`: run the root feasibility pump when the root LP is fractional and no incumbent
-//!   exists — the no-incumbent breaker (an early verified incumbent turns pruning on). Default on;
-//!   a pump incumbent is verified on the original model like any other. `stats.heur_incumbents` /
-//!   `stats.fp_pumps` report it. The pumps themselves are items of `mip.heuristics.use`: `pump`
-//!   (the classic one), `pump-dp2`, `pump-dp3`, `pump-dp4`, `pump-exp`, `pump-penalty-add` and
-//!   `pump-penalty-mul`, several in one list if wanted, each with the settings
-//!   `mip.heuristics.<item>.rounding=nearest|propagate` and `mip.heuristics.<item>.rounds=N`;
-//!   the classic pump propagates by default, the others round to nearest.
-//!   The item `tempering` runs parallel tempering on the heuristics worker.
+//! - `mip.heuristics.<pump>.enabled=true|false`: run a root feasibility pump when the root LP is
+//!   fractional and no incumbent exists — the no-incumbent breaker (an early verified incumbent
+//!   turns pruning on). Each pump is a heuristic of its own: `pump` (the classic one), `pump_dp2`,
+//!   `pump_dp3`, `pump_dp4` (on by default), `pump_exp`, `pump_penalty_add` and
+//!   `pump_penalty_mul`, several at once if wanted, each with the settings
+//!   `mip.heuristics.<pump>.rounding=nearest|propagate` and `mip.heuristics.<pump>.rounds=N`; the
+//!   classic pump propagates by default, the others round to nearest. A pump incumbent is verified
+//!   on the original model like any other. `stats.heur_incumbents` / `stats.fp_pumps` report it.
+//!   `mip.heuristics.tempering.enabled` runs parallel tempering on the heuristics worker.
 //! - `mip.branching.use=NAME`: the branching rule, the branching strategy: einheit's own
 //!   `most-fractional`, `pseudocost` or `reliability`, or a plugin's. Default `reliability` (ADR
 //!   0141, reliability branching is the default): strong-branches the candidates whose pseudocosts
@@ -162,13 +162,13 @@
 //!   solved. `pseudocost` learns per-column per-side LP-bound degradations from every solved child
 //!   and ranks candidates by the product rule, with no strong branching. `most-fractional` is the
 //!   stateless baseline.
-//! - `mip.branching.reliability.table=racer|fleet`: where the pseudocost and reliability rules keep their
+//! - `mip.branching.table=racer|fleet`: where the pseudocost and reliability rules keep their
 //!   statistics, the setting `table` of either rule. `fleet` (the default, ADR 0145, the CLI
 //!   shares one pseudocost table across the racers) gives the search one table that every racer
 //!   reads and writes, so one racer's observations and strong branching are every racer's.
 //!   `racer` gives each racer its own table (`stats.pseudocost_table` reports which). With one
 //!   racer the two walk the same tree.
-//! - `mip.strong_branching.parallel_root=true|false`: at the root, reliability posts its child LPs to the racers
+//! - `mip.branching.reliability.parallel_root=true|false`: at the root, reliability posts its child LPs to the racers
 //!   waiting for the root's first nodes, which solve them on their own handles while it reads the
 //!   outcomes in order; the decision is the one it takes alone. Default off;
 //!   `stats.sb_helped_probes` counts the child LPs they solved.
@@ -188,20 +188,20 @@
 //! - `mip.branching.reliability.chain=true|false`: with `mip.branching.use=reliability`, start each strong-branching probe from
 //!   the previous probe's final basis of the same node instead of the node's own, which skips
 //!   the restore's refactorization. Default `off` until the MILP gate decides.
-//! - `mip.dive=true|false`: enable the inline rounding-dive primal heuristic (default off). `stats.dive_solves`
+//! - `mip.heuristics.dive.enabled=true|false`: enable the inline rounding-dive primal heuristic (default off). `stats.dive_solves`
 //!   reports the LP solves it spent.
-//! - `mip.fix_propagate.enabled=true|false`: at the root, when the LP point is fractional and no incumbent
+//! - `mip.heuristics.fix_propagate.enabled=true|false`: at the root, when the LP point is fractional and no incumbent
 //!   exists, fix every integer column in turn (most-integral first) and propagate the rows after
 //!   each fixing, flipping a fixing propagation proves impossible, then solve one LP over the
 //!   continuous columns ([`crate::mip::fixprop`]); when that finds no point, walk again with the most
 //!   locked columns first, each fixed the way fewer rows forbid. Default `on` (ADR 0138,
 //!   fix-and-propagate runs by default). `stats.fixprop_*` report it; a build with the `stats`
 //!   feature also prints what the walks cost (`stats.fixprop_secs`, `stats.fixprop_lp_*`).
-//! - `mip.sub_mip.enabled=true|false`: after the root heuristics, solve a sub-MIP under a node and time budget
+//! - `mip.heuristics.sub_mip.enabled=true|false`: after the root heuristics, solve a sub-MIP under a node and time budget
 //!   over a neighbourhood of the root LP point ([`crate::mip::submip`]): RINS around their incumbent
 //!   (Danna, Rothberg & Le Pape 2005), RENS when there is none (Berthold 2014). Default `off`.
 //!   `stats.sub_mip_*` report it.
-//! - `mip.sub_mip.rate=fixed|adaptive`: how much of the model a sub-MIP's neighbourhood fixes.
+//! - `mip.heuristics.sub_mip.rate=fixed|adaptive`: how much of the model a sub-MIP's neighbourhood fixes.
 //!   `fixed` fixes at most the same share every time; `adaptive` lowers the share after a
 //!   neighbourhood that holds no point, and drops RENS's rounding box, and raises it after one
 //!   whose budget ran out without a point ([`crate::mip::submip::FixingRate`], after Hendel 2022's
@@ -220,25 +220,25 @@
 //!   clique and zero-half cuts and the binding freeze, and keep that relaxation for the tree when
 //!   it moved the bound; a restart searches in the same shape ([`Options::closed_root_loop`]).
 //!   Default `on`. `stats.closed_root_loop` reports whether a root adopted it.
-//! - `mip.closed_root.stall_rounds=N`: under `mip.closed_root.trigger=capped`, the stalled rounds
+//! - `mip.closed_root.capped.stall_rounds=N`: under `mip.closed_root.trigger=capped`, the stalled rounds
 //!   in a row that end the closed-root loop the trigger let in
 //!   ([`Options::closed_root_stall_rounds`]). Default `10`.
 //! - `mip.closed_root.restart_stop=open|shipped`: how the restarted root's cut loop stops after a
 //!   closed-root loop that `mip.closed_root.trigger=stalled` or `capped` let in is adopted: with
 //!   no bound tail-off, or as the shipped loop stops ([`Options::closed_root_restart`]).
 //!   Default `shipped`.
-//! - `mip.fix_propagate.backtrack=true|false`: a fix-and-propagate walk whose column contradicts at both
+//! - `mip.heuristics.fix_propagate.backtrack=true|false`: a fix-and-propagate walk whose column contradicts at both
 //!   values backtracks to the latest fixing with a value untried, instead of ending. Default
 //!   `on` with presolve (ADR 0142, presolve runs by default with fix-and-propagate
 //!   backtracking); `stats.fixprop_backtracks` counts them.
-//! - `mip.fix_propagate.repair=true|false`: a fix-and-propagate walk first repairs a fixing that contradicts,
+//! - `mip.heuristics.fix_propagate.repair=true|false`: a fix-and-propagate walk first repairs a fixing that contradicts,
 //!   shifting the columns already fixed until every row holds, before it undoes the fixing
 //!   (fix-propagate-repair). Default `off`; `stats.fixprop_repairs` and `stats.fixprop_repaired`
 //!   count the walks and their successes.
-//! - `mip.fix_propagate.before_cuts=true|false`: walk fix-and-propagate from the root LP's own point, before the
+//! - `mip.heuristics.fix_propagate.before_cuts=true|false`: walk fix-and-propagate from the root LP's own point, before the
 //!   root cut loop and before the root is branched, instead of from the cut loop's point after the
 //!   root is processed. Default `off`.
-//! - `mip.fix_propagate.flips=N`: each fix-and-propagate walk's budget of undone contradictions, retries
+//! - `mip.heuristics.fix_propagate.flips=N`: each fix-and-propagate walk's budget of undone contradictions, retries
 //!   and backtracks together (default 64, provisional).
 //! - `mip.cuts.root.enabled=true|false`: run the root separation loop before branching — single-row c-MIR
 //!   cuts (Marchand & Wolsey 2001) from the original rows and Gomory mixed-integer cuts (Gomory
@@ -270,7 +270,7 @@
 //!   of the original rows, continuous variables complemented at their variable bounds where those
 //!   are nearer (Marchand & Wolsey 2001). Default `on` (ADR 0143, the root cut loop runs by
 //!   default); `stats.root_cuts_agg` counts them.
-//! - `mip.cuts.cover=true|false`: with `mip.cuts.root.enabled`, also derive the lifted cover cut of every base
+//! - `mip.cuts.cmir.cover.enabled=true|false`: with `mip.cuts.root.enabled`, also derive the lifted cover cut of every base
 //!   row c-MIR derives from, as a candidate beside the c-MIR cut: a knapsack cover lifted
 //!   sequence-independently (Gu, Nemhauser and Savelsbergh 2000) or the lifted flow cover of
 //!   Louveaux and Wolsey (2003); never in the closed-root shape. Default `on` (ADR 0211, lifted
@@ -278,10 +278,10 @@
 //! - `mip.cuts.cmir.flips=true|false`: single-row c-MIR runs the complementation step, moving an
 //!   integer column to its other bound when that raises the cut's efficacy
 //!   ([`Options::cmir_flips`]). Default `false`.
-//! - `mip.cuts.cover_compete=true|false`: with `mip.cuts.cover`, each base row gives one cut, the
+//! - `mip.cuts.cmir.cover.compete=true|false`: with `mip.cuts.cmir.cover.enabled`, each base row gives one cut, the
 //!   more efficacious of its cover and its c-MIR cut; otherwise the cover joins beside the c-MIR
 //!   cut. Default `false`.
-//! - `mip.cuts.cover_choice=value|knapsack`: with `mip.cuts.cover`, how a base row's cover is
+//! - `mip.cuts.cmir.cover.choice=value|knapsack`: with `mip.cuts.cmir.cover.enabled`, how a base row's cover is
 //!   chosen. `value` (default) takes items at their upper bound first, then by their contribution
 //!   to the row's activity; `knapsack` takes them by `(1 − v)/a`, least first, the greedy solution
 //!   of the knapsack relaxation for the most violated cover (Crowder, Johnson and Padberg 1983).
@@ -316,19 +316,19 @@
 //!   and a tenth of its integral support to its efficacy (Achterberg 2007; Wesselmann and Suhl
 //!   2012), and drops a candidate more than 0.5 parallel to an accepted cut when it scores within
 //!   90% of the best, more than 0.1 otherwise. The closed-root shape ranks by efficacy.
-//! - `mip.cuts.clique=true|false`: with `mip.cuts.root.enabled`, build the model's clique table — cliques of
+//! - `mip.cuts.clique.enabled=true|false`: with `mip.cuts.root.enabled`, build the model's clique table — cliques of
 //!   binary literals from its set-packing, set-partitioning, two-literal and implication rows,
 //!   merged into larger ones (Achterberg, Bixby, Gu, Rothberg & Weninger 2020), and with
 //!   `mip.probing.mode=true` the pairs of literals probing proves conflicting — and separate clique cuts
 //!   over it. Default `off`; `stats.root_cuts_clique` counts the cuts and
 //!   `stats.clique_table` describes the table.
-//! - `mip.cuts.zero_half=true|false`: with `mip.cuts.root.enabled`, also separate zero-half cuts from
+//! - `mip.cuts.zero_half.enabled=true|false`: with `mip.cuts.root.enabled`, also separate zero-half cuts from
 //!   combinations of the relaxation's rows (Caprara & Fischetti 1996; separated as Koster,
 //!   Zymolka & Kutschka 2009). Default `off`; `stats.root_cuts_zerohalf` counts them.
 //! - `mip.cuts.cmir.f0_max=F`: with `mip.cuts.root.enabled`, the largest `f0` (the fractional part of the scaled
 //!   right-hand side) a c-MIR cut may have, in `(0.5, 1)`. Default `0.999` (ADR 0143, the root cut
 //!   loop runs by default); GMI keeps its own window.
-//! - `mip.search.node_handle=true|false`: solve each racer's node LPs on one persistent warm-start handle
+//! - `mip.lp.node.handle=true|false`: solve each racer's node LPs on one persistent warm-start handle
 //!   (ADR 0079 (the persistent warm-start handle moves its parts through the solver, and keys the
 //!   fast path on the basis statement)) — a plunged child re-solves on its parent's
 //!   factorization instead of a rebuilt, cold-factorized one. Default `on` (ADR 0140, the node
@@ -357,40 +357,40 @@
 //!   long is shortened to the columns whose bounds its node changed, every other column moved to
 //!   the right-hand side at its global bound, and refused only when still too long
 //!   ([`Options::conflict_shorten`]). Default `off`.
-//! - `mip.search.restart.enabled=true|false`: after the root's cut loop and heuristics, with an incumbent, fix columns
+//! - `mip.restart.enabled=true|false`: after the root's cut loop and heuristics, with an incumbent, fix columns
 //!   from the root LP's reduced costs and the rows; when the fixings fix at least the restart
 //!   share of the free integer columns, start the search over on that model presolved again,
 //!   keeping the incumbent and the root's cuts, at most eight times. Default `off` until the MILP
 //!   gate decides; `stats.restarts` and `stats.restart_fixed` report it.
-//! - `mip.heuristic_queue.enabled=true|false`: costly heuristics stop blocking the race. Inline heuristics
+//! - `mip.heuristics.queue.mode=beside|before`: costly heuristics stop blocking the race. Inline heuristics
 //!   (fix-and-propagate) still run on the lead after the root's cut loop; the deferred ones (the
 //!   pump, the dive, the sub-MIP) move to a worker on one racer's thread, which runs them from the
 //!   root's point and runs the sub-MIP from each node point the racers promote while the queue is
 //!   empty. Default `on` (ADR 0194, the heuristics queue runs on a worker thread by default);
 //!   `stats.heur_jobs` counts the points the worker took.
-//! - `mip.heuristic_queue.one_racer=true|false`: with one racer, the racer runs the heuristics worker's work
+//! - `mip.heuristics.queue.one_racer=true|false`: with one racer, the racer runs the heuristics worker's work
 //!   itself between nodes, with no queue ([`Options::heur_one_racer`]). Default `on`.
-//! - `mip.heuristic_queue.time=thread|idle`: with `mip.heuristic_queue.enabled=true`, where the queue's work gets its time.
+//! - `mip.heuristics.queue.time=thread|idle`: with `mip.heuristics.queue.mode=beside`, where the queue's work gets its time.
 //!   `thread` (the default) gives the worker one racer's thread; `idle` keeps every racer
 //!   searching, and a racer that waits for a node no other racer can spare runs the queued point
 //!   instead, one point at a time (the root's point always).
-//! - `mip.search.restart.share=F`: with `mip.search.restart.enabled=true`, the share of the root's free integer columns the
+//! - `mip.restart.min_fixed_share=F`: with `mip.restart.enabled=true`, the share of the root's free integer columns the
 //!   root fixings must fix, in `(0, 1]`. Default `0.2`, provisional.
-//! - `mip.search.restart.late=always|flat|never`: when the root restart may fire once the tree has
+//! - `mip.restart.late=always|flat|never`: when the root restart may fire once the tree has
 //!   run for longer than its root took ([`Options::restart_late`]): at every better incumbent,
 //!   only while the tree has not moved the bound above its root's, or never. Default `always`.
-//! - `mip.search.restart.min_reduction=F`: the share of its free integer columns a restart must
+//! - `mip.restart.min_reduction=F`: the share of its free integer columns a restart must
 //!   remove for the search it starts to restart on root fixings again
 //!   ([`Options::restart_min_reduction`]). Default `0`.
-//! - `mip.search.restart.reference=true|false`: a restarted search carries the incumbent as a
+//! - `mip.restart.reference=true|false`: a restarted search carries the incumbent as a
 //!   point of its own model, for the neighbourhoods its heuristics centre on the incumbent
 //!   ([`Options::restart_reference`]). Default `off`. `stats.sub_mip_carried` counts the
 //!   sub-MIPs centred on it.
-//! - `mip.search.node_lp.dse_reopt_per_row_below=M`: route the DSE recompute of node **re-solves** to the per-row
+//! - `mip.lp.node.dse_per_row_below=M`: route the DSE recompute of node **re-solves** to the per-row
 //!   kernel when the model has fewer than `M` rows (the batched pass's fixed setup never amortizes
 //!   on tiny warm solves). Default off — the batched default applies everywhere. Read the effect
 //!   off `stats.lp_dse_batched_recomputes` (pinned to the root solve's share when the bar fires).
-//! - `mip.search.node_lp.primal_ratio_test=standard|harris`: the ratio test of the primal that
+//! - `mip.lp.node.primal_ratio_test=standard|harris`: the ratio test of the primal that
 //!   cleans up after the dual, in every LP the search solves. `harris` (default) takes the
 //!   largest pivot among the rows that block within the feasibility tolerance of the first;
 //!   `standard` takes the exact minimum ratio.
@@ -448,15 +448,15 @@
 //! - `mip.probing.both_orders=true|false`: when probing races the root, a second helper probes in the
 //!   other order and publishes only a result that restarts the search
 //!   ([`Options::probing_both_orders`]). Default `on`.
-//! - `mip.probing.after_restart=true|false`: a search restarted on a racing probe's result races
+//! - `mip.restart.probe_again=true|false`: a search restarted on a racing probe's result races
 //!   the probes again at its own root and may restart again on what they find
 //!   ([`Options::probing_after_restart`]). Default `off`.
-//! - `mip.root_ipm_head_start=SECS`: in the raced root LP, the interior-point method starts only
+//! - `mip.lp.root.ipm_head_start=SECS`: in the raced root LP, the interior-point method starts only
 //!   once the root LP has run this long ([`Options::root_ipm_head_start`]). Default `1`; `0`
 //!   starts it with the dual simplex, `inf` never starts it.
 //! - `mip.probing.root_lp_yields=true|false`: stop the lead's root LP once probing that races it has a result
 //!   that restarts the search ([`Options::root_lp_yields`]). Default `on`.
-//! - `mip.probing.restart_share=F`: the share of the free integer columns probing that races the root must
+//! - `mip.restart.min_fixed_share=F`: the share of the free integer columns probing that races the root must
 //!   fix for the search to restart on its bounds, in `(0, 1]`
 //!   ([`Options::probing_restart_share`]). Default `0.2`, provisional.
 //! - `mip.presolve.dual_aggregation=true|false`: after presolve, set binaries that a dual argument lets follow a
@@ -475,27 +475,27 @@
 //!   share. Default `off`.
 //!   `stats.implied_aggregated`, `stats.implied_coefficients`, `stats.implied_rows`,
 //!   `stats.implied_lifted` and `stats.implied_rounds` report it.
-//! - `mip.presolve.symmetry=true|false`: before the search, find the model's symmetries and add Schreier–Sims
+//! - `mip.presolve.symmetry.enabled=true|false`: before the search, find the model's symmetries and add Schreier–Sims
 //!   cuts ([`crate::mip::symmetry`]; Liberti & Ostrowski 2014, Salvagnin 2018), fixing to 0 a member a
 //!   row forbids at 1 together with its leader. The optimum value does not change; which optimal
 //!   point is returned may. Default `on`. `stats.symmetry_*` report
 //!   the generators found, the columns they move, the leaders, cuts and fixings, and the seconds
 //!   spent.
-//! - `mip.presolve.symmetry_orbitopes=true|false`: with `mip.presolve.symmetry=true`, generators that swap a matrix's
+//! - `mip.presolve.symmetry.orbitopes=true|false`: with `mip.presolve.symmetry.enabled=true`, generators that swap a matrix's
 //!   columns whole form a full orbitope, whose packing rows are kept sorted by orbitopal fixing
 //!   at the nodes in place of Schreier–Sims cuts ([`Options::symmetry_orbitopes`]), unless the
 //!   component's own chain fixes more columns, in which case the chain keeps the component
 //!   (`stats.symmetry_orbitopes_passed` counts those). The heuristics search the model with the
 //!   sorted order's triangle of zeros fixed; the root's relaxation does not carry it. Needs node
 //!   propagation (`mip.presolve.propagation`). Default `on`.
-//! - `mip.presolve.symmetry_lexred=off|static|dynamic`: with `mip.presolve.symmetry=true`, the
+//! - `mip.presolve.symmetry.lexred=off|static|dynamic`: with `mip.presolve.symmetry.enabled=true`, the
 //!   generators no orbitope takes are handled by lexicographic reduction at the nodes
 //!   ([`crate::mip::lexred`]) instead of Schreier–Sims cuts, compared in the permutation's
 //!   column order or in the order the path branched ([`Options::symmetry_lexred`]). Default `off`.
 //!   `stats.symmetry_lexred` counts the permutations handed to it and
 //!   `stats.lexred_tightenings` the bounds it moved at the nodes.
 //!
-//! - `mip.presolve.symmetry_orbital=true|false`: with `mip.presolve.symmetry=true`, the
+//! - `mip.presolve.symmetry.orbital=true|false`: with `mip.presolve.symmetry.enabled=true`, the
 //!   generators no orbitope takes may be handled by orbital fixing at the nodes
 //!   ([`crate::mip::orbital`]; Ostrowski et al. 2011) in place of the Schreier–Sims chain: every
 //!   orbit of the stabiliser of the path's 1-branchings that holds a 0-branching is fixed to 0.
@@ -510,7 +510,7 @@
 //!   `stats.symmetry_orbital` the generators handed to the nodes (0 when the chain was kept),
 //!   `stats.orbital_fixings` the columns fixed at the nodes and `stats.orbital_prunes` the
 //!   nodes proved empty.
-//! - `mip.presolve.symmetry_leaders_not_binary=true|false`: with `mip.presolve.symmetry=true`,
+//! - `mip.presolve.symmetry.leaders_not_binary=true|false`: with `mip.presolve.symmetry.enabled=true`,
 //!   generators that move a column that is not binary (the swaps of interchangeable blocks that
 //!   each carry a continuous column) get a Schreier–Sims chain whose leaders are those columns,
 //!   the same approach as SCIP's default leader rule: the cuts order them, no binary is cut, and
@@ -530,15 +530,16 @@
 //!   one wins. A flag that a setting replaced is refused with the setting named
 //!   ([`former_flag_hint`](crate::mip::cli::flags::former_flag_hint)). A settings file's `[lp]`
 //!   table is `einheit lp`'s and is left alone.
-//!   Its strategies select the search's components by name from the plugin
-//!   registry — `mip.branching.use`, `mip.heuristics.use`, `mip.cuts.separators.use`,
-//!   `mip.lazy.use`, `observers.use`, `controllers.use` — and a component's settings sit under
+//!   Its strategies select the search's components from the plugin registry: the branching rule
+//!   by name (`mip.branching.use`), the heuristics, separators and lazy-constraint checks one
+//!   switch each (`mip.heuristics.<name>.enabled`, `mip.cuts.<name>.enabled`, and
+//!   `mip.lazy.<plugin>.<item>.enabled` for a plugin's item), and the observers and controllers by
+//!   list (`observers.use`, `controllers.use`). A component's settings sit beside its switch, under
 //!   its strategy at its name (`mip.branching.reliability.chain=true`,
 //!   `mip.lazy.<plugin>.<item>.<key>=…`). `--plugin` (and `plugins.path`, after
 //!   `EINHEIT_PLUGIN_PATH`) loads plugin libraries, or every library in a directory. A name the
 //!   registry does not know, a setting it does not declare, and a setting of a component its strategy
-//!   does not select are refused before the model is read. A strategy that is set decides over the
-//!   value settings that switch its components (`mip.pump.enabled`, `mip.cuts.clique`, …). A solve that used a plugin's rows or points
+//!   does not select are refused before the model is read. A solve that used a plugin's rows or points
 //!   prints `plugins.contributed=` with each `<plugin>.<item>@<version>`, and
 //!   `plugins.trusted=` with the separators whose rows it took on trust.
 //!
@@ -548,9 +549,9 @@
 //!
 //! `einheit` runs this parser ([`run_with`](crate::mip::cli::run_with) with
 //! [`Entry::EINHEIT`](crate::mip::cli::Entry::EINHEIT)), which prints the preview notice unless
-//! `mip.preview_notice = false`.
-// - `mip.pump.enabled=true|false`: run the root feasibility pump when the root LP is fractional and no
-//   incumbent exists — the no-incumbent breaker (an early verified incumbent turns pruning on).
+//! `cli.preview_notice = false`.
+// - `mip.heuristics.<pump>.enabled=true|false`: run a root feasibility pump when the root LP is
+//   fractional and no incumbent exists — the no-incumbent breaker (an early verified incumbent turns pruning on).
 //   Default off (lever-promotion protocol); a pump incumbent is verified on the original model
 //   like any other. `--stats` reports `stats.heur_incumbents` / `stats.fp_pumps`.
 //
@@ -562,20 +563,20 @@
 //   candidates by the product rule, with no strong branching. `most-fractional` is the
 //   stateless baseline arm.
 //
-// - `mip.dive=true`: enable the inline rounding-dive primal heuristic (default OFF — the carry
+// - `mip.heuristics.dive.enabled=true`: enable the inline rounding-dive primal heuristic (default OFF — the carry
 //   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
 //   LP solves it spent — the non-vacuity observable.
 //
-// - `mip.search.restart.share=F`: with `mip.search.restart.enabled=true`, the share of the root's free integer columns the
+// - `mip.restart.min_fixed_share=F`: with `mip.restart.enabled=true`, the share of the root's free integer columns the
 //   root fixings must fix, in `(0, 1]`. Default `0.2`, provisional until the lever's gate.
 //
-// - `mip.search.node_lp.dse_reopt_per_row_below=M`: route the DSE recompute of node **re-solves** to the
+// - `mip.lp.node.dse_per_row_below=M`: route the DSE recompute of node **re-solves** to the
 //   per-row carry kernel when the model has fewer than `M` rows (the batched pass's fixed setup
 //   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
 //   everywhere until the MILP per-lever gate says otherwise. Non-vacuity reads off
 //   `stats.lp_dse_batched_recomputes` (pinned to the root solve's share when the bar fires).
 //
-// - `mip.search.node_lp.primal_ratio_test=standard|harris`: the ratio test of the primal that cleans up
+// - `mip.lp.node.primal_ratio_test=standard|harris`: the ratio test of the primal that cleans up
 //   after the dual, in every LP the search solves. Default `harris`; `standard` is the exact
 //   minimum ratio, the default before.
 
@@ -601,7 +602,7 @@ pub struct Entry {
     pub program: &'static str,
     /// The command the usage line names (`einheit mip`).
     pub command: &'static str,
-    /// The line printed on stderr before the solve, unless `mip.preview_notice = false`.
+    /// The line printed on stderr before the solve, unless `cli.preview_notice = false`.
     pub preview_notice: Option<&'static str>,
     /// Whether the `fancy` HUD is drawn in colour. `einheit` sets it from `--color` and the
     /// terminal; the cursor movement that redraws the HUD does not depend on it.

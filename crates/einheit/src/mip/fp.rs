@@ -146,19 +146,19 @@ impl PumpVariant {
         Self::ALL.into_iter().find(|l| l.name() == name)
     }
 
-    /// The pumps' items in `mip.heuristics.use`, in declaration order: `pump` for the classic
-    /// one, `pump-<name>` for the others.
+    /// The pumps' names as components of `mip.heuristics`, in declaration order: `pump` for the
+    /// classic one, `pump_<name>` for the others.
     pub const ITEMS: [&'static str; 7] = [
         "pump",
-        "pump-dp2",
-        "pump-dp3",
-        "pump-dp4",
-        "pump-exp",
-        "pump-penalty-add",
-        "pump-penalty-mul",
+        "pump_dp2",
+        "pump_dp3",
+        "pump_dp4",
+        "pump_exp",
+        "pump_penalty_add",
+        "pump_penalty_mul",
     ];
 
-    /// The variant's item in `mip.heuristics.use`.
+    /// The variant's name as a component of `mip.heuristics`.
     #[must_use]
     pub fn item(self) -> &'static str {
         Self::ITEMS[self as usize]
@@ -175,7 +175,8 @@ impl PumpVariant {
         }
     }
 
-    /// The variant a `mip.heuristics.use` item names, or `None` for an item that is no pump.
+    /// The variant a pump's name as a component of `mip.heuristics` names, or `None` for a name
+    /// that is no pump.
     #[must_use]
     pub fn from_item(item: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|l| l.item() == item)
@@ -238,9 +239,9 @@ impl PumpRounding {
     }
 }
 
-/// One pump of the search: which pump, how it rounds, and its budget in pump LPs. Each pump
-/// item in `mip.heuristics.use` is one, with its `rounding` and `rounds` settings under
-/// `mip.heuristics.<item>`.
+/// One pump of the search: which pump, how it rounds, and its budget in pump LPs. Each pump switched
+/// on with `mip.heuristics.<pump>.enabled` is one, with its `rounding` and `rounds` settings beside
+/// its switch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PumpConfig {
     /// Which pump runs.

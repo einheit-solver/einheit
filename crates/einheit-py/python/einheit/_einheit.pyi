@@ -388,10 +388,10 @@ def solve(
             one, the search is the same run to run.
         brancher: MIP: the branching rule by name, einheit's own (``"reliability"``, the
             default, ``"pseudocost"``, ``"most-fractional"``) or a plugin's.
-        heuristics: MIP: the primal heuristics by name (``"fix-propagate"``, ``"pump"``,
-            ``"dive"``, ``"sub-mip"``, or a plugin's).
+        heuristics: MIP: the primal heuristics by name (``"fix_propagate"``, ``"pump"``,
+            ``"dive"``, ``"sub_mip"``, or a plugin's).
         separators: MIP: the root cut loop's separators by name (``"cmir"``,
-            ``"aggregation"``, ``"gmi"``, ``"indicator"``, ``"clique"``, ``"zero-half"``, or a
+            ``"aggregation"``, ``"gmi"``, ``"indicator"``, ``"clique"``, ``"zero_half"``, or a
             plugin's).
         lazy: MIP: lazy-constraint checks by name, a plugin's.
 

@@ -39,7 +39,7 @@ filter and the tail-off rule keep that in check.
 
 ## Options
 
-### `cut_gmi` <B k="carry">true</B> · `mip.cuts.separators.use` (`gmi`)
+### `cut_gmi` <B k="carry">true</B> · `mip.cuts.gmi.enabled=true|false`
 
 Run the GMI separator. On the command line, leave `gmi` out of the separator list to turn it off.
 The constants above are not options.
@@ -50,7 +50,7 @@ The constants above are not options.
   <TabItem label="CLI">
     ```console
     # The default separators without GMI.
-    $ einheit mip model.mps --set mip.cuts.separators.use=cmir,aggregation
+    $ einheit mip model.mps --set mip.cuts.gmi.enabled=false
     ```
   </TabItem>
   <TabItem label="Rust">

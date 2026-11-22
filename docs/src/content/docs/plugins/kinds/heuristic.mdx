@@ -28,7 +28,7 @@ The heuristic declares when it runs, when it is added to its plugin:
 
 - **At the root**: **inline**, on the first racer after the root cut loop and before the tree
   starts; **deferred**, on the heuristics queue beside the racers when the queue is on (the
-  default), and inline with `mip.heuristic_queue.enabled=false` or one racer; or **never**.
+  default), and inline with `mip.heuristics.queue.mode=before` or one racer; or **never**.
 - **In the tree**: at every `node_every`-th node each racer solves, from the node's LP point. `0`
   means never.
 
@@ -92,13 +92,15 @@ When one of its points becomes the search's best point, the result names the heu
 
 | Where | How |
 | --- | --- |
-| Command line | `--set mip.heuristics.use=<plugin>.<item>,<plugin>.<item>` |
-| Settings file | `[mip.heuristics]` `use = ["<plugin>.<item>"]` |
+| Command line | `--set mip.heuristics.<plugin>.<item>.enabled=true` |
+| Settings file | `[mip.heuristics."<plugin>.<item>"]` `enabled = true` |
 | Python | `einheit.solve(lp, heuristics=["<plugin>.<item>"])` |
 | Rust | `mip::Options::heuristics`, from `einheit::mip::plugin::heuristic(&registry, "<plugin>.<item>")` |
 
-The list replaces the default, `["fix-propagate", "pump-dp4"]`. To keep fix-and-propagate and the pump, list them beside
-the plugin's heuristic. The item's own settings sit under `mip.heuristics.<plugin>.<item>.<key>`. With
+The plugin's heuristic runs beside einheit's own, `fix_propagate` and `pump_dp4` by default; turn
+those off with their own switches to run it alone. Python and Rust take a list that replaces the
+default set. The item's own settings sit beside its switch, under
+`mip.heuristics.<plugin>.<item>.<key>`. With
 only branchers and heuristics selected, presolve stays on, and the heuristic sees the presolved
 model; see [MIP plugins](/plugins/mip/#the-model-a-plugin-sees).
 
@@ -114,16 +116,18 @@ There is no C++ example: `einheit/plugin.hpp` covers the four LP kinds only.
 <Tabs syncKey="plugin-language">
 <TabItem label="Rust">
 <Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/heuristic.rs" />
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false \\
     --set plugins.path=target/debug/libeinheit_example_plugin.so \\
-    --set mip.heuristics.use=einheit-example-plugin.round-down
+    --set mip.heuristics.fix_propagate.enabled=false --set mip.heuristics.pump_dp4.enabled=false \\
+    --set mip.heuristics.einheit-example-plugin.round-down.enabled=true
 ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
 <Code code={c} lang="c" title="crates/einheit-plugin-sdk/examples/c-mip/heuristic.c" />
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
-    --set mip.heuristics.use=c-mip.round-down
+    --set mip.heuristics.fix_propagate.enabled=false --set mip.heuristics.pump_dp4.enabled=false \\
+    --set mip.heuristics.c-mip.round-down.enabled=true
 ${cOut}`} />
 </TabItem>
 </Tabs>

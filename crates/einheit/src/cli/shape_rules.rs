@@ -35,25 +35,9 @@ const COUPLING: [&str; 12] = [
     "under `mip.",
 ];
 
-/// The breaks of the shape rules the tree still has, as `rule: what`. The reshaping of the tree
-/// removes them; nothing is added here.
-const ALLOWED: &[&str] = &[
-    "coupling: mip.closed_root.stall_rounds",
-    "coupling: mip.cuts.node.age",
-    "coupling: mip.cuts.node.backoff",
-    "coupling: mip.cuts.node.rounds",
-    "coupling: mip.cuts.node.rows",
-    "coupling: mip.cuts.root.stall_rounds",
-    "coupling: mip.presolve.symmetry_leaders_not_binary",
-    "coupling: mip.presolve.symmetry_lexred",
-    "coupling: mip.presolve.symmetry_orbital",
-    "coupling: mip.presolve.symmetry_orbitopes",
-    "prefix: mip.cuts.cover_*",
-    "prefix: mip.cuts.root.run_*",
-    "prefix: mip.heuristic_queue.pool_*",
-    "prefix: mip.memory.spill_*",
-    "prefix: mip.presolve.symmetry_*",
-];
+/// The breaks of the shape rules the tree still has, as `rule: what`. The tree has none; nothing is
+/// added here.
+const ALLOWED: &[&str] = &[];
 
 /// Every setting key with its description and whether it states a default.
 fn settings() -> Vec<(&'static str, &'static str, bool)> {

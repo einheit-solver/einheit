@@ -78,9 +78,9 @@ its parts:
 | Argument | Selects | As |
 | --- | --- | --- |
 | `brancher` | the branching rule; one name | `mip.branching.use` |
-| `heuristics` | the primal heuristics; a list | `mip.heuristics.use` |
-| `separators` | the cut separators; a list | `mip.cuts.separators.use` |
-| `lazy` | the lazy-constraint checks; a list | `mip.lazy.use` |
+| `heuristics` | the primal heuristics; a list that replaces the default set | the `mip.heuristics.<name>.enabled` switches |
+| `separators` | the cut separators; a list that replaces the default set | the `mip.cuts.<name>.enabled` switches |
+| `lazy` | the lazy-constraint checks; a list | the `mip.lazy.<plugin>.<item>.enabled` switches |
 
 ```python
 sol = einheit.solve(lp, lazy=["tsp.subtours"], racers=1)

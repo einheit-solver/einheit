@@ -59,10 +59,10 @@ einheit: MILP is a preview — interfaces and defaults may change.
 ```
 
 The line never appears on stdout, so it does not affect scripts that read the result. To turn it
-off, set `mip.preview_notice` to `false`:
+off, set `cli.preview_notice` to `false`:
 
 ```console
-$ einheit mip model.mps --set mip.preview_notice=false
+$ einheit mip model.mps --set cli.preview_notice=false
 ```
 
 or in a settings file passed with `--config`:
@@ -106,9 +106,9 @@ enabled = false
 ```
 
 A setting that switches something on or off takes `true` or `false`; `on` and `off` work as well.
-Settings apply from left to right, so the later one wins. The [strategies](/cli/config/#the-tree) are
-the exception: a strategy that is set decides over the settings that switch its components, wherever
-they stand. Plugins are described in [MIP plugins](/plugins/mip/).
+Settings apply from left to right, so the later one wins, the switches that select heuristics and
+separators included ([selecting components](/cli/config/#selecting-components)). Plugins are
+described in [MIP plugins](/plugins/mip/).
 
 Earlier releases took each search setting as a flag, such as `--root-cuts off`. `einheit`
 refuses those flags and names the setting to use:
@@ -135,17 +135,17 @@ $ einheit mip model.mps --time-limit 60 --mip-gap 0.01
 $ einheit mip model.mps --racers 1
 
 # The statistics and the best point, without the preview notice.
-$ einheit mip model.mps --stats --solution --set mip.preview_notice=false
+$ einheit mip model.mps --stats --solution --set cli.preview_notice=false
 
 # Save the best point, also when the time limit or Ctrl-C stops the search.
 $ einheit model.mps --time-limit 600 --solution-file model.sol
 
 # Turn on the techniques that are off by default.
-$ einheit mip model.mps --set mip.cuts.clique=true --set mip.cuts.zero_half=true --set mip.sub_mip.enabled=true
+$ einheit mip model.mps --set mip.cuts.clique.enabled=true --set mip.cuts.zero_half.enabled=true --set mip.heuristics.sub_mip.enabled=true
 
 # Settings from a file that also holds `einheit lp`'s settings.
 $ einheit mip model.mps -c tuned.toml
 
 # Pseudocost branching with one table per racer.
-$ einheit mip model.mps --set mip.branching.use=pseudocost --set mip.branching.pseudocost.table=racer
+$ einheit mip model.mps --set mip.branching.use=pseudocost --set mip.branching.table=racer
 ```

@@ -72,7 +72,7 @@ fn the_library_default_walks_the_commands_tree() {
             "--set",
             "mip.racers=1",
             "--set",
-            "mip.root_lp=dual",
+            "mip.lp.root.use=dual",
             "--stats",
         ])
         .output()

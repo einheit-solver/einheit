@@ -141,10 +141,10 @@ let opts = mip::Options {
 | `propagation: bool` | `true` | `mip.presolve.propagation` |
 | `reduced_cost_fixing: bool` | `true` | `mip.search.reduced_cost_fixing` |
 | `conflict_analysis: bool` | `false` | `mip.search.conflict.enabled` |
-| `fix_propagate: bool` | `true` | `mip.fix_propagate.enabled` |
-| `symmetry: bool` | `true` | `mip.presolve.symmetry` |
+| `fix_propagate: bool` | `true` | `mip.heuristics.fix_propagate.enabled` |
+| `symmetry: bool` | `true` | `mip.presolve.symmetry.enabled` |
 | `callbacks` | none | `observers.use`, `controllers.use` |
-| `heuristics`, `separators`, `lazy` | empty | plugin items of `mip.heuristics.use`, `mip.cuts.separators.use`, `mip.lazy.use` |
+| `heuristics`, `separators`, `lazy` | empty | plugin items switched on with `mip.heuristics.<plugin>.<item>.enabled`, `mip.cuts.<plugin>.<item>.enabled`, `mip.lazy.<plugin>.<item>.enabled` |
 
 [Every option at a glance](/milp/options/) lists every field with its default and its
 command-line option, and the [API reference](/api/rust/) documents each one.

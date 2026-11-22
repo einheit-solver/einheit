@@ -40,7 +40,7 @@ The command line, the Python bindings, `einheit::solve` and `einheit::mip::solve
 `einheit::mip::Options`, for example to `BranchingRule::builtin("most-fractional", &[])`. A
 [plugin](/plugins/kinds/brancher/) can provide another rule.
 
-### `table` <B k="carry">fleet</B> · `mip.branching.reliability.table=fleet|racer`
+### `table` <B k="carry">fleet</B> · `mip.branching.table=fleet|racer`
 
 The two learning rules keep their pseudocosts in a table:
 
@@ -49,7 +49,7 @@ The two learning rules keep their pseudocosts in a table:
 - **`racer`**: one table per racer, copied when the racers start. Each racer then learns on its
   own.
 
-The setting is `mip.branching.reliability.table` or `mip.branching.pseudocost.table`. In the Rust
+The setting is `mip.branching.table` or `mip.branching.table`. In the Rust
 library, pass it to `BranchingRule::builtin` as `("table", "fleet")` or `("table", "racer")`.
 
 ## Which child is solved first
@@ -64,7 +64,7 @@ one side empty, the racer continues into the other. See
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --set mip.branching.use=pseudocost --set mip.branching.reliability.table=racer
+    $ einheit mip model.mps --set mip.branching.use=pseudocost --set mip.branching.table=racer
     ```
   </TabItem>
   <TabItem label="Rust">

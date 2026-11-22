@@ -371,7 +371,7 @@ What each status claims:
 `--solution` prints the best point, one `sol.<name>=<value>` line per column, named as in the
 model:
 
-<Code code={`$ einheit knapsack.lp --solution --set mip.preview_notice=false\n${withSolution}`} lang="console" />
+<Code code={`$ einheit knapsack.lp --solution --set cli.preview_notice=false\n${withSolution}`} lang="console" />
 
 The values are over the original model's columns, whatever presolve removed. A search stopped by a
 limit prints the best point it has.
