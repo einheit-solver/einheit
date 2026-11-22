@@ -713,6 +713,40 @@ fn cutting_stock(stock: f64, widths: &[f64], demands: &[f64], rolls: usize) -> M
     lp
 }
 
+/// Bin packing in its assignment form: `bins` identical bins of capacity `cap`, a binary per bin
+/// and a binary per item and bin, a capacity row per bin and an assignment equality per item,
+/// minimizing the bins used. Its root LP's bound is the total weight over the capacity, and the
+/// first round of cuts at the root leaves it there on most draws.
+fn bin_packing(weights: &[f64], cap: f64, bins: usize) -> Model {
+    let mut b = ModelBuilder::new();
+    let used: Vec<_> = (0..bins)
+        .map(|r| b.add_var(format!("y{r}"), 1.0, 0.0, 1.0))
+        .collect();
+    let put: Vec<Vec<_>> = (0..bins)
+        .map(|r| {
+            (0..weights.len())
+                .map(|i| b.add_var(format!("x{r}_{i}"), 0.0, 0.0, 1.0))
+                .collect()
+        })
+        .collect();
+    for (r, row_vars) in put.iter().enumerate() {
+        let mut row: Vec<_> = row_vars
+            .iter()
+            .zip(weights)
+            .map(|(&v, &w)| (v, w))
+            .collect();
+        row.push((used[r], -cap));
+        b.add_constraint(format!("bin{r}"), &row, f64::NEG_INFINITY, 0.0);
+    }
+    for i in 0..weights.len() {
+        let row: Vec<_> = put.iter().map(|p| (p[i], 1.0)).collect();
+        b.add_constraint(format!("item{i}"), &row, 1.0, 1.0);
+    }
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; bins * (weights.len() + 1)];
+    lp
+}
+
 /// `x` is integral, inside every bound and row of the ORIGINAL model, and scores `objective`.
 fn assert_verifies(lp: &Model, x: &[f64], objective: f64) {
     assert_eq!(x.len(), lp.num_cols());
@@ -1725,6 +1759,64 @@ fn a_root_pool_handed_over_with_no_row_leaving_searches_as_the_carry() {
     );
 }
 
+/// Arm 8i: the closed-root loop that an unmoved first round lets in, run with a stall streak and a
+/// time floor ([`mip::Options::closed_root_unmoved_stall_rounds`],
+/// [`mip::Options::closed_root_floor_secs`]), proves the optimum the search without root cuts
+/// proves, at one racer and repeatedly at four, and the reported point verifies. On the battery
+/// the settings keep more closed loops than the shipped stops do on the same models.
+#[test]
+fn a_closed_root_loop_through_unmoved_rounds_proves_the_same_optimum() {
+    let opts = |racers, cuts, streak, floor| mip::Options {
+        racers,
+        root_cuts: cuts,
+        closed_root_unmoved_stall_rounds: streak,
+        closed_root_floor_secs: floor,
+        // The test compares optima and counts closed loops; the lone racer's sub-MIPs are not
+        // its subject.
+        heur_one_racer: false,
+        ..mip::Options::default()
+    };
+    let mut rng = Lcg(0x3114);
+    let mut models: Vec<Model> = (0..6)
+        .map(|_| {
+            let weights: Vec<f64> = (0..14).map(|_| rng.int(20, 90) as f64).collect();
+            let bins = (weights.iter().sum::<f64>() / 100.0).ceil() as usize + 2;
+            bin_packing(&weights, 100.0, bins)
+        })
+        .collect();
+    models.extend((0..6).map(|k| random_mip(&mut rng, 4 + k % 3, k % 2)));
+    let (mut kept_with, mut kept_without) = (0u64, 0u64);
+    for (k, lp) in models.iter().enumerate() {
+        let base = mip::solve(lp, &opts(1, false, 0, 0.0));
+        kept_without += u64::from(mip::solve(lp, &opts(1, true, 0, 0.0)).closed_root_loop);
+        for (racers, repeats) in [(1, 1), (4, 2)] {
+            for run in 0..repeats {
+                let on = mip::solve(lp, &opts(racers, true, 10, 1.0));
+                let what = format!("model {k}, {racers} racers, run {run}");
+                assert_eq!(on.status, base.status, "{what}");
+                if base.status != mip::Status::Optimal {
+                    continue;
+                }
+                assert!(
+                    (on.objective - base.objective).abs() <= 1e-9 * base.objective.abs().max(1.0),
+                    "{what}: {} with the streak and floor against {} without root cuts",
+                    on.objective,
+                    base.objective
+                );
+                assert_verifies(lp, &on.x, on.objective);
+                kept_with += u64::from(on.closed_root_loop);
+            }
+        }
+    }
+    // Five solves a model with the settings, one without.
+    eprintln!("closed loops kept: {kept_with} with the settings, {kept_without} without");
+    assert!(
+        kept_with > 5 * kept_without,
+        "the settings kept no more closed-root loops than the shipped stops ({kept_with} in five \
+         solves a model against {kept_without} in one)"
+    );
+}
+
 /// Arm 8e: a racer whose cut loops below the root add no row separates less and less often
 /// ([`mip::Options::node_cut_backoff`]). On the battery the search proves the optimum the search
 /// without root cuts proves, at one racer and repeatedly at four, and where loops add rows, rows
@@ -1805,6 +1897,10 @@ fn node_cuts_that_back_off_prove_the_same_optimum_and_run_fewer_loops() {
         closed_root: false,
         local_mip: false,
         feasibility_jump: false,
+        // The closed-root loop on its shipped stops (a streak of 1, no floor): with the default
+        // streak and floor this root differs, and so does the tree the rule is read on.
+        closed_root_unmoved_stall_rounds: 0,
+        closed_root_floor_secs: 0.0,
         ..opts(1, 1, backoff)
     };
     let plain = mip::solve(&rolls, &limited(false).with_brancher(plateau()));

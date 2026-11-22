@@ -5391,7 +5391,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             let share = self
                 .remaining()
                 .map_or(submip::TIME_CAP, |r| r * submip::CLOSED_ROOT_TIME_SHARE);
-            budget = share.min(submip::CLOSED_ROOT_EFFORT_LPS * root_lp_secs);
+            // The first-round path's floor ([`Options::closed_root_floor_secs`]), within the
+            // share.
+            let floor = if probe {
+                0.0
+            } else {
+                self.opts.closed_root_floor_secs
+            };
+            budget = share.min((submip::CLOSED_ROOT_EFFORT_LPS * root_lp_secs).max(floor));
         }
         let deadline = crate::lp::deadline::after(Instant::now(), budget);
         // The clique table of the model the root LP solved, with probing's conflicts when it
@@ -5411,8 +5418,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             gap_share: if closed { 0.0 } else { stops.gap_share },
             // A closed loop the capped trigger let in runs a streak of its own
             // ([`Options::closed_root_stall_rounds`]).
+            // On the first-round path, a streak of its own when one is set
+            // ([`Options::closed_root_unmoved_stall_rounds`]).
             stall_rounds: if probe {
                 self.opts.closed_root_stall_rounds
+            } else if closed && self.opts.closed_root_unmoved_stall_rounds > 0 {
+                self.opts.closed_root_unmoved_stall_rounds
             } else {
                 stops.stall_rounds
             },

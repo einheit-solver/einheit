@@ -891,6 +891,49 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Cuts,
+        help: "End the closed-root loop an unmoved first round let in once this many rounds in a \
+               row are stalled; `0` keeps the shipped loop's count.",
+        default: Some(|o| o.closed_root_unmoved_stall_rounds.to_string()),
+        setting: None,
+        key: Some("mip.closed_root.unmoved_stall_rounds"),
+        fields: &[field!(closed_root_unmoved_stall_rounds)],
+        apply: |p, v| {
+            p.opts.closed_root_unmoved_stall_rounds =
+                count("`mip.closed_root.unmoved_stall_rounds`", v)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "S",
+            needs: "seconds, at least 0",
+        },
+        group: Group::Cuts,
+        help: "The least time budget, in seconds, of the closed-root loop an unmoved first round \
+               let in, within its share of the time left.",
+        default: Some(|o| o.closed_root_floor_secs.to_string()),
+        setting: None,
+        key: Some("mip.closed_root.floor"),
+        fields: &[field!(closed_root_floor_secs)],
+        apply: |p, v| {
+            let s: f64 = count("`mip.closed_root.floor`", v)?;
+            if !(s >= 0.0 && s.is_finite()) {
+                return Err(format!(
+                    "`mip.closed_root.floor` must be at least 0, got {v}"
+                ));
+            }
+            p.opts.closed_root_floor_secs = s;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
         value: Value::Choice(&["open", "shipped"]),
         group: Group::Cuts,
         help: "How the restarted root's cut loop stops after a closed-root loop that \

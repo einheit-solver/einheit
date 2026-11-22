@@ -404,6 +404,19 @@ pub struct Options {
     /// moves. The closed loop on the first-round path keeps the shipped loop's count. Default
     /// `10`, the root's stall count in SCIP's separation loop; provisional, not fitted.
     pub closed_root_stall_rounds: u32,
+    /// The stalled rounds in a row that end the closed-root loop an unmoved first round let in
+    /// (the first-round path). `0` keeps the shipped loop's count, which ends it on its first
+    /// stalled round. On a root whose first rounds leave the bound where it is and later rounds
+    /// raise it (neos-911970), a streak lets the loop reach those rounds. Default **`10`**, the
+    /// root's stall count in SCIP's separation loop, on by default since
+    /// ADR 0268 (the closed-root loop cuts through unmoved rounds by default).
+    pub closed_root_unmoved_stall_rounds: u32,
+    /// The least wall budget, in seconds, of the closed-root loop an unmoved first round let in.
+    /// Its budget is [`submip::CLOSED_ROOT_EFFORT_LPS`] root-LP solve times within
+    /// [`submip::CLOSED_ROOT_TIME_SHARE`] of the time left, so a root whose LP takes milliseconds
+    /// gets milliseconds; this raises it, still within the share. Default **`10`** seconds, since
+    /// ADR 0268 (the closed-root loop cuts through unmoved rounds by default).
+    pub closed_root_floor_secs: f64,
     /// How the restarted root's cut loop stops when the search restarts in the closed shape
     /// after a closed-root loop that followed a shipped loop which had moved the bound
     /// ([`ClosedRootRestart`]). Only [`ClosedRootTrigger::Stalled`] and
@@ -1233,6 +1246,8 @@ impl Default for Options {
             closed_root_loop: true,
             closed_root_trigger: ClosedRootTrigger::FirstRound,
             closed_root_stall_rounds: 10,
+            closed_root_unmoved_stall_rounds: 10,
+            closed_root_floor_secs: 10.0,
             closed_root_restart: ClosedRootRestart::Shipped,
             cutoff_probing: true,
             fixprop_flips: fixprop::MAX_FLIPS,
@@ -1377,6 +1392,11 @@ impl std::fmt::Debug for Options {
             .field("closed_root_loop", &self.closed_root_loop)
             .field("closed_root_trigger", &self.closed_root_trigger)
             .field("closed_root_stall_rounds", &self.closed_root_stall_rounds)
+            .field(
+                "closed_root_unmoved_stall_rounds",
+                &self.closed_root_unmoved_stall_rounds,
+            )
+            .field("closed_root_floor_secs", &self.closed_root_floor_secs)
             .field("closed_root_restart", &self.closed_root_restart)
             .field("cutoff_probing", &self.cutoff_probing)
             .field("fixprop_flips", &self.fixprop_flips)

@@ -89,6 +89,11 @@ fn opts(racers: usize, lexred: Option<LexOrder>) -> mip::Options {
         // fixing on the root may hand the generators to it.
         symmetry_orbital: false,
         symmetry_lexred: lexred,
+        // The closed-root loop on its shipped stops (a streak of 1, no floor): with the default
+        // streak and floor its root differs, and the tree this test reads the reduction's
+        // tightenings on goes with it.
+        closed_root_unmoved_stall_rounds: 0,
+        closed_root_floor_secs: 0.0,
         ..mip::Options::default()
     }
 }
