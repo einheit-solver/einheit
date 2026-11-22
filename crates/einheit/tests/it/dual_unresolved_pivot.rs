@@ -108,10 +108,14 @@ fn without_the_refusal_the_pivot_reaches_the_update() {
     let _ = reoptimize(&lp, &warm, &opts);
 }
 
-/// Without the refusal the pivot is taken: a release build ends on a singular basis.
+/// Without the refusal a release build takes the pivot. The next pivot's cross-check then
+/// rebuilds the factorization, the rebuild is singular and repaired, and the choice the loop had
+/// made on the old basis is gone: its entry in the re-solved column was `3e-15`. The loop used to
+/// pivot on it anyway and end on a singular basis; it now drops the choice, chooses again on the
+/// repaired basis and proves the round infeasible.
 #[test]
 #[cfg(not(debug_assertions))]
-fn without_the_refusal_the_pivot_reaches_the_update() {
+fn without_the_refusal_a_choice_the_repair_outdated_is_made_again() {
     let (lp, basis, bounds) = round();
     let warm = WarmStart {
         basis: &basis,
@@ -122,11 +126,20 @@ fn without_the_refusal_the_pivot_reaches_the_update() {
     let sol = reoptimize(&lp, &warm, &opts);
     assert_eq!(
         (sol.status, sol.stop_reason),
-        (Status::IterationLimit, StopReason::SingularBasis),
-        "after {} pivots",
-        sol.iters
+        (Status::Infeasible, StopReason::Concluded),
+        "after {} pivots and {} repairs",
+        sol.iters,
+        sol.singular_repairs
     );
-    assert_eq!(sol.dual_unresolved_pivot_rejects, 0);
+    assert_eq!(sol.dual_unresolved_pivot_rejects, 0, "the refusal is off");
+    assert!(
+        sol.singular_repairs >= 1,
+        "the cross-check's rebuild must repair"
+    );
+    assert!(
+        sol.dual_choices_dropped_after_repair >= 1,
+        "the loop must have dropped the choice the repair outdated"
+    );
 }
 
 #[test]

@@ -587,6 +587,9 @@ pub(super) struct DualSimplex {
     pub(super) strip_rounds: u64,
     pub(super) strip_flips: u64,
     pub(super) strip_reshifts: u64,
+    /// Pivot choices the loop dropped because the cross-check's rebuild repaired the basis under
+    /// them (`Solution::dual_choices_dropped_after_repair`).
+    pub(super) stale_after_repair: u64,
     /// Set when a phase-1 strip changes a cost and the maintained reduced costs stay marked valid
     /// (the default); cleared by the next from-scratch recompute. A loop that starts while it is
     /// set prices on reduced costs of the costs before the strip.

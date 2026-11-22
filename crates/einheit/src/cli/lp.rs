@@ -1921,6 +1921,10 @@ pub(crate) fn run(
         // strip applied. Zero on the bound-flip carry and under lp.simplex.method.dual.phase1.cost_shift_strip = false.
         println!("stats.dual_strip_rounds={}", sol.dual_strip_rounds);
         println!("stats.dual_strip_flips={}", sol.dual_strip_flips);
+        println!(
+            "stats.dual_choices_dropped_after_repair={}",
+            sol.dual_choices_dropped_after_repair
+        );
         println!("stats.dual_strip_reshifts={}", sol.dual_strip_reshifts);
         // phase-1 rounds / handoff phase 2s that started on reduced costs predating a strip (the
         // carry), and the strips the lever answered with a recompute (0 unless

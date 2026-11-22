@@ -772,6 +772,11 @@ pub struct Solution {
     pub dual_strip_rounds: u64,
     pub dual_strip_flips: u64,
     pub dual_strip_reshifts: u64,
+    /// **Dual pivot choices dropped after a repair**: the alpha cross-check rebuilt the
+    /// factorization, the rebuild was singular and repaired, and the loop chose its leaving row
+    /// and entering column again on the repaired basis instead of pivoting on the old choice.
+    /// Zero on a solve whose cross-check never repairs. Diagnostics only.
+    pub dual_choices_dropped_after_repair: u64,
     /// **Phase 1's stale reduced costs** (`Options::phase1_strip_recompute`).
     /// `dual_phase1_stale_entries`: phase-1 rounds and handoff phase 2s that started pricing on
     /// reduced costs computed before a strip changed the costs (`0` with the option on).
@@ -1482,6 +1487,7 @@ impl Solution {
             dense_solve_seeded_solves: 0,
             dual_strip_rounds: 0,
             dual_strip_flips: 0,
+            dual_choices_dropped_after_repair: 0,
             dual_strip_reshifts: 0,
             dual_phase1_stale_entries: 0,
             dual_phase1_strip_recomputes: 0,

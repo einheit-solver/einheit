@@ -1976,9 +1976,22 @@ impl<'a> Solver<'a> {
                     );
                 }
             }
+            let repairs_before = self.core.singular_repairs;
             let col = self.dual_drift_guard(p, q, col);
             if self.core.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize
+            }
+            // The cross-check's rebuild was singular and repaired: the repair seated logicals in
+            // place of dependent columns, so the basis this iteration chose its leaving row `p`,
+            // entering column `q` and step `t` in is gone, and the re-solved column's entry in
+            // row `p` can be exactly zero. The choice is dropped and made again on the repaired
+            // basis, with the reduced costs recomputed from it (the primal loop's guard for the
+            // same case re-enters phase 1).
+            if self.core.singular_repairs != repairs_before {
+                self.core.recycle_col(col);
+                self.dual.dual_d_valid = false;
+                self.dual.stale_after_repair += 1;
+                continue;
             }
             // sustain, case A: the drift guard just replaced the factor `τ` was formed under
             // with a fresh factorization of the SAME basis `B`. `ρ` (rho_buf) is still `B`-valid

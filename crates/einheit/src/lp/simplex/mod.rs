@@ -2541,6 +2541,7 @@ impl<'a> Solver<'a> {
                 recompute_perturbations: 0,
                 strip_rounds: 0,
                 strip_flips: 0,
+                stale_after_repair: 0,
                 strip_reshifts: 0,
                 d_predates_strip: false,
                 phase1_stale_entries: 0,
