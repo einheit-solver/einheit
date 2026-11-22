@@ -326,6 +326,7 @@ impl Tree {
 /// refused with the new key named, so an old settings file or benchmark arm stops on its first run
 /// instead of solving with the default.
 pub(crate) const RENAMED: &[(&str, &str, &str)] = &[
+    ("mip.closed_root.floor", "mip.closed_root.floor_secs", ""),
     (
         "mip.closed_root.stall_rounds",
         "mip.closed_root.capped.stall_rounds",
@@ -336,14 +337,26 @@ pub(crate) const RENAMED: &[(&str, &str, &str)] = &[
     ("mip.cuts.cover", "mip.cuts.cmir.cover.enabled", ""),
     ("mip.cuts.cover_choice", "mip.cuts.cmir.cover.choice", ""),
     ("mip.cuts.cover_compete", "mip.cuts.cmir.cover.compete", ""),
+    ("mip.cuts.node.rows", "mip.cuts.node.rows_share", ""),
+    ("mip.cuts.root.effort", "mip.cuts.root.effort_factor", ""),
+    ("mip.cuts.root.floor", "mip.cuts.root.floor_secs", ""),
     ("mip.cuts.root.run_on", "mip.cuts.root.run_on.enabled", ""),
+    (
+        "mip.cuts.root.run_on.work",
+        "mip.cuts.root.run_on.work_factor",
+        "",
+    ),
     ("mip.cuts.root.run_on_gain", "mip.cuts.root.run_on.gain", ""),
     (
         "mip.cuts.root.run_on_window",
         "mip.cuts.root.run_on.window",
         "",
     ),
-    ("mip.cuts.root.run_on_work", "mip.cuts.root.run_on.work", ""),
+    (
+        "mip.cuts.root.run_on_work",
+        "mip.cuts.root.run_on.work_factor",
+        "",
+    ),
     (
         "mip.cuts.separators.use",
         "mip.cuts.<name>.enabled",
@@ -351,6 +364,7 @@ pub(crate) const RENAMED: &[(&str, &str, &str)] = &[
     ),
     ("mip.cuts.zero_half", "mip.cuts.zero_half.enabled", ""),
     ("mip.dive", "mip.heuristics.dive.enabled", ""),
+    ("mip.exchange.interval", "mip.exchange.interval_secs", ""),
     (
         "mip.feasibility_jump",
         "mip.heuristics.feasibility_jump.enabled",
@@ -439,7 +453,7 @@ pub(crate) const RENAMED: &[(&str, &str, &str)] = &[
     ),
     (
         "mip.heuristic_queue.pool_poll",
-        "mip.heuristics.queue.pool.poll",
+        "mip.heuristics.queue.pool.poll_secs",
         "",
     ),
     (
@@ -474,6 +488,11 @@ pub(crate) const RENAMED: &[(&str, &str, &str)] = &[
         "",
     ),
     (
+        "mip.heuristics.queue.pool.poll",
+        "mip.heuristics.queue.pool.poll_secs",
+        "",
+    ),
+    (
         "mip.heuristics.use",
         "mip.heuristics.<name>.enabled",
         "each component has its own switch, and `einheit config` lists them",
@@ -484,11 +503,21 @@ pub(crate) const RENAMED: &[(&str, &str, &str)] = &[
         "each component has its own switch, and `einheit config` lists them",
     ),
     ("mip.local_mip", "mip.heuristics.local_mip.enabled", ""),
+    (
+        "mip.lp.root.ipm_head_start",
+        "mip.lp.root.ipm_head_start_secs",
+        "",
+    ),
     ("mip.memory.spill", "mip.memory.spill.enabled", ""),
+    (
+        "mip.memory.spill.disk_limit",
+        "mip.memory.spill.disk_limit_mib",
+        "",
+    ),
     ("mip.memory.spill_dir", "mip.memory.spill.dir", ""),
     (
         "mip.memory.spill_disk_limit",
-        "mip.memory.spill.disk_limit",
+        "mip.memory.spill.disk_limit_mib",
         "",
     ),
     ("mip.presolve.symmetry", "mip.presolve.symmetry.enabled", ""),
@@ -525,7 +554,11 @@ pub(crate) const RENAMED: &[(&str, &str, &str)] = &[
         "mip.heuristics.pump_dp4.enabled",
         "`true` is `mip.heuristics.pump_dp4.enabled = true`; `false` is every pump's switch `false`",
     ),
-    ("mip.root_ipm_head_start", "mip.lp.root.ipm_head_start", ""),
+    (
+        "mip.root_ipm_head_start",
+        "mip.lp.root.ipm_head_start_secs",
+        "",
+    ),
     ("mip.root_lp", "mip.lp.root.use", ""),
     ("mip.search.node_handle", "mip.lp.node.handle", ""),
     (

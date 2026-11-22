@@ -276,8 +276,8 @@ fn edit_distance(a: &str, b: &str) -> usize {
 
 fn parse_bool(text: &str) -> Option<bool> {
     match text.to_ascii_lowercase().as_str() {
-        "true" | "on" | "yes" => Some(true),
-        "false" | "off" | "no" => Some(false),
+        "true" | "on" => Some(true),
+        "false" | "off" => Some(false),
         _ => None,
     }
 }

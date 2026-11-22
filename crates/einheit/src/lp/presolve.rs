@@ -1546,7 +1546,7 @@ impl DefaultPresolve {
     /// (its `Admit` mode returned a wrong optimum on some models and was reverted — correctness is
     /// absolute). It is what `solve_with_presolve` and the CLI run by default.
     /// [`default`](Self::default) stays strict for tests; the gate machinery is kept and reachable
-    /// via [`aggregator_row_gate`](Self::aggregator_row_gate) (`lp.simplex.presolve.aggregator.gate`).
+    /// via [`aggregator_row_gate`](Self::aggregator_row_gate) (`lp.simplex.presolve.aggregator.keep_share`).
     // **The shipped default presolve config (ADR ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))).** The
     // aggressive aggregator at HiGHS-grade fill (cap 5 / row-fill 20), multi-substitution on,
     // **ungated** (ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day): the keep-gate is retired from the shipped config — its
@@ -1556,7 +1556,7 @@ impl DefaultPresolve {
     // ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) returned a wrong optimum on sierra/d2q06c and was reverted the same day —
     // correctness is absolute). It is what `solve_with_presolve` and the CLI run by default.
     // [`default`](Self::default) stays strict for tests; the gate machinery is kept and
-    // reachable via [`aggregator_row_gate`](Self::aggregator_row_gate) (`lp.simplex.presolve.aggregator.gate`).
+    // reachable via [`aggregator_row_gate`](Self::aggregator_row_gate) (`lp.simplex.presolve.aggregator.keep_share`).
     #[must_use]
     pub fn shipped() -> Self {
         // ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's), 2026-09-03. The aggregator's fill discipline is the

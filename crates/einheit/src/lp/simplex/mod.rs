@@ -60,7 +60,7 @@ const REFACTOR_RESIDUAL_TOL: f64 = 1e-7;
 /// ADR 0020 (the alpha cross-check is the dual spine's drift signal) the **dual simplex defaults
 /// away from this sweep** to the O(1) alpha cross-check ([`Options::drift_check_alpha`],
 /// [`NUMERICAL_TROUBLE_TOL`]); the residual sweep remains the primal loops' guard and the dual's
-/// `lp.simplex.solves.drift_check_alpha = false` setting.
+/// `lp.simplex.solves.drift_check = false` setting.
 // How often (in pivots) to measure the FTRAN residual. **Every pivot** — on ill-conditioned bases
 // (greenbea) the eta chain can drift past tolerance within a handful of pivots, and a stale `col`
 // then misfires the ratio test into a *wrong* status (false infeasible/unbounded). Correctness is
@@ -68,7 +68,7 @@ const REFACTOR_RESIDUAL_TOL: f64 = 1e-7;
 // order of one FTRAN), and skipped entirely while the eta chain is too short to have drifted (see
 // [`Solver::refactorize_if_drifted`]). Since ADR 0020 (the alpha cross-check is the dual spine's drift signal) the **dual spine defaults away from this
 // sweep** to the O(1) alpha cross-check ([`Options::drift_check_alpha`], [`NUMERICAL_TROUBLE_TOL`]);
-// the residual sweep remains the primal loops' guard and the dual's `lp.simplex.solves.drift_check_alpha = false` A-arm.
+// the residual sweep remains the primal loops' guard and the dual's `lp.simplex.solves.drift_check = false` A-arm.
 const RESIDUAL_CHECK_EVERY: u64 = 1;
 
 /// Don't bother measuring the residual until the eta chain is at least this long — a freshly

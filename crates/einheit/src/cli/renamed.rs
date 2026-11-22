@@ -119,7 +119,7 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
     ),
     (
         "dual_simplex.ratio_test.g1_absorb_skip",
-        "lp.simplex.method.dual.ratio_test.g1_absorb_skip",
+        "lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort",
     ),
     (
         "dual_simplex.ratio_test.movability_screen",
@@ -167,7 +167,7 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
     ),
     (
         "dual_simplex.slipstream.sparse_x_fold",
-        "lp.simplex.method.dual.slipstream.sparse_x_fold",
+        "lp.simplex.method.dual.slipstream.sparse_basic_update",
     ),
     (
         "dual_simplex.steepest_edge.abandon",
@@ -191,7 +191,7 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
     ),
     (
         "dual_simplex.steepest_edge.max_rechoose_per_m",
-        "lp.simplex.method.dual.pricing.steepest.max_rechoose_per_m",
+        "lp.simplex.method.dual.pricing.steepest.max_rechoose_per_row",
     ),
     (
         "dual_simplex.steepest_edge.recompute_batched",
@@ -219,7 +219,7 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
     ),
     (
         "factorization.abover_touched_only",
-        "lp.simplex.factorization.abover_touched_only",
+        "lp.simplex.factorization.rewrite_touched_rows_only",
     ),
     (
         "factorization.adj_guard_consumption",
@@ -276,7 +276,7 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
     ),
     (
         "factorization.shift_rides_elim",
-        "lp.simplex.factorization.shift_rides_elim",
+        "lp.simplex.factorization.shift_in_elimination",
     ),
     (
         "factorization.spike_reuse",
@@ -300,7 +300,7 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
     ),
     (
         "factorization.u_back_colscatter",
-        "lp.simplex.factorization.u_back_colscatter",
+        "lp.simplex.factorization.u_back_column_scatter",
     ),
     (
         "factorization.u_row_growth",
@@ -313,6 +313,10 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
     (
         "factorization.update_scheme",
         "lp.simplex.factorization.update.scheme",
+    ),
+    (
+        "lp.simplex.factorization.abover_touched_only",
+        "lp.simplex.factorization.rewrite_touched_rows_only",
     ),
     (
         "lp.simplex.factorization.adj_guard_consumption",
@@ -363,6 +367,10 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
         "lp.simplex.factorization.rebuild.fill_clock",
     ),
     (
+        "lp.simplex.factorization.shift_rides_elim",
+        "lp.simplex.factorization.shift_in_elimination",
+    ),
+    (
         "lp.simplex.factorization.spike_reuse",
         "lp.simplex.factorization.spike.reuse",
     ),
@@ -381,6 +389,10 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
     (
         "lp.simplex.factorization.u_anchor",
         "lp.simplex.factorization.update.column_driven.anchor",
+    ),
+    (
+        "lp.simplex.factorization.u_back_colscatter",
+        "lp.simplex.factorization.u_back_column_scatter",
     ),
     (
         "lp.simplex.factorization.update_column_u",
@@ -411,6 +423,10 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
         "lp.simplex.method.dual.phase1.costshift.strip_recompute",
     ),
     (
+        "lp.simplex.method.dual.pricing.steepest.max_rechoose_per_m",
+        "lp.simplex.method.dual.pricing.steepest.max_rechoose_per_row",
+    ),
+    (
         "lp.simplex.method.dual.ratio_test.absorb_bounded",
         "lp.simplex.method.dual.ratio_test.absorb.bounded",
     ),
@@ -435,12 +451,24 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
         "lp.simplex.method.dual.ratio_test.long_step",
     ),
     (
+        "lp.simplex.method.dual.ratio_test.g1_absorb_skip",
+        "lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort",
+    ),
+    (
+        "lp.simplex.method.dual.slipstream.sparse_x_fold",
+        "lp.simplex.method.dual.slipstream.sparse_basic_update",
+    ),
+    (
         "lp.simplex.presolve.agg_gate",
-        "lp.simplex.presolve.aggregator.gate",
+        "lp.simplex.presolve.aggregator.keep_share",
     ),
     (
         "lp.simplex.presolve.aggregator",
         "lp.simplex.presolve.aggregator.enabled",
+    ),
+    (
+        "lp.simplex.presolve.aggregator.gate",
+        "lp.simplex.presolve.aggregator.keep_share",
     ),
     (
         "lp.simplex.presolve.fill_cap",
@@ -481,6 +509,18 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
     (
         "lp.simplex.resync.periodic_adaptive",
         "lp.simplex.resync.period.adaptive",
+    ),
+    (
+        "lp.simplex.resync.quiet_fraction",
+        "lp.simplex.resync.quiet_share",
+    ),
+    (
+        "lp.simplex.solves.col_obs_sampled",
+        "lp.simplex.solves.density_sampling",
+    ),
+    (
+        "lp.simplex.solves.drift_check_alpha",
+        "lp.simplex.solves.drift_check",
     ),
     (
         "lp.simplex.solves.hyper_btran",
@@ -536,7 +576,10 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
         "lp.simplex.dive.tau_guard",
     ),
     ("presolve.absorb_slack", "lp.simplex.presolve.absorb_slack"),
-    ("presolve.agg_gate", "lp.simplex.presolve.aggregator.gate"),
+    (
+        "presolve.agg_gate",
+        "lp.simplex.presolve.aggregator.keep_share",
+    ),
     (
         "presolve.aggregator",
         "lp.simplex.presolve.aggregator.enabled",
@@ -626,7 +669,7 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
         "resync.periodic_adaptive",
         "lp.simplex.resync.period.adaptive",
     ),
-    ("resync.quiet_fraction", "lp.simplex.resync.quiet_fraction"),
+    ("resync.quiet_fraction", "lp.simplex.resync.quiet_share"),
     ("resync.skip_cap", "lp.simplex.resync.skip_cap"),
     ("scaling.enabled", "lp.simplex.scaling.enabled"),
     ("simplex.driver", "lp.simplex.method.use"),
@@ -639,13 +682,10 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
     ),
     (
         "solves.col_obs_sampled",
-        "lp.simplex.solves.col_obs_sampled",
+        "lp.simplex.solves.density_sampling",
     ),
     ("solves.dense_lean", "lp.simplex.solves.dense_lean"),
-    (
-        "solves.drift_check_alpha",
-        "lp.simplex.solves.drift_check_alpha",
-    ),
+    ("solves.drift_check_alpha", "lp.simplex.solves.drift_check"),
     (
         "solves.ftran_col_routing",
         "lp.simplex.solves.ftran_col_routing",

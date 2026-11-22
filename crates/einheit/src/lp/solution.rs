@@ -623,10 +623,10 @@ pub struct Solution {
     /// `0` by construction with the cap off; the same-optimum gate's non-vacuity arm.
     pub crossing_cap_clamps: u64,
     /// **The pre-heap absorption stop's firing counter**
-    /// (`lp.simplex.method.dual.ratio_test.g1_absorb_skip`): BFRT calls whose first group's
+    /// (`lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort`): BFRT calls whose first group's
     /// absorption was decided before the heap (predicted in every build; skipped in release). `0`
     /// with the option off.
-    // **The pre-heap absorption stop's firing observable** (`lp.simplex.method.dual.ratio_test.g1_absorb_skip`): BFRT calls
+    // **The pre-heap absorption stop's firing observable** (`lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort`): BFRT calls
     // whose first group's absorption was decided before the heap (predicted in every build;
     // skipped in release). `0` under the carry.
     pub bfrt_g1_absorb_skips: u64,

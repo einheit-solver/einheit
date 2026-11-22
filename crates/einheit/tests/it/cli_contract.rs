@@ -501,9 +501,9 @@ fn root_cut_stop_settings_reach_the_loop() {
         "--set",
         "mip.cuts.root.pool_share=inf",
         "--set",
-        "mip.cuts.root.effort=100",
+        "mip.cuts.root.effort_factor=100",
         "--set",
-        "mip.cuts.root.floor=1",
+        "mip.cuts.root.floor_secs=1",
         "--set",
         "mip.cuts.root.time_share=0.5",
         "--set",
@@ -517,8 +517,8 @@ fn root_cut_stop_settings_reach_the_loop() {
     for bad in [
         ["--set", "mip.cuts.root.rounds=-1"],
         ["--set", "mip.cuts.root.tailoff=-0.1"],
-        ["--set", "mip.cuts.root.effort=inf"],
-        ["--set", "mip.cuts.root.floor=x"],
+        ["--set", "mip.cuts.root.effort_factor=inf"],
+        ["--set", "mip.cuts.root.floor_secs=x"],
     ] {
         let (ok, text) = raw(&bad);
         assert!(!ok, "{bad:?} must be refused, got: {text}");

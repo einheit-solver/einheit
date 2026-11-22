@@ -83,7 +83,7 @@ fn xfold_sparse_preserves_the_answer() {
     let (arm, _, ok_b) = run_lp(&[
         "--fingerprint",
         "--set",
-        "lp.simplex.method.dual.slipstream.sparse_x_fold=on",
+        "lp.simplex.method.dual.slipstream.sparse_basic_update=on",
     ]);
     assert!(ok_b);
     assert_eq!(
@@ -110,7 +110,7 @@ fn xfold_sparse_preserves_the_answer() {
 ///
 /// 80bau3b is used rather than afiro because the fold only fires on pivots whose entering FTRAN
 /// armed a support: afiro solves in 3 iterations and arms none, while 80bau3b folds on 2,893 of its
-/// 2,897 pivots. `lp.simplex.method.dual.slipstream.sparse_x_fold = "off"` is the A arm of any re-race and must fold zero times.
+/// 2,897 pivots. `lp.simplex.method.dual.slipstream.sparse_basic_update = "off"` is the A arm of any re-race and must fold zero times.
 #[test]
 fn the_carry_takes_the_sparse_fold() {
     let (carry, stderr, ok) = run_lp_on("80bau3b.mps", &[]);
@@ -129,14 +129,14 @@ fn the_carry_takes_the_sparse_fold() {
         "80bau3b.mps",
         &[
             "--set",
-            "lp.simplex.method.dual.slipstream.sparse_x_fold=off",
+            "lp.simplex.method.dual.slipstream.sparse_basic_update=off",
         ],
     );
     assert!(ok_off, "the off-switch must solve");
     assert_eq!(
         stat(&off, "xfold_sparse_folds"),
         "0",
-        "`--set lp.simplex.method.dual.slipstream.sparse_x_fold=off` is the pre-flip carry and must never take the fold"
+        "`--set lp.simplex.method.dual.slipstream.sparse_basic_update=off` is the pre-flip carry and must never take the fold"
     );
 }
 

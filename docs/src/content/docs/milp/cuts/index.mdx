@@ -109,8 +109,8 @@ the time limit, and never more than the time left. The stop rules were fitted to
 | `root_cut_stops.tailoff` | `mip.cuts.root.tailoff=F` | <B k="carry">1e-3</B> | The least relative bound gain per round. |
 | `root_cut_stops.max_rounds` | `mip.cuts.root.rounds=N` | <B k="carry">100</B> | The most rounds. |
 | `root_cut_stops.pool_nnz_share` | `mip.cuts.root.pool_share=S` | <B k="carry">inf</B> | The pool's nonzero budget as a share of the model's nonzeros. |
-| `root_cut_stops.effort_lps` | `mip.cuts.root.effort=LPS` | <B k="carry">1000.0</B> | The time budget in root-LP solve times. |
-| `root_cut_stops.effort_floor_secs` | `mip.cuts.root.floor=SECS` | <B k="carry">10.0</B> | The least time budget, in seconds. |
+| `root_cut_stops.effort_lps` | `mip.cuts.root.effort_factor=LPS` | <B k="carry">1000.0</B> | The time budget in root-LP solve times. |
+| `root_cut_stops.effort_floor_secs` | `mip.cuts.root.floor_secs=SECS` | <B k="carry">10.0</B> | The least time budget, in seconds. |
 | `root_cut_stops.time_share` | `mip.cuts.root.time_share=F` | <B k="carry">1.0</B> | The most of the time limit the loop may spend. |
 
 `stats.root_lp_bound` and `stats.root_cut_bound` report the bound before and after the loop, and

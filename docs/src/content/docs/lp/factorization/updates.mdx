@@ -74,7 +74,7 @@ Both on, both off, or the column-driven delete alone: `lp.simplex.factorization.
 The non-vacuity observable is `stats.adj_guard_relaxed_patches` — patches the older guard would have
 declined. It is `> 0` on the default configuration and `== 0` only with both flags off.
 
-## `u_back_colscatter` <B k="off">false</B> · `lp.simplex.factorization.u_back_colscatter` <B k="path">path change</B>
+## `u_back_colscatter` <B k="off">false</B> · `lp.simplex.factorization.u_back_column_scatter` <B k="path">path change</B>
 
 Run the dense FTRAN U-back-solve as a column-elimination scatter instead of the row dot-product
 form. The column-major accumulation reassociates the U-solve sum by ≤ 1 ulp per step, which can flip

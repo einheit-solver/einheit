@@ -464,7 +464,7 @@ macro_rules! tristate_shipped {
     };
 }
 
-/// `--x on|off` over an `Option<bool>` whose `None` is the library's shipped value, which
+/// A switch over an `Option<bool>` whose `None` is the library's shipped value, which
 /// `shipped` reads for the printed default.
 macro_rules! on_off_shipped {
     ($long:literal, $key:expr, $group:expr, $help:literal, $($f:ident).+, $shipped:expr) => {
@@ -493,10 +493,10 @@ macro_rules! choice_shipped {
     };
 }
 
-/// `--x on|off` over an `Option<bool>` whose `None` is the compiled default.
+/// A switch over an `Option<bool>` whose `None` is the compiled default.
 macro_rules! on_off_value {
     ($long:literal, $key:expr, $group:expr, $help:literal, $($f:ident).+) => {
-        choice!($long, $key, $group, $help, $($f).+, ["on" => Some(true), "off" => Some(false)])
+        tristate!($long, $key, $group, $help, $($f).+)
     };
 }
 
@@ -1128,7 +1128,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     },
     Flag {
         long: "presolve-agg-gate",
-        key: Some("lp.simplex.presolve.aggregator.gate"),
+        key: Some("lp.simplex.presolve.aggregator.keep_share"),
         group: group::PRESOLVE,
         help: "Keep the aggregator's reduction only where it removes at least this fraction of \
                rows",
@@ -1466,7 +1466,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     },
     Flag {
         long: "dse-max-rechoose-per-m",
-        key: Some("lp.simplex.method.dual.pricing.steepest.max_rechoose_per_m"),
+        key: Some("lp.simplex.method.dual.pricing.steepest.max_rechoose_per_row"),
         group: group::DSE,
         help: "Cap the leaving-row re-choices at N times the row count",
         common: false,
@@ -1630,16 +1630,12 @@ pub(crate) static FLAGS: &[Flag] = &[
         negate: None,
         default: |s| opt_f64(s.opts.dual.ratio.small_pivot_rel),
     },
-    choice!(
+    toggle!(
         "dual-movability-screen",
         Some("lp.simplex.method.dual.ratio_test.movability_screen"),
         group::RATIO,
         "Exclude fixed nonbasic columns from the ratio test",
-        opts.dual.ratio.movability_screen,
-        [
-            "on" => true,
-            "off" => false,
-        ]
+        opts.dual.ratio.movability_screen
     ),
     switch!(
         "dual-crossing-cap",
@@ -1657,7 +1653,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     toggle!(
         "bfrt-g1-absorb-skip",
-        Some("lp.simplex.method.dual.ratio_test.g1_absorb_skip"),
+        Some("lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort"),
         group::RATIO,
         "Decide the first breakpoint group's absorption stop before sorting the breakpoints",
         opts.dual.ratio.g1_absorb_skip
@@ -1888,14 +1884,13 @@ pub(crate) static FLAGS: &[Flag] = &[
         "Never price a fixed nonbasic column as an entering candidate in the primal",
         opts.primal_fixed_screen
     ),
-    choice!(
+    toggle!(
         "primal-price-maintained",
         Some("lp.simplex.method.primal.price_maintained"),
         group::CHUZR,
         "Price the primal simplex from maintained reduced costs and an infeasibility list \
          instead of recomputing every reduced cost each pivot",
-        opts.primal_price_maintained,
-        ["on" => true, "off" => false]
+        opts.primal_price_maintained
     ),
     toggle!(
         "price-accumulate",
@@ -1966,7 +1961,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     },
     Flag {
         long: "xfold-sparse",
-        key: Some("lp.simplex.method.dual.slipstream.sparse_x_fold"),
+        key: Some("lp.simplex.method.dual.slipstream.sparse_basic_update"),
         group: group::CHUZR,
         help: "Update the basic solution along the entering column's support instead of every \
                row: on, off, or as the slipstream mode decides",
@@ -2292,14 +2287,14 @@ pub(crate) static FLAGS: &[Flag] = &[
     },
     toggle!(
         "ft-shift-rides-elim",
-        Some("lp.simplex.factorization.shift_rides_elim"),
+        Some("lp.simplex.factorization.shift_in_elimination"),
         group::FACTOR,
         "Append the shifted row from the elimination's own pass instead of a second gather",
         opts.ft_shift_rides_elim
     ),
     toggle!(
         "u-back-colscatter",
-        Some("lp.simplex.factorization.u_back_colscatter"),
+        Some("lp.simplex.factorization.u_back_column_scatter"),
         group::FACTOR,
         "Column-scatter back-solve with U",
         opts.u_back_colscatter
@@ -2368,7 +2363,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     toggle!(
         "abover-touched-only",
-        Some("lp.simplex.factorization.abover_touched_only"),
+        Some("lp.simplex.factorization.rewrite_touched_rows_only"),
         group::FACTOR,
         "Rewrite only the rows above the update window that change",
         abover_touched_only
@@ -2414,14 +2409,14 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     toggle!(
         "col-obs-sampled",
-        Some("lp.simplex.solves.col_obs_sampled"),
+        Some("lp.simplex.solves.density_sampling"),
         group::SOLVES,
         "Feed that density estimate from a sample of every dense solve",
         opts.col_obs_sampled
     ),
     toggle!(
         "drift-check-alpha",
-        Some("lp.simplex.solves.drift_check_alpha"),
+        Some("lp.simplex.solves.drift_check"),
         group::SOLVES,
         "Detect numerical drift by comparing the pivot computed row-wise and column-wise",
         opts.drift_check_alpha
@@ -2569,23 +2564,28 @@ pub(crate) static FLAGS: &[Flag] = &[
         key: Some("lp.simplex.resync.margin.pivots"),
         group: group::RESYNC,
         help: "Recompute the basic solution on each of the last K pivots before a forced \
-               refactorization; 0 disables it",
+               refactorization; `off` never does",
         common: false,
         shape: Shape::Value {
-            name: "K",
+            name: "K|off",
             choices: &[],
             set: |s, v| {
-                s.opts.xb_resync_margin = Some(parse(v, "a non-negative integer")?);
+                let v = if v.eq_ignore_ascii_case("off") {
+                    "0"
+                } else {
+                    v
+                };
+                s.opts.xb_resync_margin = Some(parse(v, "a positive integer, or `off`")?);
                 Ok(())
             },
         },
         negate: None,
         default: |s| {
             Some(
-                s.opts
-                    .xb_resync_margin
-                    .unwrap_or(simplex::XB_RESYNC_MARGIN)
-                    .to_string(),
+                match s.opts.xb_resync_margin.unwrap_or(simplex::XB_RESYNC_MARGIN) {
+                    0 => "off".to_string(),
+                    k => k.to_string(),
+                },
             )
         },
     },
@@ -2593,23 +2593,28 @@ pub(crate) static FLAGS: &[Flag] = &[
         long: "xb-resync-period",
         key: Some("lp.simplex.resync.period.pivots"),
         group: group::RESYNC,
-        help: "Recompute the basic solution every K pivots; 0 disables it",
+        help: "Recompute the basic solution every K pivots; `off` never does",
         common: false,
         shape: Shape::Value {
-            name: "K",
+            name: "K|off",
             choices: &[],
             set: |s, v| {
-                s.opts.xb_resync_period = Some(parse(v, "a non-negative integer")?);
+                let v = if v.eq_ignore_ascii_case("off") {
+                    "0"
+                } else {
+                    v
+                };
+                s.opts.xb_resync_period = Some(parse(v, "a positive integer, or `off`")?);
                 Ok(())
             },
         },
         negate: None,
         default: |s| {
             Some(
-                s.opts
-                    .xb_resync_period
-                    .unwrap_or(simplex::XB_RESYNC_PERIOD)
-                    .to_string(),
+                match s.opts.xb_resync_period.unwrap_or(simplex::XB_RESYNC_PERIOD) {
+                    0 => "off".to_string(),
+                    k => k.to_string(),
+                },
             )
         },
     },
@@ -2629,7 +2634,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     Flag {
         long: "xb-adaptive-quiet-fraction",
-        key: Some("lp.simplex.resync.quiet_fraction"),
+        key: Some("lp.simplex.resync.quiet_share"),
         group: group::RESYNC,
         help: "Fraction of the feasibility tolerance below which a resync counts as quiet",
         common: false,
@@ -2728,61 +2733,52 @@ pub(crate) static FLAGS: &[Flag] = &[
             "auto" => simplex::ReoptDualForm::Auto,
         ]
     ),
-    choice!(
+    toggle!(
         "reopt-dual-long-step",
         Some("lp.simplex.dive.dual_form.long_step"),
         group::DIVE,
         "Run the long-step ratio test over the dual form's paired \
          columns",
-        opts.reopt_dual_long_step,
-        ["on" => true, "off" => false]
+        opts.reopt_dual_long_step
     ),
-    choice!(
+    toggle!(
         "reopt-dual-inherit-weights",
         Some("lp.simplex.dive.dual_form.inherit_weights"),
         group::DIVE,
         "Carry the dual form's Devex reference frame from one dive node to the next",
-        opts.reopt_dual_inherit_weights,
-        ["on" => true, "off" => false]
+        opts.reopt_dual_inherit_weights
     ),
-    choice!(
+    toggle!(
         "reopt-dual-perturb",
         Some("lp.simplex.dive.dual_form.perturb"),
         group::DIVE,
         "Perturb the dual form's right-hand sides at entry against \
          degeneracy",
-        opts.reopt_dual_perturb,
-        ["on" => true, "off" => false]
+        opts.reopt_dual_perturb
     ),
-    choice!(
+    toggle!(
         "reopt-dual-steepest-edge",
         Some("lp.simplex.dive.dual_form.steepest_edge"),
         group::DIVE,
         "Price the dual form on exact primal steepest edge seeded \
          from the root's weights instead of the Devex frame",
-        opts.reopt_dual_steepest_edge,
-        ["on" => true, "off" => false]
+        opts.reopt_dual_steepest_edge
     ),
-    choice!(
+    toggle!(
         "reopt-dual-steepest-unit-seed",
         Some("lp.simplex.dive.dual_form.steepest_unit_seed"),
         group::DIVE,
         "Start the steepest-edge mirror's frame from unit weights instead \
          of the root's dual steepest-edge weights",
-        opts.reopt_dual_steepest_unit_seed,
-        ["on" => true, "off" => false]
+        opts.reopt_dual_steepest_unit_seed
     ),
-    choice!(
+    toggle!(
         "reopt-root-restart",
         Some("lp.simplex.dive.root_restart"),
         group::DIVE,
         "Abort a steepest-edge dive node that spends the root's pivot count and re-solve it from \
          the root's basis",
-        opts.reopt_root_restart,
-        [
-            "on" => true,
-            "off" => false,
-        ]
+        opts.reopt_root_restart
     ),
     Flag {
         long: "reopt-pivot-budget",
@@ -2818,17 +2814,13 @@ pub(crate) static FLAGS: &[Flag] = &[
             })
         },
     },
-    choice!(
+    toggle!(
         "reopt-tau-guard",
         Some("lp.simplex.dive.tau_guard"),
         group::DIVE,
         "Abort an inheriting steepest-edge dive node whose weight solve becomes too \
          expensive and re-solve it on Devex",
-        opts.reopt_tau_guard,
-        [
-            "on" => true,
-            "off" => false,
-        ]
+        opts.reopt_tau_guard
     ),
 ];
 

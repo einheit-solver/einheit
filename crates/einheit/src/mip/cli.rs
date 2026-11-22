@@ -248,7 +248,7 @@
 //!   every integer-feasible point; incumbents are still verified on the original model.
 //!   `stats.root_cut_*` report it.
 //! - `mip.cuts.root.rounds=N`, `mip.cuts.root.tailoff=F`, `mip.cuts.root.pool_share=S`,
-//!   `mip.cuts.root.effort=LPS`, `mip.cuts.root.floor=SECS`, `mip.cuts.root.time_share=F`: the root cut
+//!   `mip.cuts.root.effort_factor=LPS`, `mip.cuts.root.floor_secs=SECS`, `mip.cuts.root.time_share=F`: the root cut
 //!   loop's stop rules — its round cap, its tail-off, the pool's nonzero budget as a share of the
 //!   model's (`inf` lifts it), and its wall budget as root-LP solve times, a floor in seconds and
 //!   a share of the time limit. The defaults were fitted together (ADR 0144, the root cut loop
@@ -295,7 +295,7 @@
 //!   racer's relaxation when they raised the node's bound; each is derived over the model's
 //!   bounds, so it holds at every node. `0` (default) separates at the root only.
 //!   `mip.cuts.node.rounds=N` (default 3) is the most rounds at one node, and
-//!   `mip.cuts.node.rows=S` (default 1) the rows separation below the root may add in all, as a
+//!   `mip.cuts.node.rows_share=S` (default 1) the rows separation below the root may add in all, as a
 //!   share of the model's rows. `stats.node_cut_loops` and `stats.node_cuts` report the nodes
 //!   separated and the rows added. `mip.cuts.node.age=N` (default 0, off) takes such a row out
 //!   again once no node LP has had it binding for `N` nodes; `stats.node_cuts_removed` and
@@ -451,7 +451,7 @@
 //! - `mip.restart.probe_again=true|false`: a search restarted on a racing probe's result races
 //!   the probes again at its own root and may restart again on what they find
 //!   ([`Options::probing_after_restart`]). Default `off`.
-//! - `mip.lp.root.ipm_head_start=SECS`: in the raced root LP, the interior-point method starts only
+//! - `mip.lp.root.ipm_head_start_secs=SECS`: in the raced root LP, the interior-point method starts only
 //!   once the root LP has run this long ([`Options::root_ipm_head_start`]). Default `1`; `0`
 //!   starts it with the dual simplex, `inf` never starts it.
 //! - `mip.probing.root_lp_yields=true|false`: stop the lead's root LP once probing that races it has a result

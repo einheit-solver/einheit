@@ -147,6 +147,21 @@ impl Group {
     }
 }
 
+/// A count or share whose zero means its word (`off`, `auto`, `shipped`): the word as the
+/// setting prints and takes it, zero as the option holds it.
+fn zero_as(value: &str, word: &str) -> String {
+    if value.parse::<f64>() == Ok(0.0) {
+        word.to_owned()
+    } else {
+        value.to_owned()
+    }
+}
+
+/// The value a setting printed by [`zero_as`] gives its option: its word is zero.
+fn word_as_zero<'v>(value: &'v str, word: &str) -> &'v str {
+    if value == word { "0" } else { value }
+}
+
 /// Turn the pump of `variant` on or off in `pumps`, keeping the others and their settings.
 fn set_pump(pumps: &mut Vec<fp::PumpConfig>, variant: fp::PumpVariant, on: bool) {
     let has = pumps.iter().any(|c| c.variant == variant);
@@ -571,10 +586,10 @@ pub static FLAGS: &[Flag] = &[
                batch drawn from the middle of its frontier, at most once per this many seconds; \
                0 gives the most promising node instead.",
         default: Some(|o| o.node_exchange_secs.to_string()),
-        key: Some("mip.exchange.interval"),
+        key: Some("mip.exchange.interval_secs"),
         fields: &[field!(node_exchange_secs)],
         apply: |p, v| {
-            p.opts.node_exchange_secs = stop_rule("`mip.exchange.interval`", v, false)?;
+            p.opts.node_exchange_secs = stop_rule("`mip.exchange.interval_secs`", v, false)?;
             Ok(())
         },
     },
@@ -628,14 +643,14 @@ pub static FLAGS: &[Flag] = &[
             o.spill_disk_limit
                 .map_or_else(|| "none".to_owned(), |b| (b >> 20).to_string())
         }),
-        key: Some("mip.memory.spill.disk_limit"),
+        key: Some("mip.memory.spill.disk_limit_mib"),
         fields: &[field!(spill_disk_limit)],
         apply: |p, v| {
             p.opts.spill_disk_limit = if v == "none" {
                 None
             } else {
                 let mib: u64 = v.parse().map_err(|_| {
-                    format!("bad mip.memory.spill.disk_limit {v:?} (expected MiB or none)")
+                    format!("bad mip.memory.spill.disk_limit_mib {v:?} (expected MiB or none)")
                 })?;
                 Some(mib.saturating_mul(1 << 20))
             };
@@ -961,16 +976,17 @@ pub static FLAGS: &[Flag] = &[
     Flag {
         name: "",
         value: Value::Text {
-            metavar: "N",
-            needs: "a count",
+            metavar: "N|shipped",
+            needs: "a count or `shipped`",
         },
         group: Group::Cuts,
         help: "End the closed-root loop an unmoved first round let in once this many rounds in a \
-               row are stalled; `0` keeps the shipped loop's count.",
-        default: Some(|o| o.closed_root_unmoved_stall_rounds.to_string()),
+               row are stalled; `shipped` keeps the shipped loop's count.",
+        default: Some(|o| zero_as(&o.closed_root_unmoved_stall_rounds.to_string(), "shipped")),
         key: Some("mip.closed_root.unmoved_stall_rounds"),
         fields: &[field!(closed_root_unmoved_stall_rounds)],
         apply: |p, v| {
+            let v = word_as_zero(v, "shipped");
             p.opts.closed_root_unmoved_stall_rounds =
                 count("`mip.closed_root.unmoved_stall_rounds`", v)?;
             Ok(())
@@ -986,13 +1002,13 @@ pub static FLAGS: &[Flag] = &[
         help: "The least time budget, in seconds, of the closed-root loop an unmoved first round \
                let in, within its share of the time left.",
         default: Some(|o| o.closed_root_floor_secs.to_string()),
-        key: Some("mip.closed_root.floor"),
+        key: Some("mip.closed_root.floor_secs"),
         fields: &[field!(closed_root_floor_secs)],
         apply: |p, v| {
-            let s: f64 = count("`mip.closed_root.floor`", v)?;
+            let s: f64 = count("`mip.closed_root.floor_secs`", v)?;
             if !(s >= 0.0 && s.is_finite()) {
                 return Err(format!(
-                    "`mip.closed_root.floor` must be at least 0, got {v}"
+                    "`mip.closed_root.floor_secs` must be at least 0, got {v}"
                 ));
             }
             p.opts.closed_root_floor_secs = s;
@@ -1111,10 +1127,10 @@ pub static FLAGS: &[Flag] = &[
         help: "In the raced root LP, start the interior-point method only once the root LP has \
                run this many seconds.",
         default: Some(|o| o.root_ipm_head_start.to_string()),
-        key: Some("mip.lp.root.ipm_head_start"),
+        key: Some("mip.lp.root.ipm_head_start_secs"),
         fields: &[field!(root_ipm_head_start)],
         apply: |p, v| {
-            p.opts.root_ipm_head_start = stop_rule("`mip.lp.root.ipm_head_start`", v, true)?;
+            p.opts.root_ipm_head_start = stop_rule("`mip.lp.root.ipm_head_start_secs`", v, true)?;
             Ok(())
         },
     },
@@ -1209,17 +1225,18 @@ pub static FLAGS: &[Flag] = &[
     Flag {
         name: "",
         value: Value::Text {
-            metavar: "N",
-            needs: "a count",
+            metavar: "N|off",
+            needs: "a count or `off`",
         },
         group: Group::Cuts,
         help: "Run the root cut loop's separators except GMI below the root as well, at every \
-               N-th node a racer takes from its frontier; the cuts hold at every node. 0 \
+               N-th node a racer takes from its frontier; the cuts hold at every node. `off` \
                separates at the root only.",
-        default: Some(|o| o.node_cut_every.to_string()),
+        default: Some(|o| zero_as(&o.node_cut_every.to_string(), "off")),
         key: Some("mip.cuts.node.every"),
         fields: &[field!(node_cut_every)],
         apply: |p, v| {
+            let v = word_as_zero(v, "off");
             p.opts.node_cut_every = count("`mip.cuts.node.every`", v)?;
             Ok(())
         },
@@ -1254,26 +1271,27 @@ pub static FLAGS: &[Flag] = &[
         help: "The rows separation below the root may add in all, as a share of the model's rows. \
                `inf` sets no budget.",
         default: Some(|o| o.node_cut_rows.to_string()),
-        key: Some("mip.cuts.node.rows"),
+        key: Some("mip.cuts.node.rows_share"),
         fields: &[field!(node_cut_rows)],
         apply: |p, v| {
-            p.opts.node_cut_rows = stop_rule("`mip.cuts.node.rows`", v, true)?;
+            p.opts.node_cut_rows = stop_rule("`mip.cuts.node.rows_share`", v, true)?;
             Ok(())
         },
     },
     Flag {
         name: "",
         value: Value::Text {
-            metavar: "N",
-            needs: "a count",
+            metavar: "N|off",
+            needs: "a count or `off`",
         },
         group: Group::Cuts,
         help: "A row added below the root leaves the relaxation once no node LP has had it \
-               binding for this many nodes. `0` keeps every row.",
-        default: Some(|o| o.node_cut_age.to_string()),
+               binding for this many nodes. `off` keeps every row.",
+        default: Some(|o| zero_as(&o.node_cut_age.to_string(), "off")),
         key: Some("mip.cuts.node.age"),
         fields: &[field!(node_cut_age)],
         apply: |p, v| {
+            let v = word_as_zero(v, "off");
             p.opts.node_cut_age = count("`mip.cuts.node.age`", v)?;
             Ok(())
         },
@@ -1281,17 +1299,18 @@ pub static FLAGS: &[Flag] = &[
     Flag {
         name: "",
         value: Value::Text {
-            metavar: "N",
-            needs: "a count",
+            metavar: "N|off",
+            needs: "a count or `off`",
         },
         group: Group::Cuts,
         help: "A row of the root's cut pool leaves the relaxation once no node LP has had it \
                binding for this many nodes, when the pool holds at least a fifth of the \
-               model's rows. `0` keeps the pool.",
-        default: Some(|o| o.root_cut_age.to_string()),
+               model's rows. `off` keeps the pool.",
+        default: Some(|o| zero_as(&o.root_cut_age.to_string(), "off")),
         key: Some("mip.cuts.root.age"),
         fields: &[field!(root_cut_age)],
         apply: |p, v| {
+            let v = word_as_zero(v, "off");
             p.opts.root_cut_age = count("`mip.cuts.root.age`", v)?;
             Ok(())
         },
@@ -1299,18 +1318,19 @@ pub static FLAGS: &[Flag] = &[
     Flag {
         name: "",
         value: Value::Text {
-            metavar: "N",
-            needs: "a count",
+            metavar: "N|off",
+            needs: "a count or `off`",
         },
         group: Group::Cuts,
         help: "A row of the root's cut pool leaves the node LPs below a node once N node LPs \
                in a row on its search path had it slack, and comes back where a node's point \
-               violates it, when the pool holds at least a fifth of the model's rows. `0` keeps \
+               violates it, when the pool holds at least a fifth of the model's rows. `off` keeps \
                the pool in every node LP.",
-        default: Some(|o| o.root_cut_path_age.to_string()),
+        default: Some(|o| zero_as(&o.root_cut_path_age.to_string(), "off")),
         key: Some("mip.cuts.root.path_age"),
         fields: &[field!(root_cut_path_age)],
         apply: |p, v| {
+            let v = word_as_zero(v, "off");
             p.opts.root_cut_path_age = count("`mip.cuts.root.path_age`", v)?;
             Ok(())
         },
@@ -1409,7 +1429,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Where the stall rule would end the loop, run on without GMI cuts: entered when the \
                bound rose by `mip.cuts.root.run_on.gain` over the last \
                `mip.cuts.root.run_on.window` rounds, kept up while it rises at that rate from the \
-               stall on and the loop's re-solves took at most `mip.cuts.root.run_on.work` \
+               stall on and the loop's re-solves took at most `mip.cuts.root.run_on.work_factor` \
                root-LP solves in pivots. The cuts that carried the bound at the stall stay in \
                the pool.",
         default: Some(|o| on_off(o.root_cut_stops.run_on)),
@@ -1469,26 +1489,28 @@ pub static FLAGS: &[Flag] = &[
         help: "The most pivots the loop's re-solves may have taken for it to run on, in root-LP \
                solves.",
         default: Some(|o| o.root_cut_stops.run_on_work.to_string()),
-        key: Some("mip.cuts.root.run_on.work"),
+        key: Some("mip.cuts.root.run_on.work_factor"),
         fields: &[field!(root_cut_stops.run_on_work)],
         apply: |p, v| {
-            p.opts.root_cut_stops.run_on_work = stop_rule("`mip.cuts.root.run_on.work`", v, true)?;
+            p.opts.root_cut_stops.run_on_work =
+                stop_rule("`mip.cuts.root.run_on.work_factor`", v, true)?;
             Ok(())
         },
     },
     Flag {
         name: "",
         value: Value::Text {
-            metavar: "F",
-            needs: "a number",
+            metavar: "F|off",
+            needs: "a number or `off`",
         },
         group: Group::Cuts,
         help: "While the search holds an incumbent, end the loop when a round closes less than \
-               this share of the gap to it; 0 keeps the tail-off throughout.",
-        default: Some(|o| o.root_cut_stops.gap_share.to_string()),
+               this share of the gap to it; `off` keeps the tail-off throughout.",
+        default: Some(|o| zero_as(&o.root_cut_stops.gap_share.to_string(), "off")),
         key: Some("mip.cuts.root.gap_share"),
         fields: &[field!(root_cut_stops.gap_share)],
         apply: |p, v| {
+            let v = word_as_zero(v, "off");
             p.opts.root_cut_stops.gap_share = stop_rule("`mip.cuts.root.gap_share`", v, false)?;
             Ok(())
         },
@@ -1538,10 +1560,11 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "The loop's time budget, in multiples of the root LP's solve time.",
         default: Some(|o| o.root_cut_stops.effort_lps.to_string()),
-        key: Some("mip.cuts.root.effort"),
+        key: Some("mip.cuts.root.effort_factor"),
         fields: &[field!(root_cut_stops.effort_lps)],
         apply: |p, v| {
-            p.opts.root_cut_stops.effort_lps = stop_rule("`mip.cuts.root.effort`", v, false)?;
+            p.opts.root_cut_stops.effort_lps =
+                stop_rule("`mip.cuts.root.effort_factor`", v, false)?;
             Ok(())
         },
     },
@@ -1554,10 +1577,11 @@ pub static FLAGS: &[Flag] = &[
         group: Group::Cuts,
         help: "The loop's time budget is at least this many seconds.",
         default: Some(|o| o.root_cut_stops.effort_floor_secs.to_string()),
-        key: Some("mip.cuts.root.floor"),
+        key: Some("mip.cuts.root.floor_secs"),
         fields: &[field!(root_cut_stops.effort_floor_secs)],
         apply: |p, v| {
-            p.opts.root_cut_stops.effort_floor_secs = stop_rule("`mip.cuts.root.floor`", v, false)?;
+            p.opts.root_cut_stops.effort_floor_secs =
+                stop_rule("`mip.cuts.root.floor_secs`", v, false)?;
             Ok(())
         },
     },
@@ -1965,17 +1989,18 @@ pub static FLAGS: &[Flag] = &[
     Flag {
         name: "",
         value: Value::Text {
-            metavar: "N",
-            needs: "a count",
+            metavar: "N|off",
+            needs: "a count or `off`",
         },
         group: Group::Heuristics,
         help: "Gate the heuristics queue's node jobs by their yield: racers post node points while \
-               fewer than N node jobs per incumbent they installed, plus N, have run; 0 gates \
+               fewer than N node jobs per incumbent they installed, plus N, have run; `off` gates \
                nothing.",
-        default: Some(|o| o.heur_queue_yield.to_string()),
+        default: Some(|o| zero_as(&o.heur_queue_yield.to_string(), "off")),
         key: Some("mip.heuristics.queue.post.yield"),
         fields: &[field!(heur_queue_yield)],
         apply: |p, v| {
+            let v = word_as_zero(v, "off");
             p.opts.heur_queue_yield = count("`mip.heuristics.queue.post.yield`", v)?;
             Ok(())
         },
@@ -2011,16 +2036,17 @@ pub static FLAGS: &[Flag] = &[
     Flag {
         name: "",
         value: Value::Text {
-            metavar: "N",
-            needs: "a count",
+            metavar: "N|auto",
+            needs: "a count or `auto`",
         },
         group: Group::Heuristics,
         help: "A racer posts its node's point only while the heuristics queue holds fewer than N \
-               jobs; 0 is 1, or with the worker pool the workers waiting for work.",
-        default: Some(|o| o.heur_queue_post_below.to_string()),
+               jobs; `auto` is 1, or with the worker pool the workers waiting for work.",
+        default: Some(|o| zero_as(&o.heur_queue_post_below.to_string(), "auto")),
         key: Some("mip.heuristics.queue.post.below"),
         fields: &[field!(heur_queue_post_below)],
         apply: |p, v| {
+            let v = word_as_zero(v, "auto");
             p.opts.heur_queue_post_below = count("`mip.heuristics.queue.post.below`", v)?;
             Ok(())
         },
@@ -2051,10 +2077,10 @@ pub static FLAGS: &[Flag] = &[
         help: "Seconds between a racer's checks of the heuristics worker pool, and between two \
                changes of its size.",
         default: Some(|o| o.heur_pool_poll.to_string()),
-        key: Some("mip.heuristics.queue.pool.poll"),
+        key: Some("mip.heuristics.queue.pool.poll_secs"),
         fields: &[field!(heur_pool_poll)],
         apply: |p, v| {
-            p.opts.heur_pool_poll = stop_rule("`mip.heuristics.queue.pool.poll`", v, false)?;
+            p.opts.heur_pool_poll = stop_rule("`mip.heuristics.queue.pool.poll_secs`", v, false)?;
             Ok(())
         },
     },
@@ -2164,17 +2190,18 @@ pub static FLAGS: &[Flag] = &[
     Flag {
         name: "",
         value: Value::Text {
-            metavar: "F",
-            needs: "a number",
+            metavar: "F|off",
+            needs: "a number or `off`",
         },
         group: Group::Heuristics,
         help: "The share of the racers' time on the tree that each heuristic beside it may spend, \
                scaled by how often it found an incumbent: the node jobs' sub-MIP and every plugin \
-               heuristic run at nodes. 0 budgets nothing.",
-        default: Some(|o| o.heur_budget.to_string()),
+               heuristic run at nodes. `off` budgets nothing.",
+        default: Some(|o| zero_as(&o.heur_budget.to_string(), "off")),
         key: Some("mip.heuristics.budget_share"),
         fields: &[field!(heur_budget)],
         apply: |p, v| {
+            let v = word_as_zero(v, "off");
             p.opts.heur_budget = stop_rule("`mip.heuristics.budget_share`", v, false)?;
             Ok(())
         },
@@ -2585,16 +2612,17 @@ pub static FLAGS: &[Flag] = &[
     Flag {
         name: "--probing-stall",
         value: Value::Text {
-            metavar: "K",
-            needs: "a count (0 turns it off)",
+            metavar: "K|off",
+            needs: "a count (0 turns it off) or `off`",
         },
         group: Group::Presolve,
-        help: "Stop probing after `K` probes in a row that find nothing. `0` never stops for this \
+        help: "Stop probing after `K` probes in a row that find nothing. `off` never stops for this \
                reason.",
-        default: Some(|o| o.probing_budget.stall.unwrap_or(0).to_string()),
+        default: Some(|o| zero_as(&o.probing_budget.stall.unwrap_or(0).to_string(), "off")),
         key: Some("mip.probing.stall"),
         fields: &[field!(probing_budget.stall)],
         apply: |p, v| {
+            let v = word_as_zero(v, "off");
             let k: usize = count("`mip.probing.stall`", v)?;
             p.opts.probing_budget.stall = (k > 0).then_some(k);
             Ok(())

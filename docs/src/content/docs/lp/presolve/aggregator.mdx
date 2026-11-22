@@ -36,7 +36,7 @@ every acceptance. The rescan was an accidental quadratic — over a quarter of o
 wall. A row behind the cursor that a later cancellation makes eligible is caught by the next outer
 fixpoint pass, so the reduction power converges to the same family.
 
-## `aggregator_row_gate` <B k="off">None</B> · `lp.simplex.presolve.aggregator.gate = F`
+## `aggregator_row_gate` <B k="off">None</B> · `lp.simplex.presolve.aggregator.keep_share = F`
 
 An optional per-instance gate, **not armed in the shipped configuration**. The aggressive pass runs
 on every instance.
@@ -49,7 +49,7 @@ conservative doubleton-only one. The gate is deliberately *post-hoc*: no static 
 
 It shipped at `Some(0.20)` to protect instances the aggressive reduction did not help. Once
 doubleton substitutions were exempted from the fill cap, those instances solved **faster** with the
-gate off, so it was disarmed. `lp.simplex.presolve.aggregator.gate = 0.20` restores the previous default.
+gate off, so it was disarmed. `lp.simplex.presolve.aggregator.keep_share = 0.20` restores the previous default.
 
 Only consulted when the aggregator is on.
 
@@ -91,7 +91,7 @@ are real constraints, not implications.
 ## When it matters
 
 These are the settings to reach for when presolve is doing too much or too little on a specific
-model, and the [fill discipline](/lp/presolve/fill/) has not explained it. `lp.simplex.presolve.aggregator.gate`
+model, and the [fill discipline](/lp/presolve/fill/) has not explained it. `lp.simplex.presolve.aggregator.keep_share`
 is the escape hatch that keeps the aggressive result only when it actually shrank the model; it
 is off by default because the models it protected now solve faster without it.
 

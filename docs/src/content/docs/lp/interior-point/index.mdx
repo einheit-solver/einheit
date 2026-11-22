@@ -84,7 +84,7 @@ optimum as the simplex, possibly at a different vertex.
 ### The root LP of a MILP solve
 
 By default, `einheit mip` races the dual simplex against the IPM on the root LP
-(`mip.lp.root.use = "race"`). The IPM starts once the root LP has run for `mip.lp.root.ipm_head_start`
+(`mip.lp.root.use = "race"`). The IPM starts once the root LP has run for `mip.lp.root.ipm_head_start_secs`
 seconds (1 by default), and the first method to finish gives the root solution; `stats.root_lp`
 names it, for example `race:dual`. `--set mip.lp.root.use=ipm`, or `root_lp = "ipm"` under `[mip]` in a
 settings file, solves the root LP by the IPM alone, and `--set mip.lp.root.use=dual` by the dual simplex

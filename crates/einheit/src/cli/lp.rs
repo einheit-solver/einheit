@@ -57,7 +57,7 @@
 //!   ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried).**
 //!   A cross-phase per-iteration-sparsity configuration, switched as one unit. Its members are the
 //!   sparse CHUZR (`lp.simplex.method.dual.slipstream.candidate_set`) and the sparse `x_B` fold
-//!   (`lp.simplex.method.dual.slipstream.sparse_x_fold`), and it runs as **arm + route**: the solve
+//!   (`lp.simplex.method.dual.slipstream.sparse_basic_update`), and it runs as **arm + route**: the solve
 //!   entry decides from the post-presolve model's shape whether the members engage, because both
 //!   replace a dense `0..m` pass with a sparse one and only repay their per-pivot maintenance above
 //!   a size crossover. Setting this flag re-arms the route after an earlier
@@ -70,11 +70,11 @@
 //!   (`lp.simplex.method.dual.pricing.steepest.fallback = "devex"`) is not a member — see its own bullet.
 //! - `lp.simplex.method.dual.slipstream.mode = "always"`: **the unrouted slipstream configuration** — every
 //!   member engaged whatever the model's size.
-//! - `lp.simplex.method.dual.slipstream.sparse_x_fold`: **slipstream member 2** — the pivot
+//! - `lp.simplex.method.dual.slipstream.sparse_basic_update`: **slipstream member 2** — the pivot
 //!   commit's `x_B` fold rides the entering column's armed support instead of the dense `0..m` scan
 //!   (falls back to the dense fold on pivots with no armed support). Its compiled default is
 //!   `false`; on the shipped configuration the slipstream route turns it on per solve, and naming
-//!   this flag pins it and disarms that route. `lp.simplex.method.dual.slipstream.sparse_x_fold =
+//!   this flag pins it and disarms that route. `lp.simplex.method.dual.slipstream.sparse_basic_update =
 //!   false` turns it off; fired-count on `stats.xfold_sparse_folds`.
 //! - `lp.simplex.method.dual.pricing.steepest.fallback = "devex"`: **the DSE→Devex abandonment switch** —
 //!   maintain a per-role solve-density sensor and, once steepest-edge's `tau = B^-1 rho` FTRAN is
@@ -203,14 +203,14 @@
 //!   basic included, boxed toward `sign(c)`, logicals at a `1e-12` base — so the ties on columns
 //!   basic at the perturbation instant are broken too. Changes the pivot path, not the optimum;
 //!   firing observable `stats.perturb_basic_applied`.
-//! - `lp.simplex.method.dual.ratio_test.g1_absorb_skip = false`: run the BFRT walk on every
+//! - `lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort = false`: run the BFRT walk on every
 //!   first-group absorption stop. The default
 //!   (ADR 0100 (the first group's stop is decided before the heap is built)) is the walk-skip
 //!   pre-check also deciding the first group's absorption stop from the unsorted breakpoints (the
 //!   group all boxed, its `Σ|α|·width` covering the step by a `1e-8` margin) and skipping the
 //!   heapify and the walk as the non-boxed skip does. Both pick the same candidates;
 //!   `stats.bfrt_g1_absorb_skips` counts the calls it decided.
-//!   `lp.simplex.method.dual.ratio_test.g1_absorb_skip` is the explicit on.
+//!   `lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort` is the explicit on.
 //! - `lp.simplex.method.dual.ratio_test.unresolved_pivot = false`: take a pivot that is below the
 //!   resolution of its entering column. The default refuses a chosen pivot under `1e-6` whose
 //!   entering column holds an entry more than `1 / (2^8 eps)` times it, and re-runs the ratio test
@@ -269,16 +269,16 @@
 //!   ADR 0019 (the class-routed entering-column FTRAN is the default)**. The reachability solve
 //!   reorders the triangular arithmetic, so the pivot path can differ while the optimum does not.
 //!   `lp.simplex.solves.ftran_col_routing = false` restores the always-dense sweep.
-//! - `lp.simplex.solves.col_obs_sampled`: feed the entering-column class's density estimator on EVERY dense-routed
+//! - `lp.simplex.solves.density_sampling`: feed the entering-column class's density estimator on EVERY dense-routed
 //!   solve from a strided sample of the result, instead of on every eighth solve from all of it.
 //!   Identical scan budget; what changes is that a parked class observes a sparse regime when it
-//!   turns rather than up to eight dense-routed solves later. Default off (`lp.simplex.solves.col_obs_sampled = false`).
-//! - `lp.simplex.solves.drift_check_alpha`: the dual simplex's per-pivot drift signal is a scalar
+//!   turns rather than up to eight dense-routed solves later. Default off (`lp.simplex.solves.density_sampling = false`).
+//! - `lp.simplex.solves.drift_check`: the dual simplex's per-pivot drift signal is a scalar
 //!   alpha cross-check (compare the pivot element row-wise vs column-wise, `||α_col|−|α_row|| >
 //!   1e-7·min`) instead of an O(nnz B) FTRAN-residual sweep; **the default since
 //!   ADR 0020 (the alpha cross-check is the dual spine's drift signal)**. Where either signal
 //!   fires, refactorize timing moves, so the pivot path can differ while the optimum does not.
-//!   `lp.simplex.solves.drift_check_alpha = false` restores the residual sweep. Dual only; the
+//!   `lp.simplex.solves.drift_check = false` restores the residual sweep. Dual only; the
 //!   primal loops keep the residual sweep either way.
 //! - `lp.simplex.factorization.markowitz_limit = N | "exact"`: cap the bucketed Markowitz
 //!   pivot-candidate scan to `N` entries; `exact` pins the exhaustive-equivalent order. **The
@@ -550,11 +550,11 @@
 //   OVERRIDES `lp.simplex.method.use`/`lp.simplex.method.primal.start_crash` per instance (it is the routing policy). The route is on
 //   `stats.node_shape_route` (off|carry|crash). `lp.simplex.method.use = "dual"` is the OFF arm.
 //
-// - `lp.simplex.method.dual.slipstream.sparse_x_fold`: **slipstream member 2** — the pivot commit's `x_B` fold rides the
+// - `lp.simplex.method.dual.slipstream.sparse_basic_update`: **slipstream member 2** — the pivot commit's `x_B` fold rides the
 //   entering column's armed support instead of the dense `0..m` scan (the pattern; falls
 //   back to the dense fold on pivots with no armed support). Its compiled default is `false`; on
 //   the shipped configuration the slipstream route turns it on per solve, and naming this flag
-//   pins it and disarms that route. `lp.simplex.method.dual.slipstream.sparse_x_fold = "off"` is the OFF arm; fired-count on
+//   pins it and disarms that route. `lp.simplex.method.dual.slipstream.sparse_basic_update = "off"` is the OFF arm; fired-count on
 //   `stats.xfold_sparse_folds`.
 //
 // - `lp.simplex.factorization.update.scheme = "auto"`: **instance-adaptive FT chain** — decide, per instance, which
@@ -614,7 +614,7 @@
 //   cross-phase per-iteration-sparsity configuration (build-gate charter
 //   `2026-08-12-racing-charter-slipstream-1545 (The build-gate charter for slipstream — the cross-phase per-iteration-sparsity configuration (chuzr-set regime routing, sparse x_B fold with INVERT-anchored resync, per-role density sensor, dual Devex, DSE abandonment) raced as one whole configuration against the dense-sweep carry. Rung 1; debt owner: the LP specialist.)`), raced as ONE configuration against the carry and
 //   never lever-swapped in piecewise. The member set is the sparse CHUZR (`lp.simplex.method.dual.slipstream.candidate_set`) and
-//   the sparse `x_B` fold (`lp.simplex.method.dual.slipstream.sparse_x_fold`), and the shipped configuration is **arm + route**: the
+//   the sparse `x_B` fold (`lp.simplex.method.dual.slipstream.sparse_basic_update`), and the shipped configuration is **arm + route**: the
 //   solve entry decides from the post-presolve model's shape whether the members engage, because
 //   both replace a dense `0..m` pass with a sparse one and only repay their per-pivot maintenance
 //   above a size crossover. A default solve is therefore already route-armed and this flag merely
@@ -748,12 +748,12 @@
 //   decline is repaired at the first recompute that exposes the drift. Off by default;
 //   `lp.simplex.method.dual.perturbation.warm_entry = false` is the carry.
 //
-// - `lp.simplex.method.dual.ratio_test.g1_absorb_skip = false`: the carry's BFRT walk on every first-group absorption stop.
+// - `lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort = false`: the carry's BFRT walk on every first-group absorption stop.
 //   The default (ADR 0100 (the first group's stop is decided before the heap is built)) is the walk-skip pre-check also deciding the first group's absorption
 //   stop from the unsorted breakpoints (the group all boxed, its `Σ|α|·width` covering the step
 //   by a `1e-8` margin) and skipping the heapify and the walk as the non-boxed skip does.
 //   Byte-identical picks; `stats.bfrt_g1_absorb_skips` counts the calls it decided.
-//   `lp.simplex.method.dual.ratio_test.g1_absorb_skip` is the explicit on.
+//   `lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort` is the explicit on.
 //
 // - `lp.simplex.method.dual.ratio_test.crossing_cap`: RACE ARM (default off) — on a WIDE tie in the BFRT collect (sixteen
 //   or more breakpoints inside the tie band at the smallest ratio, the tied-candidate storm's
@@ -815,12 +815,12 @@
 //   the triangular arithmetic → same-optimum path change), so math-gated.
 //   `lp.simplex.solves.ftran_col_routing = false` reaches the pre-flip always-dense A-arm (A-arm discipline).
 //
-// - `lp.simplex.solves.drift_check_alpha`: the dual spine's per-pivot drift signal is the same scalar alpha
+// - `lp.simplex.solves.drift_check`: the dual spine's per-pivot drift signal is the same scalar alpha
 //   cross-check HiGHS runs (— compare the pivot element row-wise vs column-wise,
 //   `||α_col|−|α_row|| > 1e-7·min`) instead of the pre-flip O(nnz B) FTRAN-residual sweep;
 //   **the carry default since ADR 0020 (the alpha cross-check is the dual spine's drift signal)** (Sprint ship-gate B/A 0.9609, all ten cells < 1). NOT
 //   bit-identical on instances where either signal fires (refactorize timing moves →
-//   same-optimum path change), so math-gated. `lp.simplex.solves.drift_check_alpha = false` reaches the residual-sweep
+//   same-optimum path change), so math-gated. `lp.simplex.solves.drift_check = false` reaches the residual-sweep
 //   A-arm (A-arm discipline). Dual-only; the primal loops keep the residual sweep either way.
 //
 // - `lp.simplex.factorization.markowitz_limit = N | "exact"`: cap the bucketed Markowitz pivot-candidate scan to `N` entries;
@@ -958,7 +958,7 @@ pub(crate) struct PresolveFlags {
     /// `lp.simplex.presolve.aggregator.enabled`; `None` keeps the base presolve's choice.
     pub(crate) aggregator: Option<bool>,
     pub(crate) multi_sub: bool,
-    /// `lp.simplex.presolve.aggregator.gate`: `Some(None)` is no gate; `None` keeps the base's.
+    /// `lp.simplex.presolve.aggregator.keep_share`: `Some(None)` is no gate; `None` keeps the base's.
     pub(crate) agg_gate: Option<Option<f64>>,
     /// `lp.simplex.presolve.doubleton_fill_cap`; `None` keeps the shipped rule, under which
     /// doubletons are exempt from the cap.
@@ -1745,7 +1745,7 @@ pub(crate) fn run(
         );
         // how often the col-class density estimator was fed from a dense-routed solve. The
         // observation scheme's non-vacuity read: the time-strided carry feeds it
-        // `dense_routed / 8`, `lp.simplex.solves.col_obs_sampled` feeds it `dense_routed`, on the same scan
+        // `dense_routed / 8`, `lp.simplex.solves.density_sampling` feeds it `dense_routed`, on the same scan
         // budget — so the ratio between the two arms is the whole of what the lever changes.
         println!("stats.col_obs_feeds={}", sol.col_obs_feeds);
         // consumption-aware guard rescues (relaxed-guard patches the shipped ×3 guard would
@@ -1854,7 +1854,7 @@ pub(crate) fn run(
         );
         // the crossing cap's firing observable (`lp.simplex.method.dual.ratio_test.crossing_cap`): `0` by construction off.
         println!("stats.crossing_cap_clamps={}", sol.crossing_cap_clamps);
-        println!("stats.bfrt_g1_absorb_skips={}", sol.bfrt_g1_absorb_skips); // lp.simplex.method.dual.ratio_test.g1_absorb_skip
+        println!("stats.bfrt_g1_absorb_skips={}", sol.bfrt_g1_absorb_skips); // lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort
         println!(
             "stats.crossing_cap_wide_ties={}",
             sol.crossing_cap_wide_ties
@@ -2690,7 +2690,7 @@ mod tests {
                 },
             ),
             (
-                "lp.simplex.presolve.aggregator.gate",
+                "lp.simplex.presolve.aggregator.keep_share",
                 PresolveFlags {
                     agg_gate: Some(Some(0.5)),
                     ..Default::default()
@@ -2711,7 +2711,7 @@ mod tests {
             );
             // `lp.simplex.presolve.aggregator.enabled` and `lp.simplex.presolve.multi_sub` restate what `shipped()` already
             // does, so they are no-ops on it; only the gate override changes anything here.
-            if label == "lp.simplex.presolve.aggregator.gate" {
+            if label == "lp.simplex.presolve.aggregator.keep_share" {
                 assert_ne!(built, shipped, "{label}: the override must apply");
             } else {
                 assert_eq!(

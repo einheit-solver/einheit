@@ -122,7 +122,7 @@ fn the_size_route_decides_both_ways_and_each_decision_is_honest() {
                 "--set",
                 "lp.simplex.method.dual.slipstream.mode=off",
                 "--set",
-                "lp.simplex.method.dual.slipstream.sparse_x_fold=off",
+                "lp.simplex.method.dual.slipstream.sparse_basic_update=off",
             ],
         );
         let routed = run(

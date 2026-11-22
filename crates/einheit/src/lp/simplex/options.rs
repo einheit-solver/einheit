@@ -761,7 +761,7 @@ pub struct DualRatioConfig {
     /// the deferred standard pick. A sum inside the margin runs the walk. Byte-identical by
     /// construction; debug builds run the walk and assert the prediction. Observable:
     /// `Solution::bfrt_g1_absorb_skips`. `false` runs the walk
-    /// (`lp.simplex.method.dual.ratio_test.g1_absorb_skip = false`).
+    /// (`lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort = false`).
     // **The first group's absorption stop, before the heap** (ADR 0100 (the first group's stop is decided before the heap is built), the default): the
     // walk-skip pre-check already decides a first-group stop from the unsorted
     // breakpoints when the group holds a non-boxed member. With this on it also decides the
@@ -772,7 +772,7 @@ pub struct DualRatioConfig {
     // taken, the entering is the deferred standard pick. A sum inside the margin runs the walk.
     // Byte-identical by construction; debug builds run the walk and assert the prediction.
     // Observable: `Solution::bfrt_g1_absorb_skips`. `false` reaches the carry's walk
-    // (`lp.simplex.method.dual.ratio_test.g1_absorb_skip = false`).
+    // (`lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort = false`).
     pub g1_absorb_skip: bool,
 }
 
@@ -1745,7 +1745,7 @@ pub struct Options {
     /// ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried):
     /// the fold rides `col_support`, a byproduct the entering-column FTRAN already computes, so it
     /// has no fixed per-pivot cost and no crossing to gate on.
-    /// `lp.simplex.method.dual.slipstream.sparse_x_fold = "off"` restores the dense fold. Firing
+    /// `lp.simplex.method.dual.slipstream.sparse_basic_update = "off"` restores the dense fold. Firing
     /// counter: [`Solution::xfold_sparse_folds`].
     // **slipstream member 2 — the sparse `x_B` fold.** When `true`, the pivot-commit primal
     // update (`x_B -= dir·t·(B⁻¹a_q)`, the census's `pivot_xfold` leg — a declared-dense O(m) fold,
@@ -1761,7 +1761,7 @@ pub struct Options {
     // route is not carried): the fold rides `col_support`, a byproduct the entering-column FTRAN
     // already computes, so it has no fixed per-pivot cost and no crossing to gate on. Tempo 0.9722
     // against a null of [0.9932, 1.0062], 39/39 the same optimum at identical iteration counts.
-    // `lp.simplex.method.dual.slipstream.sparse_x_fold = "off"` is the pre-flip carry. Non-vacuity observable:
+    // `lp.simplex.method.dual.slipstream.sparse_basic_update = "off"` is the pre-flip carry. Non-vacuity observable:
     // [`Solution::xfold_sparse_folds`].
     pub xfold_sparse: bool,
     /// **Column-driven FT-update delete bookkeeping.** When `true`, the bump-scheme FT update drops
@@ -1872,7 +1872,7 @@ pub struct Options {
     /// values.
     ///
     /// **Default `true` since [ADR 0038 (the shifted-row append rides the elimination's walk)]**;
-    /// the iteration counts are unchanged. `lp.simplex.factorization.shift_rides_elim = false`
+    /// the iteration counts are unchanged. `lp.simplex.factorization.shift_in_elimination = false`
     /// restores the window gather. Affects only [`SparseLu`].
     ///
     /// **Bump scheme only.** The append pass belongs to the bump-scheme FT update's
@@ -1891,7 +1891,7 @@ pub struct Options {
     // **Default `true` since [ADR 0038 (the shifted-row append rides the elimination's walk)]** — promoted on the two-tier ship-gate: Cruise **0.9936**
     // and Sprint **0.9967** against each run's own split-half A/A null, no leg reading LOSS, and
     // the iteration counts identical on all 26 cells (bit-identity leaves no pivot-path lottery in
-    // the ABBA at all). The old window-gather carry is `lp.simplex.factorization.shift_rides_elim = false`.
+    // the ABBA at all). The old window-gather carry is `lp.simplex.factorization.shift_in_elimination = false`.
     // Affects only [`SparseLu`].
     //
     // **Carry scheme only.** The append pass belongs to the carry FT update's bump
@@ -2274,7 +2274,7 @@ pub struct Options {
     /// bit-identical on instances where either signal fires (refactorize timing moves, so the pivot
     /// path can differ while the optimum does not,
     /// REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
-    /// `lp.simplex.solves.drift_check_alpha = false` turns it off. Dual-only: the primal loops
+    /// `lp.simplex.solves.drift_check = false` turns it off. Dual-only: the primal loops
     /// FTRAN before the leaving row exists, so they keep the residual sweep either way.
     // **alpha cross-check drift signal (dual spine).** When `true`, the dual loop's
     // per-pivot drift guard is the same scalar cross-check HiGHS runs — compare the pivot
@@ -2287,7 +2287,7 @@ pub struct Options {
     // < 1, iteration-identical everywhere except 25fv47 (whose lone residual firing reads
     // below-tolerance at the pivot element — the eta-budget rebuild absorbs it, same optimum).
     // NOT bit-identical on instances where either signal fires (refactorize timing moves — a
-    // same-optimum path change, REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). `lp.simplex.solves.drift_check_alpha = false` is the A-arm
+    // same-optimum path change, REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). `lp.simplex.solves.drift_check = false` is the A-arm
     // off-switch (the default-flip drift-trap discipline). Dual-only: the primal loops FTRAN
     // before the leaving row exists, so they keep the residual sweep either way.
     pub drift_check_alpha: bool,
@@ -2895,10 +2895,10 @@ pub struct Options {
     /// `lp.simplex.method.dual.slipstream.mode = "by_size"` arms it.
     /// `lp.simplex.method.dual.slipstream.mode = "off"` returns both members to their compiled
     /// defaults — member 2's default is `true`, so turning the fold off is spelled
-    /// `lp.simplex.method.dual.slipstream.sparse_x_fold = "off"`.
+    /// `lp.simplex.method.dual.slipstream.sparse_basic_update = "off"`.
     /// `lp.simplex.method.dual.slipstream.mode = "always"` runs the unrouted configuration, and an explicit
     /// member flag (`lp.simplex.method.dual.slipstream.candidate_set`,
-    /// `lp.simplex.method.dual.slipstream.sparse_x_fold`, or either negation) pins the knob and
+    /// `lp.simplex.method.dual.slipstream.sparse_basic_update`, or either negation) pins the knob and
     /// disarms the route, the same explicit-knob-wins rule the other instance-adaptive units hold.
     ///
     /// **Not tri-state**, unlike the two `adaptive_*` units above, and deliberately so: those route
@@ -2939,9 +2939,9 @@ pub struct Options {
     // null [0.9925, 1.0076], p = 0.637 — a wash. Its win had been member 2, which now ships
     // unconditionally and sits outside the route entirely. `lp.simplex.method.dual.slipstream.mode = "by_size"` arms it for an A/B arm.
     // `lp.simplex.method.dual.slipstream.mode = "off"` returns both members to their compiled defaults, which is NO LONGER the
-    // pre-flip carry — member 2's default is now `true`, so that is spelled `lp.simplex.method.dual.slipstream.sparse_x_fold = "off"`.
+    // pre-flip carry — member 2's default is now `true`, so that is spelled `lp.simplex.method.dual.slipstream.sparse_basic_update = "off"`.
     // `lp.simplex.method.dual.slipstream.mode = "always"` runs the unrouted arm (the A/B arm of the increment-1..5 gates), and an
-    // explicit member flag (`lp.simplex.method.dual.slipstream.candidate_set`, `lp.simplex.method.dual.slipstream.sparse_x_fold`, or either negation) pins the knob and
+    // explicit member flag (`lp.simplex.method.dual.slipstream.candidate_set`, `lp.simplex.method.dual.slipstream.sparse_basic_update`, or either negation) pins the knob and
     // disarms the route, the same explicit-knob-wins rule the other instance-adaptive units hold.
     pub slipstream_route: bool,
     /// **The callbacks** ([`Callbacks`]): observers and controllers handed a [`Progress`] report
@@ -3098,7 +3098,7 @@ impl Default for Options {
             // was denying it on every model below member 1's break-even. Measured three ways on
             // the same tier: fold alone everywhere 0.9722, both members everywhere 0.9921, and
             // neither with the route armed 1.0015 (a wash, p = 0.637).
-            // `lp.simplex.method.dual.slipstream.sparse_x_fold = "off"` is the pre-flip carry, the A arm of any re-race.
+            // `lp.simplex.method.dual.slipstream.sparse_basic_update = "off"` is the pre-flip carry, the A arm of any re-race.
             xfold_sparse: true,
             // The slipstream size route, DISARMED in the carry. It was promoted on a Cruise
             // 0.9841 cross-section when it gated both members together; re-measured on Tempo
@@ -3123,7 +3123,7 @@ impl Default for Options {
             // ADR 0038 (the shifted-row append rides the elimination's walk): the shifted-row append off elim's walk is PROMOTED to the default.
             // Bit-identical (iteration counts identical on all 26 ABBA cells), Cruise 0.9936 and
             // Sprint 0.9967 against each run's own split-half null, no leg reading LOSS.
-            // Old carry: `lp.simplex.factorization.shift_rides_elim = false`.
+            // Old carry: `lp.simplex.factorization.shift_in_elimination = false`.
             ft_shift_rides_elim: true,
             // index-driven CHUZR — byte-identical opt-in, off until the ABBA verifies.
             chuzr_set: false,
@@ -3169,7 +3169,7 @@ impl Default for Options {
             // direction the stride runs.
             col_obs_sampled: false,
             // ADR 0020 (the alpha cross-check is the dual spine's drift signal): the alpha cross-check drift signal is ARMED — promoted on the
-            // Sprint ship-gate (B/A 0.9609, all ten cells < 1). `lp.simplex.solves.drift_check_alpha = false`
+            // Sprint ship-gate (B/A 0.9609, all ten cells < 1). `lp.simplex.solves.drift_check = false`
             // reaches the pre-flip residual-sweep carry.
             drift_check_alpha: true,
             // Threshold-pivoting escalation on numerical trouble — off until it wins the ship-gate.
@@ -3499,7 +3499,7 @@ mod tests {
         // passed candidate cross by a full tolerance per pivot.
         assert!(!crossing_cap);
         // ADR 0100 (the first group's stop is decided before the heap is built): the first group's absorption stop is decided before the heap is built;
-        // `lp.simplex.method.dual.ratio_test.g1_absorb_skip = false` reaches the carry's walk.
+        // `lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort = false` reaches the carry's walk.
         assert!(g1_absorb_skip);
         // movability screen — PROMOTED to the carry (ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen))). Ship-gate ABBA won both tiers
         // (Sprint 0.9099, Cruise 0.9452, every cell obj_ok); the first lever in the factor-1.3
@@ -3563,7 +3563,7 @@ mod tests {
         // ADR 0036 (the maintained column store is labelled by anchor, not by U-position) — the anchored column store is the default. Old carry: `lp.simplex.factorization.update.column_driven.anchor = false`.
         assert!(u_anchor);
         // ADR 0038 (the shifted-row append rides the elimination's walk) — the shifted-row append rides elim's walk by default.
-        // Old carry: `lp.simplex.factorization.shift_rides_elim = false`.
+        // Old carry: `lp.simplex.factorization.shift_in_elimination = false`.
         assert!(ft_shift_rides_elim);
         // ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried) — the slipstream size route is the shipped default, and the two members
         // it routes keep their own defaults `false`. That trio is ONE assertion in three parts, and

@@ -79,7 +79,7 @@ it has already crossed*, rather than allowing a full tolerance on every pivot. O
 dual the per-pivot allowance accumulates, outruns the cost perturbation, and hands the repair
 hundreds of boxed columns to flip per refactorize. <B k="path">path change</B>, same optimum.
 
-### `g1_absorb_skip` <B k="carry">true</B> · `lp.simplex.method.dual.ratio_test.g1_absorb_skip = false`
+### `g1_absorb_skip` <B k="carry">true</B> · `lp.simplex.method.dual.ratio_test.absorb.first_group_before_sort = false`
 
 Decide the first group's absorption stop before the heap is built, and skip the heapify and the
 walk when the prediction holds by a `1e-8` margin. **Byte-identical by construction** — debug

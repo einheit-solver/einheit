@@ -86,7 +86,7 @@ Four knobs override compiled constants. All default to `None`, meaning "use the 
 | --- | --- | --- | --- |
 | `accept_ratio` | `lp.simplex.method.dual.pricing.steepest.accept_ratio = F` | `DSE_ACCEPT_RATIO` | `0.25` |
 | `divergence_max` | `lp.simplex.method.dual.pricing.steepest.divergence_max = F` | `DSE_DIVERGENCE_RATIO_MAX` | `∞` (disarmed) |
-| `max_rechoose_per_m` | `lp.simplex.method.dual.pricing.steepest.max_rechoose_per_m = N` | `DSE_MAX_RECHOOSE_PER_M` | `2` (cap = `2·m`) |
+| `max_rechoose_per_m` | `lp.simplex.method.dual.pricing.steepest.max_rechoose_per_row = N` | `DSE_MAX_RECHOOSE_PER_M` | `2` (cap = `2·m`) |
 | `sustain_min_rows` | `lp.simplex.method.dual.pricing.steepest.sustain_min_rows = N` | `DSE_SUSTAIN_MIN_ROWS` | `600` |
 
 - **`accept_ratio`** — during CHUZR a cheap (recurrence) edge weight is accepted iff
