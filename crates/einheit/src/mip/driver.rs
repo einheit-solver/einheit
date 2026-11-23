@@ -10985,6 +10985,9 @@ mod tests {
             local_mip: false,
             // The test counts node jobs: a lone racer's budget would drop most of them.
             heuristic_budget_share_one_racer: 0.0,
+            // No mutation: its points count as incumbents but not as the sub-MIP's finds, which
+            // the last assertion compares.
+            mutation: false,
             node_limit: Some(300),
             ..Options::default()
         };

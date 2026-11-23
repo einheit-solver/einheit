@@ -846,8 +846,9 @@ pub struct Options {
     /// **Mutation** (Rothberg 2007): on the heuristics worker, after a job whose sub-MIP and
     /// crossover found no better point, a sub-MIP over a random share of the integer columns
     /// fixed at the incumbent's values ([`submip::mutation`]), the share crossover fixes at most
-    /// ([`submip::MAX_FIXED_SHARE`]). Each run draws another neighbourhood. Default **off** until
-    /// the MILP gate decides.
+    /// ([`submip::MAX_FIXED_SHARE`]). Each run draws another neighbourhood. Default **on**
+    /// (ADR 0276, the mutation neighbourhood is on by default: it narrows the primal gap on the
+    /// seats the search caps on).
     pub mutation: bool,
     /// **The neighbourhood rotation** of the heuristics worker's node jobs: each job searches one
     /// neighbourhood, chosen by the worker's record of each neighbourhood's success — every other job
@@ -1383,7 +1384,7 @@ impl Default for Options {
             tempering: false,
             tempering_params: tempering::TemperingParams::default(),
             crossover: true,
-            mutation: false,
+            mutation: true,
             lns_rotate: false,
             proximity: false,
             feasible_rounding: false,
