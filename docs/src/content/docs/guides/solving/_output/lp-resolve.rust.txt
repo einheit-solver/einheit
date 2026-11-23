@@ -1,0 +1,4 @@
+first solve       status=optimal objective=225494.9632 iterations=113
+change            ...177 <= 159.9935
+warm re-solve     status=optimal objective=239355.9917 iterations=10
+cold re-solve     status=optimal objective=239355.9917 iterations=109

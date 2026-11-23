@@ -1,0 +1,80 @@
+---
+title: Re-solve an LP after changing it
+description: Change column bounds and re-solve an LP from the previous solve's basis with reoptimize, instead of from scratch, in Rust or Python.
+---
+
+import { Code } from '@astrojs/starlight/components';
+import example from '../../../../../../crates/einheit/examples/lp_resolve.rs?raw';
+import exampleOut from './_output/lp-resolve.rust.txt?raw';
+
+When your program solves an LP, changes some column bounds and solves it again, the second solve
+can start from the first solve's final **basis** instead of from scratch. After a bound change that
+basis is usually close to the new optimum, so the dual simplex reaches it in a few iterations.
+`reoptimize` does this. A branch-and-bound search calls it at every node, and your own loop can
+call it the same way.
+
+## Before you start
+
+- `reoptimize` handles **column bound changes** only. To change a cost, a coefficient or a row,
+  build the changed model and solve it from scratch.
+- The basis must describe the model exactly as given, so **the first solve runs without presolve**.
+  Presolve solves a smaller model, and its basis does not fit the original one.
+- `reoptimize` runs the dual simplex, so the options must use `Driver::Dual`.
+
+## Step 1: Solve the model once, without presolve
+
+Solve with `einheit::lp::simplex::solve`, the dual driver and `presolve: PresolveMode::Off`. Keep the
+solution: its `var_status` is the basis, one entry per column followed by one per row.
+
+## Step 2: Describe the change as absolute bounds
+
+A change is a list of `(column, lower, upper)` triples. Each one replaces that column's bounds; it
+is not added to them. Use `f64::INFINITY` and `f64::NEG_INFINITY` for an open side.
+
+## Step 3: Re-solve from the basis
+
+Pass the model, the basis and the bound changes to `reoptimize` in a `WarmStart`. The model itself
+is not changed: the bounds apply to this solve only.
+
+This example solves Netlib's `adlittle`, caps its largest column at half its value, and re-solves
+twice: warm with `reoptimize`, and cold, on a copy of the model with the new bound, from scratch:
+
+<Code code={example} lang="rust" title="crates/einheit/examples/lp_resolve.rs" />
+
+<Code lang="console" code={`$ cargo run -p einheit --example lp_resolve
+${exampleOut}`} />
+
+Both re-solves reach the same optimum. The warm one takes 10 iterations, the cold one 109.
+
+## From Python
+
+`einheit.reoptimize` takes the same three things: the model, the first solve's `basis` and the
+bound changes. Solve the first time with `presolve=False`:
+
+```python
+import einheit
+
+lp = einheit.parse_mps(open("adlittle.mps").read())
+first = einheit.solve(lp, presolve=False)
+# Cap column 0 at 10: (column, lower, upper), absolute.
+child = einheit.reoptimize(lp, first.basis, [(0, 0.0, 10.0)])
+print(child.status, child.objective, child.iterations)
+```
+
+`einheit.LpReopt(lp)` keeps one solver alive across calls. When each call starts from the basis
+the previous call ended with, as in a dive, it also skips rebuilding the solver's internal form and
+the first factorization.
+
+## Check the result
+
+| You see | Cause | Fix |
+| --- | --- | --- |
+| A panic or `ValueError` about the basis length | The basis came from a solve with presolve on, or from another model. | Solve the first time with presolve off, on the same model. |
+| As many iterations warm as cold | The change moved the optimum far from the old basis, or the basis is from another model. | Nothing to fix for a large change; check that the basis is from the solve before. |
+| A different objective warm and cold | The bounds differ between the two calls. | Pass the same absolute bounds to both. |
+
+## Related pages
+
+- [Entry points: warm start](/library/entry-points/#warm-start) for `WarmStart` and `reoptimize`.
+- [Python: warm start](/python/native-api/#warm-start-reoptimize-and-lpreopt) for `reoptimize` and `LpReopt`.
+- [Why did my solve stop?](/guides/solving/why-did-my-solve-stop/) for the statuses a re-solve reports.

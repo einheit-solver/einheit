@@ -175,10 +175,11 @@ model; this call restores the basis, applies the new bounds, and skips phase 1. 
 branch-and-bound code calls at every node, and what you call when your own loop changes bounds.
 
 ```rust
-use einheit::lp::simplex::{Options, WarmStart, reoptimize, solve};
+use einheit::lp::simplex::{Options, PresolveMode, WarmStart, reoptimize, solve};
 use einheit::lp::Driver;
 
-let opts = Options { driver: Driver::Dual, ..Options::default() };
+// Presolve off: the parent's basis must describe `lp` itself, not a presolved model.
+let opts = Options { driver: Driver::Dual, presolve: PresolveMode::Off, ..Options::default() };
 let parent = solve(&lp, &opts);
 
 // Branch: x_3 ≥ 4.
@@ -194,12 +195,14 @@ Three things to know:
 - **`opts.driver` must be `Driver::Dual`** — the function asserts it. Skipping phase 1 on a
   dual-feasible parent basis is the entire point.
 - **No presolve, no scaling.** The caller owns the model space, and the basis you pass has to be
-  expressed in it.
+  expressed in it: solve the parent with `presolve: PresolveMode::Off`, because a presolved solve's
+  basis describes a smaller model.
 - **`warm.basis` is `Solution::var_status` of the parent solve**, verbatim — length `n + m`,
   structurals then logicals.
 
 `bound_changes` are **absolute** bounds, not deltas: `(col, lo, hi)` overrides that column's bounds
 outright. Its dual strategies come from `opts`, resolved exactly as `solve` resolves them.
+[Re-solve an LP after changing it](/guides/solving/re-solve/) walks through a complete example.
 
 ## Reflection
 

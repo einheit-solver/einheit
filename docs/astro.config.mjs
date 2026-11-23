@@ -94,6 +94,7 @@ const topics = [
                 items: [
                   { label: 'Set a time limit or a gap', slug: 'guides/solving/limits' },
                   { label: 'Why did my solve stop?', slug: 'guides/solving/why-did-my-solve-stop' },
+                  { label: 'Re-solve an LP after changing it', slug: 'guides/solving/re-solve' },
                 ],
               },
               {
