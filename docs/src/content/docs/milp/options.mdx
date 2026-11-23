@@ -73,6 +73,7 @@ default rule.
 | `symmetry_lexred` | `mip.presolve.symmetry.lexred=off\|static\|dynamic` | <B k="off">None</B> | With `symmetry`, handle the generators no orbitope takes by lexicographic reduction at the nodes instead of Schreier–Sims cuts, compared in the permutation's column order or in the order the path branched. |
 | `symmetry_orbital` | `mip.presolve.symmetry.orbital=true\|false` | <B k="carry">true</B> | With `symmetry`, the generators no orbitope takes can be handled by orbital fixing at the nodes instead of Schreier–Sims cuts: every orbit that holds a column the path branched to 0 is fixed to 0. The cuts are kept when they move the root LP's bound. `symmetry_lexred` wins when both are set. |
 | `symmetry_leaders_not_binary` | `mip.presolve.symmetry.leaders_not_binary=true\|false` | <B k="carry">true</B> | With `symmetry`, generators that move a column that is not binary get Schreier–Sims cuts that order those columns, and no other handling. |
+| `symmetry_leaders_with_objective` | `mip.presolve.symmetry.leaders_with_objective=true\|false` | <B k="carry">true</B> | Whether the cuts that order the columns that are not binary are built on a model with an objective; off, they are built only on a model without one, and the generators go to the other handlings. |
 | `implied_integers` | `mip.presolve.implied_integers=true\|false` | <B k="carry">true</B> | Find the continuous columns that are implied integers and count them as integers in the objective lattice the search prunes by. |
 
 [Full detail →](/milp/presolve/)

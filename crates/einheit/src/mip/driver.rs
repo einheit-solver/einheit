@@ -1498,7 +1498,10 @@ fn race_on<Br: Brancher, R: Reporter>(
             opts.symmetry_orbitopes && opts.propagation,
             opts.symmetry_lexred.is_some(),
             opts.symmetry_orbital,
-            opts.symmetry_leaders_not_binary,
+            // The chain over columns that are not binary, on a model with an objective only
+            // when asked for ([`Options::symmetry_leaders_with_objective`]).
+            opts.symmetry_leaders_not_binary
+                && (opts.symmetry_leaders_with_objective || lp.obj.iter().all(|&c| c == 0.0)),
             &mut sym,
             &mut orbitopes,
             &mut lexperms,

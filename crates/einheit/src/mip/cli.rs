@@ -517,6 +517,10 @@
 //!   the same approach as SCIP's default leader rule: the cuts order them, no binary is cut, and
 //!   those generators go to no other handling ([`Options::symmetry_leaders_not_binary`]).
 //!   Default `on`. `stats.symmetry_leaders_not_binary` counts those leaders.
+//! - `mip.presolve.symmetry_leaders_with_objective=true|false`: whether that chain is built on a
+//!   model with an objective. Off, it is built only on a model whose objective is zero, and on
+//!   any other model those generators are handled as if they moved binaries only
+//!   ([`Options::symmetry_leaders_with_objective`]). Default `on`.
 //! - `mip.presolve.implied_integers=true|false`: find the continuous columns that are implied
 //!   integers ([`crate::mip::implied`]; Achterberg et al. 2020): a column an equation over
 //!   integers defines with integral ratios, or one whose every row and bound would. The prune

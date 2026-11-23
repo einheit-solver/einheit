@@ -2871,6 +2871,21 @@ pub static FLAGS: &[Flag] = &[
         name: "",
         value: ON_OFF,
         group: Group::Presolve,
+        help: "Whether the cuts that order the columns that are not binary are built on a model \
+               with an objective; off, they are built only on a model without one, and the \
+               generators go to the other handlings.",
+        default: Some(|o| on_off(o.symmetry_leaders_with_objective)),
+        key: Some("mip.presolve.symmetry.leaders_with_objective"),
+        fields: &[field!(symmetry_leaders_with_objective)],
+        apply: |p, v| {
+            p.opts.symmetry_leaders_with_objective = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Presolve,
         help: "Find the continuous columns that are implied integers and count them as \
                integers in the objective lattice the search prunes by.",
         default: Some(|o| on_off(o.implied_integers)),

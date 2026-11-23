@@ -889,6 +889,13 @@ pub struct Options {
     /// order them and no binary is cut. Those generators go to no other handling. Default
     /// **on**. Off, the generators are handled as if they moved binaries only.
     pub symmetry_leaders_not_binary: bool,
+    /// Whether [`symmetry_leaders_not_binary`](Self::symmetry_leaders_not_binary) applies to a
+    /// model with an objective. Off, the chain over those columns is built only on a model
+    /// whose objective is zero, where no pseudocost tells two columns apart and the cuts are
+    /// what orders the search; on a model with an objective those generators are handled as if
+    /// they moved binaries only, which leaves them to orbital fixing. Default **on**: the chain
+    /// on every model.
+    pub symmetry_leaders_with_objective: bool,
     /// Find the continuous columns that are implied integers ([`implied`]; Achterberg et al.
     /// 2020) and count them as integers in the objective lattice of the prune rule
     /// ([`PruneRule::with_implied_integers`]): a model whose objective is integral only through
@@ -1334,6 +1341,7 @@ impl Default for Options {
             symmetry_lexred: None,
             symmetry_orbital: true,
             symmetry_leaders_not_binary: true,
+            symmetry_leaders_with_objective: true,
             implied_integers: true,
             coefficient_strengthening: true,
             implied_strengthening: ImpliedStrengthening::Off,
@@ -1484,6 +1492,10 @@ impl std::fmt::Debug for Options {
             .field(
                 "symmetry_leaders_not_binary",
                 &self.symmetry_leaders_not_binary,
+            )
+            .field(
+                "symmetry_leaders_with_objective",
+                &self.symmetry_leaders_with_objective,
             )
             .field("implied_integers", &self.implied_integers)
             .field("coefficient_strengthening", &self.coefficient_strengthening)

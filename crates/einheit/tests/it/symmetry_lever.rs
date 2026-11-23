@@ -526,6 +526,45 @@ fn a_symmetry_that_moves_continuous_columns_keeps_its_optimum() {
     }
 }
 
+/// `symmetry_leaders_with_objective` off keeps the chain over the loads for a model without an
+/// objective only. With the largest load as the objective no load leads and the bin swaps are
+/// handled over their binaries; with the objective zeroed the loads lead as before. The answer
+/// is the carry's in both.
+#[test]
+fn the_chain_over_other_columns_can_be_kept_for_models_without_an_objective() {
+    let with_objective = loaded_bins(&[7.0, 6.0, 5.0, 4.0, 4.0, 3.0, 2.0], 3);
+    let mut without = with_objective.clone();
+    without.obj = vec![0.0; without.num_cols()];
+    for racers in [1, 3] {
+        let arm = |keep: bool| {
+            mip::Options {
+                presolve: false,
+                symmetry_orbitopes: false,
+                symmetry_orbital: true,
+                symmetry_leaders_with_objective: keep,
+                ..opts(racers, true)
+            }
+            .with_brancher(mip::BranchingRule::most_fractional())
+        };
+        let carry = mip::solve(&with_objective, &arm(true));
+        assert_eq!(carry.symmetry.leaders_not_binary, 2, "{:?}", carry.symmetry);
+        let sol = mip::solve(&with_objective, &arm(false));
+        assert_eq!(sol.status, mip::Status::Optimal);
+        assert!(
+            (sol.objective - carry.objective).abs() < 1e-6,
+            "{} against {}",
+            sol.objective,
+            carry.objective
+        );
+        assert_eq!(sol.symmetry.leaders_not_binary, 0, "{:?}", sol.symmetry);
+        assert!(sol.symmetry.generators >= 2, "{:?}", sol.symmetry);
+        let free = mip::solve(&without, &arm(false));
+        assert_eq!(free.status, mip::Status::Optimal);
+        assert_eq!(free.symmetry.leaders_not_binary, 2, "{:?}", free.symmetry);
+        assert_eq!(free.symmetry.orbital, 0, "{:?}", free.symmetry);
+    }
+}
+
 /// Distinct bin capacities leave nothing to find, and the search says so.
 #[test]
 fn distinct_bins_find_no_symmetry() {
