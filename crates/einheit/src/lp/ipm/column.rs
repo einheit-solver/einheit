@@ -149,6 +149,11 @@ impl ColumnEquations {
         self.ne.replaced_pivots()
     }
 
+    /// Whether the system refused memory for the factor.
+    pub(crate) fn refused(&self) -> bool {
+        self.ne.refused()
+    }
+
     /// Factor `K + δ I` for the form's column scaling `theta`.
     pub(crate) fn factorize(&mut self, theta: &[f64], delta: f64, pivot_tol: f64) {
         let m = self.slack.len();

@@ -548,3 +548,27 @@ fn a_fallback_gets_the_time_that_remains() {
     // The rest is `plain`'s: presolve and scaling off, the dual driver.
     assert!(!o.scale);
 }
+
+/// A factor the system has no memory for ends the interior phase and the dual simplex solves the
+/// model, with the refusal on the report. Before this the refused request aborted the process.
+#[test]
+fn a_refused_factor_hands_the_solve_to_the_dual_simplex() {
+    let lp = fixture("afiro");
+    let reference = simplex::solve(&lp, &Options::default());
+    for system in [KktChoice::Normal, KktChoice::Augmented] {
+        let opts = IpmOptions {
+            system,
+            ..IpmOptions::default()
+        };
+        super::cholesky::refuse_allocations(u32::MAX);
+        let sol = solve(&lp, &Options::default(), &opts);
+        super::cholesky::refuse_allocations(0);
+        assert_eq!(sol.status, Status::Optimal, "{system:?}");
+        assert!(
+            (sol.objective - reference.objective).abs() <= 1e-9 * (1.0 + reference.objective.abs())
+        );
+        let rep = sol.ipm.as_ref().expect("report");
+        assert!(rep.factor_refused && rep.fell_back, "{system:?}: {rep:?}");
+        assert_eq!(rep.iters, 0, "{system:?}: no step without a factor");
+    }
+}

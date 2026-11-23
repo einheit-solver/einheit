@@ -1677,6 +1677,7 @@ pub(crate) fn run(
             println!("stats.ipm.converged={}", u8::from(r.converged));
             println!("stats.ipm.handed_off={}", u8::from(r.handed_off));
             println!("stats.ipm.fell_back={}", u8::from(r.fell_back));
+            println!("stats.ipm.factor_refused={}", u8::from(r.factor_refused));
             println!(
                 "stats.ipm.regularization_escalated={}",
                 u8::from(r.regularization_escalated)
@@ -2266,6 +2267,9 @@ struct Outputs<'a> {
 fn ipm_method_label(report: Option<&crate::lp::ipm::IpmReport>, crossover: bool) -> &'static str {
     match report {
         None => "presolve (no solver ran after it)",
+        Some(r) if r.factor_refused => {
+            "dual simplex (no memory for the interior-point method's factor)"
+        }
         Some(r) if r.fell_back => "dual simplex (the interior-point method gave up)",
         Some(r) if r.system.is_empty() => {
             "dual simplex (presolve left no rows for the interior-point method)"

@@ -131,6 +131,9 @@ pub struct IpmReport {
     pub handed_off: bool,
     /// Whether the dual simplex had to take over from scratch (the interior phase failed).
     pub fell_back: bool,
+    /// Whether the system refused memory for the factor, which ended the interior phase: the
+    /// dual simplex took over ([`fell_back`](Self::fell_back) is set too).
+    pub factor_refused: bool,
     /// Simplex iterations of the crossover's cleanup (0 without crossover).
     pub crossover_iters: u64,
     /// The racing cleanup whose optimal basis the crossover returned.
@@ -277,7 +280,8 @@ pub fn solve_model(lp: &Model, opts: &Options, ipm: &IpmOptions) -> Solution {
             sol.stopped_by = Some(name);
             sol
         }
-        Iterate::Failed | Iterate::BrokeDown => {
+        Iterate::Failed | Iterate::BrokeDown | Iterate::Refused => {
+            report.factor_refused = matches!(outcome, Iterate::Refused);
             report.fell_back = true;
             let o = fallback_options(opts, deadline);
             simplex::solve_with_presolve(lp, false, |m| simplex::solve(m, &o))
@@ -332,6 +336,8 @@ enum Iterate {
     /// Failed on a factorization that broke down: a NaN in the iterate or the direction, or an
     /// iterate that diverged.
     BrokeDown,
+    /// The system refused memory for the factor ([`KktSolver::refused`]).
+    Refused,
 }
 
 /// The step-to-boundary fraction.
@@ -527,6 +533,7 @@ fn iterate(
     // ---- Starting point ------------------------------------------------------------------
     let mut pt = match starting_point(form, kkt, &bounds, &mut s) {
         Some(p) => p,
+        None if kkt.refused() => return Iterate::Refused,
         None => return Iterate::Failed,
     };
     let mut xl = vec![0.0; n];
@@ -697,6 +704,9 @@ fn iterate(
             theta[j] = 1.0 / dj;
         }
         kkt.factorize(form, &theta, &pt.x);
+        if kkt.refused() {
+            return Iterate::Refused;
+        }
         report.regularized_pivots = report.regularized_pivots.max(kkt.replaced_pivots());
 
         // ---- Predictor ---------------------------------------------------------------------
@@ -900,6 +910,9 @@ fn starting_point(
     let theta = vec![1.0; n];
     let origin = vec![0.0; n];
     kkt.factorize(form, &theta, &origin);
+    if kkt.refused() {
+        return None;
+    }
     // x = Aᵀ (A Aᵀ)⁻¹ b: the step system with Θ = I, r̂_d = 0, r_p = b.
     let mut x = vec![0.0; n];
     let mut w = vec![0.0; m];

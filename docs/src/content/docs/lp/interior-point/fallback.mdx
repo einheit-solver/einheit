@@ -69,6 +69,18 @@ dual simplex from scratch. Before that fallback, a run that broke down on the au
 repeated once from the starting point under raised regularization
 ([Cholesky factorization](/lp/interior-point/factorization/#regularization)).
 
+## No memory for the factor
+
+The Cholesky factor is the largest allocation an interior-point run makes. Each request for it, the
+factor itself or an update matrix inside the factorization, may be refused by the system when an
+address-space limit or physical memory has no room for it. A refused request ends the iterations,
+and the dual simplex solves the model from scratch. The run sets `stats.ipm.factor_refused=1`
+(`IpmReport::factor_refused`) beside `stats.ipm.fell_back=1`, and the pretty display names the
+method `dual simplex (no memory for the interior-point method's factor)`.
+
+In a MILP whose root LP races the dual simplex against the IPM, the IPM arm then ends this way and
+the race goes on with the dual simplex.
+
 ## Infeasible and unbounded models
 
 The IPM does not detect infeasibility or unboundedness, and produces no certificate. On an
@@ -107,6 +119,7 @@ are not repeated, the driver is the dual simplex, and the rest of your `Options`
 
 - the starting point cannot be computed;
 - the iterations stall, reach `max_iters`, break down or diverge, and no handoff applies;
+- the system refuses memory for the factor ([No memory for the factor](#no-memory-for-the-factor));
 - the crossover ends with a status other than `Optimal`, for a reason other than the time limit:
   every arm dropped out on a singular basis, a cleanup reached `max_iters`, or a cleanup reported
   the model infeasible or unbounded.

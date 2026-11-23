@@ -222,6 +222,16 @@ impl KktSolver {
         }
     }
 
+    /// Whether the system refused memory for the factor of the system in use: the last
+    /// factorization is not usable.
+    pub(crate) fn refused(&self) -> bool {
+        match &self.system {
+            System::Normal(s) => s.refused(),
+            System::Augmented(s) => s.refused(),
+            System::Column(s) => s.refused(),
+        }
+    }
+
     pub(crate) fn replaced_pivots(&self) -> usize {
         match &self.system {
             System::Normal(s) => s.replaced_pivots(),

@@ -90,6 +90,11 @@ impl AugmentedSystem {
         self.num.replaced_pivots()
     }
 
+    /// Whether the system refused memory for the factor ([`Numeric::refused`]).
+    pub(crate) fn refused(&self) -> bool {
+        self.num.refused()
+    }
+
     /// Factor the system for the primal diagonal `dinv` (`Θ⁻¹ + ρ` per column, positive) and the
     /// dual regularization `delta`; a pivot cancelled below `rel_tol` of its diagonal entry is
     /// regularized to magnitude `reg`.

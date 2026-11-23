@@ -223,6 +223,11 @@ impl NormalEquations {
         self.num.replaced_pivots()
     }
 
+    /// Whether the system refused memory for the factor ([`Numeric::refused`]).
+    pub(crate) fn refused(&self) -> bool {
+        self.num.refused()
+    }
+
     /// Assemble `A Θ Aᵀ + δ I` and factor it.
     pub(crate) fn factorize(&mut self, form: &IpmForm, theta: &[f64], delta: f64, pivot_tol: f64) {
         // The dense columns' diagonal contribution, for the regularization of rows they dominate.

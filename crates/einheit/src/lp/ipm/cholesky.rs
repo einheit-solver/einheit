@@ -348,6 +348,39 @@ pub(crate) struct Numeric {
     /// Scratch of the dense update kernel and of a panel block's pivots.
     pack: Vec<f64>,
     dblock: Vec<f64>,
+    /// The system refused memory for the factor or one of its update matrices: the factor is not
+    /// usable, and every later factorization returns at once ([`Numeric::refused`]).
+    refused: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many of this thread's next factor allocations are refused, as the system refuses one
+    /// it has no address space for (tests only).
+    static REFUSE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Refuse this thread's next `n` factor allocations ([`room`]), tests only.
+#[cfg(test)]
+pub(crate) fn refuse_allocations(n: u32) {
+    REFUSE.with(|r| r.set(n));
+}
+
+/// An empty buffer with room for `len` entries, in one request that may be refused: `None` when
+/// the system has no memory for it. A factor is the largest allocation an interior-point solve
+/// makes, and a refused request through `Vec`'s own growth aborts the process.
+fn room(len: usize) -> Option<Vec<f64>> {
+    #[cfg(test)]
+    if REFUSE.with(|r| {
+        let left = r.get();
+        r.set(left.saturating_sub(1));
+        left > 0
+    }) {
+        return None;
+    }
+    let mut v = Vec::new();
+    v.try_reserve_exact(len).ok()?;
+    Some(v)
 }
 
 #[cfg(test)]
@@ -361,8 +394,13 @@ impl Numeric {
     pub(crate) fn new(sym: &Symbolic) -> Self {
         #[cfg(test)]
         NUMERIC_BUILDS.with(|c| c.set(c.get() + 1));
+        let l = room(sym.l_nnz).map(|mut l| {
+            l.resize(sym.l_nnz, 0.0);
+            l
+        });
+        let refused = l.is_none();
         Self {
-            l: vec![0.0; sym.l_nnz],
+            l: l.unwrap_or_default(),
             live: Vec::new(),
             spare: vec![Vec::new(); 64],
             spare_classes: 0,
@@ -378,7 +416,14 @@ impl Numeric {
             ldl_reg: 0.0,
             pack: Vec::new(),
             dblock: Vec::new(),
+            refused,
         }
+    }
+
+    /// Whether the system refused memory for this factor or an update matrix: the factor is not
+    /// usable, and the caller gives the factorization up.
+    pub(crate) fn refused(&self) -> bool {
+        self.refused
     }
 
     /// Factor the symmetric quasi-definite matrix whose lower-triangle values are `values` as
@@ -419,6 +464,9 @@ impl Numeric {
     /// The shared multifrontal loop; `tol` is the relative pivot floor for `L Lᵀ` and the
     /// regularization for `L D Lᵀ`.
     fn factor(&mut self, sym: &Symbolic, values: &[f64], tol: f64) {
+        if self.refused {
+            return;
+        }
         debug_assert_eq!(values.len(), sym.entry_to_l.len());
         self.l.fill(0.0);
         for (q, &v) in values.iter().enumerate() {
@@ -463,7 +511,13 @@ impl Numeric {
                 );
             }
 
-            let mut upd = self.take_buffer(below * below);
+            let Some(mut upd) = self.take_buffer(below * below) else {
+                // No memory for the update matrix: the factor cannot be finished.
+                self.refused = true;
+                self.live.clear();
+                self.live_cap = 0;
+                return;
+            };
 
             // Dense partial factorization of the front's first `width` columns.
             let block = &mut self.l[base..base + height * width];
@@ -542,9 +596,9 @@ impl Numeric {
     /// would take the held storage past the budget. Constant time per call: a pool searched
     /// linearly made a model with many small fronts quadratic in them (rail507's augmented
     /// system, 4.6× slower).
-    fn take_buffer(&mut self, n: usize) -> Vec<f64> {
+    fn take_buffer(&mut self, n: usize) -> Option<Vec<f64>> {
         if n == 0 {
-            return Vec::new();
+            return Some(Vec::new());
         }
         // The smallest class whose every buffer fits, or the top of the class `n` falls in.
         let floor = n.ilog2() as usize;
@@ -563,14 +617,13 @@ impl Numeric {
             None
         };
         if let Some(k) = class {
-            let b = self.spare_pop(k);
-            return b;
+            return Some(self.spare_pop(k));
         }
         while self.live_cap + self.spare_cap + n > self.budget && self.spare_classes != 0 {
             let k = self.spare_classes.trailing_zeros() as usize;
             drop(self.spare_pop(k));
         }
-        Vec::with_capacity(n)
+        room(n)
     }
 
     /// Keep a consumed buffer for reuse, dropping spares (smallest first) past the budget.
@@ -1184,6 +1237,36 @@ mod tests {
                 x_true[i]
             );
         }
+    }
+
+    /// A factor the system has no memory for is refused, not aborted on: refused for `L` when
+    /// the factor is allocated, or for an update matrix while it is factored. The factor then
+    /// reports it and every later factorization returns at once. Before this a refused update
+    /// matrix aborted the process, as the interior-point arm of a root LP race did under an
+    /// 8 GiB cap.
+    #[test]
+    fn a_factor_the_system_has_no_memory_for_is_refused() {
+        let n = 60;
+        let (cp, ri, v, _) = spd_lower(n, 0.1, 7);
+        let order: Vec<usize> = (0..n).collect();
+        let sym = Symbolic::analyze(n, &cp, &ri, &order);
+        // At allocation.
+        refuse_allocations(1);
+        let mut num = Numeric::new(&sym);
+        refuse_allocations(0);
+        assert!(num.refused(), "no memory for L");
+        num.factorize(&sym, &v, 1e-30);
+        assert!(num.refused());
+        // While factoring: L fits, the first update matrix does not.
+        let mut num = Numeric::new(&sym);
+        assert!(!num.refused());
+        refuse_allocations(1);
+        num.factorize(&sym, &v, 1e-30);
+        refuse_allocations(0);
+        assert!(num.refused(), "no memory for an update matrix");
+        assert!(num.live.is_empty(), "no partial update matrix is kept");
+        // A factor with memory still solves.
+        check_solve(n, 0.1, 7, &order);
     }
 
     #[test]
