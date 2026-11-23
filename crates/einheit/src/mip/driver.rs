@@ -3159,7 +3159,26 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
     };
     let (dual_bound, gap) = match o.status {
         Status::Optimal => (objective, 0.0),
-        _ if o.dual_key.is_nan() => (objective, f64::INFINITY),
+        // No racer published a bound: the search stopped before one (a limit during the root).
+        // The root LP's bound, when the root solved, is what was proved; otherwise nothing was,
+        // and the bound is the vacuous one. Never the incumbent's objective, which would claim
+        // the optimality the search never proved.
+        _ if o.dual_key.is_nan() => {
+            let root = o.root.cut_bound;
+            if root.is_finite() && !objective.is_nan() {
+                // A root bound past the incumbent leaves nothing better: it bounds at the incumbent.
+                let db = if shared.dir() > 0.0 {
+                    root.min(objective)
+                } else {
+                    root.max(objective)
+                };
+                (db, (objective - db).abs() / objective.abs().max(1.0))
+            } else if root.is_finite() {
+                (root, f64::INFINITY)
+            } else {
+                (-shared.dir() * f64::INFINITY, f64::INFINITY)
+            }
+        }
         _ => {
             let db = shared.dir() * o.dual_key; // back to model sense
             let gap = if objective.is_nan() || !db.is_finite() {
@@ -11307,6 +11326,42 @@ mod tests {
         );
     }
 
+    /// A search stopped before any racer published a bound reports the root LP's bound when the
+    /// root solved, and the vacuous bound when it did not: never the incumbent's objective, which
+    /// claims an optimality nothing proved. Before the fix both cases reported the
+    /// incumbent as the bound.
+    #[test]
+    fn a_search_stopped_before_any_bound_reports_no_unproved_bound() {
+        // Minimise x + y over binaries with x + y >= 1; the incumbent the search holds is 10.
+        let mut b = ModelBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 1.0);
+        let y = b.add_var("y", 1.0, 0.0, 1.0);
+        b.add_constraint("cover", &[(x, 1.0), (y, 1.0)], 1.0, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        let opts = Options::default();
+        let stopped = |root_cut_bound: f64| {
+            let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+            assert!(shared.offer(
+                Incumbent {
+                    x: vec![0.0; lp.num_cols()],
+                    objective: 10.0,
+                },
+                false
+            ));
+            let mut o = Outcome::at_root(Status::MemLimit, f64::NAN);
+            o.root.cut_bound = root_cut_bound;
+            finish(shared, o)
+        };
+        let none = stopped(f64::NAN);
+        assert_eq!(none.objective, 10.0);
+        assert_eq!(none.dual_bound, f64::NEG_INFINITY, "no bound was proved");
+        assert!(none.gap.is_infinite());
+        let root = stopped(8.0);
+        assert_eq!(root.dual_bound, 8.0, "the root LP's bound");
+        assert!((root.gap - 0.2).abs() < 1e-12, "{}", root.gap);
+    }
+
     /// A restarted search stopped by a limit before its root gave a bound reports the first
     /// search's bound and a finite gap, not the incumbent as its bound with an infinite gap.
     /// Before the fix, a memory limit read during a restarted root reported no gap
@@ -13346,7 +13401,13 @@ mod tests {
                 let inc = incumbent::verify(&lp, &sol.x, 1e-6, 1e-6).expect("a feasible point");
                 assert!((inc.objective - sol.objective).abs() < 1e-6);
                 assert!(sol.objective <= optimum + 1e-6);
-                assert!(sol.gap.is_finite() && sol.gap >= 0.0);
+                // A stop before any racer published a bound proves none: the gap is then
+                // infinite and the bound the vacuous or the root's one, never the incumbent.
+                // Which happens first is timing at four racers.
+                assert!(sol.gap >= 0.0, "{}", sol.gap);
+                if sol.gap.is_infinite() {
+                    assert_ne!(sol.dual_bound, sol.objective, "{racers} racers");
+                }
             }
         }
     }
