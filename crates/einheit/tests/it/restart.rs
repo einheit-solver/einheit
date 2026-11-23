@@ -1185,3 +1185,61 @@ fn a_restarted_search_probes_again_and_restarts_on_what_it_finds() {
         "none of {solves} solves restarted twice with the option: {most}"
     );
 }
+
+/// Arm 6: the root restart's reduced-cost fixing repeated until it fixes nothing new
+/// ([`mip::Options::restart_rcf_until_stable`]) proves the enumerated optimum on twenty 12-item
+/// knapsacks and 60 random pure-integer models at one racer and at three, and on the knapsacks at
+/// one racer the repeated rounds run.
+#[test]
+fn a_restart_whose_fixing_repeats_until_stable_proves_the_enumerated_optimum() {
+    let mut rng = Lcg(3613);
+    let mut models = Vec::new();
+    for _ in 0..60 {
+        let n = rng.int(3, 7) as usize;
+        let m = rng.int(2, 5) as usize;
+        models.push((integer_mip(&mut rng, n, m), false));
+    }
+    for _ in 0..20 {
+        models.push((knapsack(&mut rng, 12), true));
+    }
+    let mut rounds = 0u64;
+    for (model, (lp, is_knapsack)) in models.iter().enumerate() {
+        let want = enumerated_optimum(lp);
+        for racers in [1, 3] {
+            let got = mip::solve(
+                lp,
+                &mip::Options {
+                    racers,
+                    restart: true,
+                    // Any root fixing restarts.
+                    restart_min_fixed_share: 1e-9,
+                    restart_rcf_until_stable: true,
+                    node_limit: Some(50_000),
+                    ..mip::Options::default()
+                }
+                .with_brancher(
+                    mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+                ),
+            );
+            let what = format!("model {model}, {racers} racers");
+            match want {
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
+                Some(z) => {
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
+                    assert!(
+                        (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
+                        "{what}: {} against the enumerated {z}",
+                        got.objective
+                    );
+                }
+            }
+            if *is_knapsack && racers == 1 {
+                rounds += got.restart_rcf_rounds;
+            }
+        }
+    }
+    assert!(
+        rounds > 0,
+        "the repeated fixing never re-solved a knapsack's root"
+    );
+}

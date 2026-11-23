@@ -1147,6 +1147,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.orbital_prunes += first.orbital_prunes;
     later.conflict.add(&first.conflict);
     later.rcf_refusals += first.rcf_refusals;
+    later.restart_rcf_rounds += first.restart_rcf_rounds;
     later.postsolve_rejects += first.postsolve_rejects;
     later.postsolve_repairs += first.postsolve_repairs;
     later.root_lp_bound = first.root_lp_bound;
@@ -2595,6 +2596,7 @@ struct RacerStats {
     rcf_prunes: u64,
     /// LP solutions whose duals could not bound their box.
     rcf_refusals: u64,
+    restart_rcf_rounds: u64,
     /// Integral points split on an indicator's column ([`Branching::Indicator`]).
     indicator_branches: u64,
     /// Child LPs the brancher solved to decide branchings (strong branching), and their simplex
@@ -2933,6 +2935,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.rcf_tightenings += h.stats.rcf_tightenings;
         o.stats.rcf_prunes += h.stats.rcf_prunes;
         o.stats.rcf_refusals += h.stats.rcf_refusals;
+        o.stats.restart_rcf_rounds += h.stats.restart_rcf_rounds;
         o.stats.indicator_branches += h.stats.indicator_branches;
         o.stats.sb_probes += h.stats.sb_probes;
         o.stats.sb_iters += h.stats.sb_iters;
@@ -3050,6 +3053,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         rcf_tightenings: o.stats.rcf_tightenings,
         rcf_prunes: o.stats.rcf_prunes,
         rcf_refusals: o.stats.rcf_refusals,
+        restart_rcf_rounds: o.stats.restart_rcf_rounds,
         restarts: 0,
         restart_fixed: 0,
         implied_integers: 0,
@@ -5775,6 +5779,81 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// when they fix at least the option's share of the free integer columns;
     /// `Some(Restart::NothingBetter)` says the bounds hold no point at all, so the incumbent is
     /// optimal. `None` searches on.
+    /// The root restart's reduced-cost fixing repeated until it fixes nothing new
+    /// ([`Options::restart_rcf_until_stable`]): the root LP solved again over `bounds`, its own
+    /// duals certified and fixed against the cutoff, and propagated, as long as a round tightens a
+    /// bound. Each round's bounds hold for every point better than the incumbent, so their union
+    /// does. `None` when a round proves that no point beats the incumbent; the bounds as they stand
+    /// when a re-solve does not reach an optimum or its certificate is refused.
+    fn rcf_until_stable(
+        &mut self,
+        relax: &Model,
+        rows: &RowView,
+        mut bounds: Vec<(usize, f64, f64)>,
+    ) -> Option<Vec<(usize, f64, f64)>> {
+        let tol = self.tolerances();
+        loop {
+            let mut model = relax.clone();
+            for &(j, lo, hi) in &bounds {
+                model.col_lower[j] = lo;
+                model.col_upper[j] = hi;
+            }
+            let sol = self.solve_lp(&model);
+            self.stats.restart_rcf_rounds += 1;
+            match sol.status {
+                LpStatus::Optimal => {}
+                LpStatus::Infeasible => return None,
+                _ => return Some(bounds),
+            }
+            let mut cert = Certificate::new();
+            if !cert.certify(
+                &model,
+                self.dir,
+                &sol.row_duals,
+                &sol.x,
+                &model.col_lower,
+                &model.col_upper,
+                self.lp_opts.optimality_tol,
+            ) {
+                return Some(bounds);
+            }
+            let mut prop = self.propagator(&model, rows).without_orbitopes();
+            prop.load(&[]);
+            if cert.fix(&mut prop.nb, self.cutoff_key, tol).is_err() {
+                return None;
+            }
+            if self.opts.propagation
+                && prop
+                    .propagate(&model, tol, prop_work(ROOT_PROP_PASSES, rows.nnz()))
+                    .is_err()
+            {
+                return None;
+            }
+            let mut round = Vec::new();
+            prop.own_tightenings(&mut round);
+            let mut by_col: std::collections::BTreeMap<usize, (f64, f64)> =
+                bounds.iter().map(|&(j, lo, hi)| (j, (lo, hi))).collect();
+            let mut moved = false;
+            for (j, lo, hi) in round {
+                let e = by_col
+                    .entry(j)
+                    .or_insert((relax.col_lower[j], relax.col_upper[j]));
+                if lo > e.0 || hi < e.1 {
+                    e.0 = e.0.max(lo);
+                    e.1 = e.1.min(hi);
+                    moved = true;
+                }
+            }
+            bounds = by_col
+                .into_iter()
+                .map(|(j, (lo, hi))| (j, lo, hi))
+                .collect();
+            if !moved || self.shared.halted() {
+                return Some(bounds);
+            }
+        }
+    }
+
     fn restart_decision(&mut self, root_duals: &[f64], root_x: &[f64]) -> Option<Restart> {
         if !self.opts.restart || !self.shared.restart_allowed() || self.shared.halted() {
             return None;
@@ -5814,6 +5893,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         let mut bounds = Vec::new();
         prop.own_tightenings(&mut bounds);
+        if self.opts.restart_rcf_until_stable {
+            match self.rcf_until_stable(relax, &rows, bounds) {
+                Some(more) => bounds = more,
+                None => return Some(Restart::NothingBetter),
+            }
+        }
         let free = |j: usize| relax.is_integer(j) && relax.col_lower[j] < relax.col_upper[j];
         let n_free = (0..relax.num_cols()).filter(|&j| free(j)).count();
         let fixed = bounds

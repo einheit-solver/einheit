@@ -39,6 +39,7 @@
 //! stats.rcf_tightenings=0   # --stats: bounds node LPs' reduced costs tightened, over all nodes
 //! stats.rcf_prunes=0        # --stats: nodes reduced-cost fixing closed
 //! stats.rcf_refusals=0      # --stats: LP solutions whose duals could not bound their box
+//! stats.restart_rcf_rounds=0 # --stats: root LP re-solves of the restart's repeated fixing
 //! stats.heur_jobs=0         # --stats: points the heuristics queue ran
 //! stats.fj_stop=not-run     # --stats: why feasibility jump ended (not-run|found|work|stopped)
 //! stats.fj_moves=0          # --stats: moves feasibility jump took, over its runs
@@ -940,6 +941,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.rcf_tightenings={}", sol.rcf_tightenings);
         println!("stats.rcf_prunes={}", sol.rcf_prunes);
         println!("stats.rcf_refusals={}", sol.rcf_refusals);
+        println!("stats.restart_rcf_rounds={}", sol.restart_rcf_rounds);
         println!("stats.heur_jobs={}", sol.heur_jobs);
         println!("stats.heur_pool_joins={}", sol.heur_pool_joins);
         println!("stats.node_exchanged={}", sol.node_exchanged);

@@ -1940,6 +1940,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Search,
+        help: "Repeat the root restart's reduced-cost fixing until it fixes nothing new, solving \
+               the root LP again over the bounds of each round.",
+        default: Some(|o| on_off(o.restart_rcf_until_stable)),
+        key: Some("mip.restart.rcf_until_stable"),
+        fields: &[field!(restart_rcf_until_stable)],
+        apply: |p, v| {
+            p.opts.restart_rcf_until_stable = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--heur-queue",
         value: Value::Choice(&["beside", "before"]),
         group: Group::Heuristics,

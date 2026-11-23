@@ -699,6 +699,11 @@ pub struct Options {
     /// Whether a restarted search carries the incumbent as a point of its own model, for the
     /// neighbourhoods its heuristics centre on the incumbent.
     pub restart_reference: bool,
+    /// Whether the root restart's reduced-cost fixing repeats until it fixes nothing new: after
+    /// each round the root LP is solved again over the bounds found, and its own duals fix again.
+    /// A degenerate root LP certifies only one of its dual solutions' fixings; the re-solve's
+    /// solution certifies others ([`redcost`]). Default **off** until the MILP gate decides.
+    pub restart_rcf_until_stable: bool,
     /// Restarts per search at most ([`restart::MAX_RESTARTS`] by default).
     pub max_restarts: u32,
     /// Node-LP options. `driver` is forced to [`Driver::Dual`] and `presolve` to
@@ -1294,6 +1299,7 @@ impl Default for Options {
             restart_late: RestartLate::Always,
             restart_min_reduction: 0.0,
             restart_reference: false,
+            restart_rcf_until_stable: false,
             max_restarts: restart::MAX_RESTARTS,
             lp: LpOptions {
                 driver: Driver::Dual,
@@ -1452,6 +1458,7 @@ impl std::fmt::Debug for Options {
             .field("restart_late", &self.restart_late)
             .field("restart_min_reduction", &self.restart_min_reduction)
             .field("restart_reference", &self.restart_reference)
+            .field("restart_rcf_until_stable", &self.restart_rcf_until_stable)
             .field("max_restarts", &self.max_restarts)
             .field("lp", &self.lp)
             .field("callbacks", &self.callbacks)
@@ -1579,6 +1586,9 @@ pub struct Solution {
     /// Node LPs whose duals could not bound the node's box (a dual on a side the box leaves
     /// unbounded), so no reduced-cost fixing ran there.
     pub rcf_refusals: u64,
+    /// Root LP re-solves the root restart's repeated reduced-cost fixing took
+    /// ([`Options::restart_rcf_until_stable`]).
+    pub restart_rcf_rounds: u64,
     /// Times the search restarted from its root ([`Options::restart`]).
     pub restarts: u32,
     /// Integer columns the restarts' root fixings fixed, summed over the restarts.
