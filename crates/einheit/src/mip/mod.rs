@@ -849,6 +849,14 @@ pub struct Options {
     /// ([`submip::MAX_FIXED_SHARE`]). Each run draws another neighbourhood. Default **off** until
     /// the MILP gate decides.
     pub mutation: bool,
+    /// **The neighbourhood rotation** of the heuristics worker's node jobs: each job searches one
+    /// neighbourhood, chosen by the worker's record of each neighbourhood's success — every other job
+    /// RINS while RINS succeeds about as often as the others, and otherwise the best upper
+    /// confidence bound between RINS and the mutation of the incumbent; crossover runs after
+    /// every job either way. Without it every job runs RINS (or RENS), then crossover, then
+    /// [`mutation`](Self::mutation) when on.
+    /// Default **off** until the MILP gate decides.
+    pub lns_rotate: bool,
     /// **Proximity search** ([`submip::proximity`]): when a sub-MIP on the heuristics worker finds
     /// no point and an incumbent exists, the worker searches the whole model for a better point
     /// nearest the incumbent, and again from each point it finds, within one sub-MIP time budget.
@@ -1376,6 +1384,7 @@ impl Default for Options {
             tempering_params: tempering::TemperingParams::default(),
             crossover: true,
             mutation: false,
+            lns_rotate: false,
             proximity: false,
             feasible_rounding: false,
             feasible_rounding_equalities: false,

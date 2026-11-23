@@ -133,6 +133,7 @@ mod lazy_constraints;
 mod level2_boundary;
 mod lexred_lever;
 mod library;
+mod lns_rotate_lever;
 mod load_library;
 mod lp_builder;
 mod lp_format;

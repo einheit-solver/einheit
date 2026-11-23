@@ -554,6 +554,9 @@ pub(crate) struct Shared<'a> {
     /// are still read at every better incumbent, for the proof they give when they leave no
     /// point.
     restart_spent: bool,
+    /// The heuristics worker's record of which neighbourhood a node job searched and whether it
+    /// found a better point ([`Options::lns_rotate`], [`LnsRecord`]).
+    lns: Mutex<LnsRecord>,
     /// The key of the incumbent this search started from, when a restart started it; `inf`
     /// otherwise ([`Options::restart_same_incumbent`]).
     seed_key: f64,
@@ -783,6 +786,7 @@ impl<'a> Shared<'a> {
             reference: None,
             root_time: OnceLock::new(),
             restart_spent: false,
+            lns: Mutex::new(LnsRecord::default()),
             seed_key: f64::INFINITY,
             solutions: Mutex::new(Vec::new()),
             search_installs: AtomicU64::new(0),
@@ -1090,6 +1094,23 @@ impl<'a> Shared<'a> {
             self.floor_key = self.floor_key.max(key);
         }
         self
+    }
+
+    /// The neighbourhood a node job searches next among those `available`
+    /// ([`LnsRecord::pick`]); `None` when none is.
+    pub(crate) fn lns_pick(&self, available: [bool; LNS_KINDS]) -> Option<usize> {
+        self.lns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pick(available)
+    }
+
+    /// Record that a node job searched neighbourhood `kind` and whether it found a better point.
+    pub(crate) fn lns_record(&self, kind: usize, won: bool) {
+        self.lns
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record(kind, won);
     }
 
     /// Whether the chain of restarts on root fixings has ended for this solve.
@@ -2911,4 +2932,124 @@ fn floor_key(lp: &Model, dir: f64) -> f64 {
         }
     }
     key
+}
+
+/// The neighbourhoods a node job of the heuristics worker chooses between with
+/// [`Options::lns_rotate`](crate::mip::Options::lns_rotate): the sub-MIP around the job's point
+/// (RINS with an incumbent, RENS without) and the mutation of the incumbent.
+pub(crate) const LNS_KINDS: usize = 2;
+/// [`LNS_KINDS`]: the sub-MIP around the job's point.
+pub(crate) const LNS_RINS: usize = 0;
+/// [`LNS_KINDS`]: the mutation of the incumbent.
+pub(crate) const LNS_MUTATION: usize = 1;
+
+/// The weight of the exploration term in the neighbourhood choice. Provisional, not fitted: the
+/// value of the published upper-confidence rule the selection follows.
+const LNS_EXPLORE: f64 = 0.5;
+
+/// Which neighbourhoods the node jobs searched and how often each found a better point: every
+/// other job searches RINS while RINS succeeds about as often as the other neighbourhood
+/// (or has run fewer than three times); the others go to the neighbourhood with the best upper
+/// confidence bound on its success rate (Auer, Cesa-Bianchi & Fischer 2002), the rule SCIP's
+/// adaptive large neighbourhood search builds on (Hendel 2022).
+#[derive(Debug, Default)]
+pub(crate) struct LnsRecord {
+    calls: [f64; LNS_KINDS],
+    wins: [f64; LNS_KINDS],
+    rounds: u64,
+}
+
+impl LnsRecord {
+    /// The neighbourhood the next job searches among those `available`; `None` when none is.
+    pub(crate) fn pick(&mut self, available: [bool; LNS_KINDS]) -> Option<usize> {
+        let rate = |k: usize| {
+            if self.calls[k] > 0.0 {
+                self.wins[k] / self.calls[k]
+            } else {
+                0.0
+            }
+        };
+        let best_other = (0..LNS_KINDS)
+            .filter(|&k| k != LNS_RINS && self.calls[k] > 0.0)
+            .map(rate)
+            .fold(0.0, f64::max);
+        let turn = self.rounds.is_multiple_of(2);
+        self.rounds += 1;
+        if available[LNS_RINS]
+            && turn
+            && (self.calls[LNS_RINS] < 3.0
+                || (rate(LNS_RINS) > 0.0 && rate(LNS_RINS) >= 0.5 * best_other))
+        {
+            return Some(LNS_RINS);
+        }
+        let total: f64 = self.calls.iter().sum();
+        let mut best: Option<(usize, f64)> = None;
+        for k in 0..LNS_KINDS {
+            if !available[k]
+                || (k == LNS_RINS && available[LNS_MUTATION] && self.calls[LNS_RINS] < 3.0)
+            {
+                continue;
+            }
+            let score = (self.wins[k] + 0.5) / (self.calls[k] + 1.0)
+                + LNS_EXPLORE * ((total + 1.0).ln() / (self.calls[k] + 1.0)).sqrt();
+            if best.is_none_or(|(_, b)| score > b) {
+                best = Some((k, score));
+            }
+        }
+        best.map(|(k, _)| k)
+            .or(available[LNS_RINS].then_some(LNS_RINS))
+    }
+
+    /// Count one search of neighbourhood `kind`, a win when it found a better point.
+    pub(crate) fn record(&mut self, kind: usize, won: bool) {
+        self.calls[kind] += 1.0;
+        if won {
+            self.wins[kind] += 1.0;
+        }
+    }
+}
+
+#[cfg(test)]
+mod lns_tests {
+    use super::*;
+
+    /// The first jobs alternate RINS with the others; RINS keeps every other job while it
+    /// succeeds as often as the best other neighbourhood; a neighbourhood that is not available
+    /// is never picked; with only RINS available it runs every job.
+    #[test]
+    fn rins_takes_every_other_job_while_it_succeeds() {
+        let all = [true, true];
+        let mut rec = LnsRecord::default();
+        let mut picks = Vec::new();
+        for _ in 0..6 {
+            let k = rec.pick(all).unwrap();
+            // RINS wins every time, the others never.
+            rec.record(k, k == LNS_RINS);
+            picks.push(k);
+        }
+        assert_eq!(picks[0], LNS_RINS);
+        assert_eq!(picks[2], LNS_RINS);
+        assert_eq!(picks[4], LNS_RINS);
+        assert!(picks[1] != LNS_RINS && picks[3] != LNS_RINS, "{picks:?}");
+
+        // RINS that never succeeds loses its turn once it has run three times and another
+        // neighbourhood has succeeded.
+        let mut rec = LnsRecord::default();
+        for k in [LNS_RINS, LNS_RINS, LNS_RINS] {
+            rec.record(k, false);
+        }
+        rec.record(LNS_MUTATION, true);
+        assert_eq!(
+            rec.pick(all),
+            Some(LNS_MUTATION),
+            "a winning mutation takes RINS's turn"
+        );
+
+        let mut rec = LnsRecord::default();
+        for _ in 0..4 {
+            assert_eq!(rec.pick([true, false]), Some(LNS_RINS));
+        }
+        assert_eq!(rec.pick([false, false]), None);
+        assert_eq!(rec.pick([false, true]), Some(LNS_MUTATION));
+    }
 }

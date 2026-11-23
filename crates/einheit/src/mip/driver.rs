@@ -31,8 +31,8 @@ use crate::mip::cuts::{Cut, Family};
 use crate::mip::dive;
 use crate::mip::dual_agg;
 use crate::mip::fabric::{
-    Claimed, Donated, Found, Halt, HeurJob, JobFeatures, OuterHalt, Polled, Postsolve, RacedProbe,
-    Shared, Work,
+    self, Claimed, Donated, Found, Halt, HeurJob, JobFeatures, OuterHalt, Polled, Postsolve,
+    RacedProbe, Shared, Work,
 };
 use crate::mip::fixprop;
 use crate::mip::fj;
@@ -5144,11 +5144,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let inc_key = self.shared.incumbent_key();
         if job.root {
             self.deferred_heuristics(&job.basis, &job.x, job.root_lp_iters);
+            self.maybe_crossover();
+        } else if self.opts.lns_rotate {
+            self.rotate_neighbourhood(&job.x, inc_key);
         } else {
             self.maybe_sub_mip(&job.x);
+            self.maybe_crossover();
         }
-        self.maybe_crossover();
-        if self.shared.incumbent_key() >= inc_key {
+        if !self.opts.lns_rotate && self.shared.incumbent_key() >= inc_key {
             self.maybe_mutation();
         }
         if !job.root {
@@ -6763,7 +6766,36 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// asking for a better objective. Each run draws its columns with the next seed, so a
     /// neighbourhood that held nothing is not drawn again.
     fn maybe_mutation(&mut self) {
-        if !self.opts.mutation || !self.on_job || self.shared.halted() {
+        if !self.opts.mutation {
+            return;
+        }
+        self.mutate();
+    }
+
+    /// A node job's one neighbourhood under [`Options::lns_rotate`]: the shared record picks
+    /// RINS (RENS without an incumbent), the mutation or crossover among those that can run, the
+    /// job searches it, and the record learns whether it found a better point than `inc_key`.
+    fn rotate_neighbourhood(&mut self, x: &[f64], inc_key: f64) {
+        // Crossover runs after every job as without the rotation: it pairs each new incumbent with
+        // the pool once, and on seats such as neos-933966 its points are the search's best.
+        // The rotation chooses between the job's own neighbourhoods.
+        let centre = self.rins_centre().is_some();
+        let available = [true, centre];
+        if let Some(kind) = self.shared.lns_pick(available) {
+            match kind {
+                fabric::LNS_MUTATION => self.mutate(),
+                _ => self.maybe_sub_mip(x),
+            }
+            self.shared
+                .lns_record(kind, self.shared.incumbent_key() < inc_key);
+        }
+        self.maybe_crossover();
+    }
+
+    /// The mutation sub-MIP itself, whatever [`Options::mutation`] says: [`Self::maybe_mutation`]
+    /// and the rotation call it.
+    fn mutate(&mut self) {
+        if !self.on_job || self.shared.halted() {
             return;
         }
         let Some(centre) = self.rins_centre() else {

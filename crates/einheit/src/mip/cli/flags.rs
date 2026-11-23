@@ -2380,6 +2380,21 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "Each node job of the heuristics worker searches one neighbourhood, chosen by its \
+               success so far: RINS on every other job while it succeeds, else the best of RINS, \
+               the mutation of the incumbent and crossover.",
+        default: Some(|o| on_off(o.lns_rotate)),
+        key: Some("mip.heuristics.lns_rotate"),
+        fields: &[field!(lns_rotate)],
+        apply: |p, v| {
+            p.opts.lns_rotate = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--proximity",
         value: ON_OFF,
         group: Group::Heuristics,
