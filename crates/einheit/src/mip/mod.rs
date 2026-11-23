@@ -674,12 +674,9 @@ pub struct Options {
     /// incumbent, fix columns from the root LP's reduced costs and the rows, and when at least
     /// [`restart_min_fixed_share`](Self::restart_min_fixed_share) of the free integer columns are fixed, start the
     /// search over on that model presolved again, keeping the incumbent and the root's cuts.
-    /// Default **off**.
-    // **Root restarts** ([`restart`]): after the root's cut loop and heuristics, with an
-    // incumbent, fix columns from the root LP's reduced costs and the rows, and when at least
-    // [`restart_min_fixed_share`](Self::restart_min_fixed_share) of the free integer columns are fixed, start the
-    // search over on that model presolved again, keeping the incumbent and the root's cuts.
-    // Default **off** until the MILP gate decides (lever-promotion protocol).
+    /// Default **on**, with [`restart_reference`](Self::restart_reference) (ADR 0273, the root
+    /// restart with its incumbent is on by default: it proves a model the search without it
+    /// does not).
     pub restart: bool,
     /// The share of the root's free integer columns the root fixing must fix for a restart
     /// ([`restart::SHARE`] by default). A racing probe's restart reads
@@ -697,7 +694,8 @@ pub struct Options {
     /// restart on root fixings again. `0.0` asks for nothing.
     pub restart_min_reduction: f64,
     /// Whether a restarted search carries the incumbent as a point of its own model, for the
-    /// neighbourhoods its heuristics centre on the incumbent.
+    /// neighbourhoods its heuristics centre on the incumbent. Default **on** (ADR 0273, the root
+    /// restart with its incumbent is on by default).
     pub restart_reference: bool,
     /// Whether the root restart's reduced-cost fixing repeats until it fixes nothing new: after
     /// each round the root LP is solved again over the bounds found, and its own duals fix again.
@@ -1318,12 +1316,12 @@ impl Default for Options {
             reduced_cost_fixing: true,
             conflict_analysis: false,
             conflict_shorten: false,
-            restart: false,
+            restart: true,
             restart_min_fixed_share: restart::SHARE,
             probing_restart_min_fixed_share: restart::PROBE_SHARE,
             restart_late: RestartLate::Always,
             restart_min_reduction: 0.0,
-            restart_reference: false,
+            restart_reference: true,
             restart_rcf_until_stable: false,
             max_restarts: restart::MAX_RESTARTS,
             lp: LpOptions {

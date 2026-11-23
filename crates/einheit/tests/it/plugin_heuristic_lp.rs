@@ -130,6 +130,8 @@ fn bare(heuristics: Vec<Heuristic>) -> mip::Options {
         coefficient_strengthening: false,
         // One racer: the node-count comparison needs one search path.
         racers: 1,
+        // No restart: a heuristic runs at every root, and the tests count its runs at one root.
+        restart: false,
         ..mip::Options::default()
     }
 }

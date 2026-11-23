@@ -339,6 +339,9 @@ fn gap_limit_stops_early_with_honest_status_and_within_gap_incumbent() {
         reduced_cost_fixing: false,
         probing_cutoff: false,
         coefficient_strengthening: false,
+        // No restart: the restart can prove this knapsack's incumbent optimal before the gap
+        // stop cuts the tree off, and the test needs the stop.
+        restart: false,
         ..mip::Options::default()
     };
     let exact = mip::solve(

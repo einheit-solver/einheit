@@ -654,6 +654,9 @@ fn memory_limit_flag_stops_with_memlimit_and_reports_the_limit() {
         "mip.racers=1",
         "--set",
         "mip.probing.cutoff=false",
+        // No restart: the restarted model can close at its root, before a node loop reads memory.
+        "--set",
+        "mip.restart.enabled=false",
         "--stats",
     ]);
     assert_eq!(kv["status"], "memlimit");

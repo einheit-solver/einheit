@@ -361,8 +361,8 @@
 //! - `mip.restart.enabled=true|false`: after the root's cut loop and heuristics, with an incumbent, fix columns
 //!   from the root LP's reduced costs and the rows; when the fixings fix at least the restart
 //!   share of the free integer columns, start the search over on that model presolved again,
-//!   keeping the incumbent and the root's cuts, at most eight times. Default `off` until the MILP
-//!   gate decides; `stats.restarts` and `stats.restart_fixed` report it.
+//!   keeping the incumbent and the root's cuts, at most eight times. Default `on`
+//!   (ADR 0273, the root restart with its incumbent is on by default); `stats.restarts` and `stats.restart_fixed` report it.
 //! - `mip.heuristics.queue.mode=beside|before`: costly heuristics stop blocking the race. Inline heuristics
 //!   (fix-and-propagate) still run on the lead after the root's cut loop; the deferred ones (the
 //!   pump, the dive, the sub-MIP) move to a worker on one racer's thread, which runs them from the
@@ -385,8 +385,8 @@
 //!   ([`Options::restart_min_reduction`]). Default `0`.
 //! - `mip.restart.reference=true|false`: a restarted search carries the incumbent as a
 //!   point of its own model, for the neighbourhoods its heuristics centre on the incumbent
-//!   ([`Options::restart_reference`]). Default `off`. `stats.sub_mip_carried` counts the
-//!   sub-MIPs centred on it.
+//!   ([`Options::restart_reference`]). Default `on` (ADR 0273, the root restart with its
+//!   incumbent is on by default). `stats.sub_mip_carried` counts the sub-MIPs centred on it.
 //! - `mip.lp.node.dse_per_row_below=M`: route the DSE recompute of node **re-solves** to the per-row
 //!   kernel when the model has fewer than `M` rows (the batched pass's fixed setup never amortizes
 //!   on tiny warm solves). Default off — the batched default applies everywhere. Read the effect

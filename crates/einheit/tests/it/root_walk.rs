@@ -135,8 +135,10 @@ fn a_walk_before_the_loop_that_finds_nothing_walks_again_after_it() {
         // No cuts: the cut loop's point is the root LP's, so the walk after the loop repeats the
         // walk before it, step for step. No cutoff probing: its probes prove the first incumbent
         // at the root, and the test needs the root branched. No parity check: the equation makes
-        // y odd, which fixes y = 1 and leaves no walk to run.
+        // y odd, which fixes y = 1 and leaves no walk to run. No restart: the root's reduced-cost
+        // fixing would restart on a model whose root closes, and the test needs the root branched.
         root_cuts: false,
+        restart: false,
         probing_cutoff: false,
         parity: false,
         ..opts(true, before)

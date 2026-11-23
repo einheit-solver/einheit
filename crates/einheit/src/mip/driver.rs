@@ -1209,6 +1209,73 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.implied_rounds += first.implied_rounds;
     later.implied_aggregated += first.implied_aggregated;
     later.implied_lifted += first.implied_lifted;
+    // The work the first search's heuristics, tree and plugins did is the solve's work too.
+    later.prop_prunes += first.prop_prunes;
+    later.prop_root_tightenings = first.prop_root_tightenings;
+    later.rcf_root_tightenings = first.rcf_root_tightenings;
+    later.rcf_tightenings += first.rcf_tightenings;
+    later.rcf_prunes += first.rcf_prunes;
+    later.indicator_branches += first.indicator_branches;
+    later.fj_moves += first.fj_moves;
+    later.fj_runs += first.fj_runs;
+    later.tempering_rounds += first.tempering_rounds;
+    later.tempering_points += first.tempering_points;
+    later.fp_pumps += first.fp_pumps;
+    later.fp_found += first.fp_found;
+    later.dive_solves += first.dive_solves;
+    later.fixprop_walks += first.fixprop_walks;
+    later.fixprop_found += first.fixprop_found;
+    later.fixprop_decisions += first.fixprop_decisions;
+    later.fix_propagate_flips += first.fix_propagate_flips;
+    later.fixprop_backtracks += first.fixprop_backtracks;
+    later.fixprop_repairs += first.fixprop_repairs;
+    later.fixprop_repaired += first.fixprop_repaired;
+    later.sub_mip_nodes += first.sub_mip_nodes;
+    later.sub_mip_runs += first.sub_mip_runs;
+    later.sub_mip_empty += first.sub_mip_empty;
+    later.sub_mip_found += first.sub_mip_found;
+    later.crossover_runs += first.crossover_runs;
+    later.crossover_found += first.crossover_found;
+    later.proximity_runs += first.proximity_runs;
+    later.proximity_found += first.proximity_found;
+    later.fra_lp_iters += first.fra_lp_iters;
+    later.fra_found += first.fra_found;
+    later.fra_eq_found += first.fra_eq_found;
+    later.local_mip_runs += first.local_mip_runs;
+    later.local_mip_points += first.local_mip_points;
+    later.local_mip_found += first.local_mip_found;
+    later.local_mip_secs += first.local_mip_secs;
+    later.node_retries += first.node_retries;
+    later.unresolved_nodes += first.unresolved_nodes;
+    later.node_resolves += first.node_resolves;
+    later.sb_helped_probes += first.sb_helped_probes;
+    later.sb_budget_skips += first.sb_budget_skips;
+    later.level2_imports += first.level2_imports;
+    later.level2_rejects += first.level2_rejects;
+    later.donations += first.donations;
+    later.indicator_rejects += first.indicator_rejects;
+    later.indicator_couplings += first.indicator_couplings;
+    later.lazy_rows += first.lazy_rows;
+    later.node_cuts += first.node_cuts;
+    later.node_cut_loops += first.node_cut_loops;
+    later.node_cuts_removed += first.node_cuts_removed;
+    later.node_cut_misfits += first.node_cut_misfits;
+    later.path_versions += first.path_versions;
+    later.path_rows_dropped += first.path_rows_dropped;
+    later.path_rows_returned += first.path_rows_returned;
+    later.path_full_returns += first.path_full_returns;
+    later.root_cuts_plugin = first.root_cuts_plugin;
+    // A plugin that contributed to either search contributed to the solve.
+    for name in &first.contributors {
+        if !later.contributors.contains(name) {
+            later.contributors.push(name.clone());
+        }
+    }
+    for name in &first.trusted {
+        if !later.trusted.contains(name) {
+            later.trusted.push(name.clone());
+        }
+    }
 }
 
 /// A search of `orig` with indicators `sides`, whose racers search `searched`: `orig` with the
@@ -8643,6 +8710,19 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 _ => (Status::Unknown, f64::NAN, Vec::new()),
             },
         };
+        // A restarted search starts from an incumbent, and its model holds only the points
+        // better than it: reduced-cost fixing cut the rest away. An LP optimum no better than
+        // that incumbent, or no point at all, leaves the incumbent the answer, and the LP's
+        // point is never reported over it.
+        if self.shared.incumbent_key().is_finite() {
+            match status {
+                Status::Optimal if self.key(obj) >= self.shared.incumbent_key() => {
+                    return self.outcome(Status::Optimal, f64::NAN);
+                }
+                Status::Infeasible => return self.outcome(Status::Infeasible, f64::NAN),
+                _ => {}
+            }
+        }
         Outcome {
             lp_point: Some((obj, x)),
             // The bound is the LP objective itself (NaN without one).
@@ -10280,6 +10360,73 @@ mod tests {
         assert!(out.lp_point.is_none(), "the answer is the incumbent");
     }
 
+    /// A restarted model holds only the points better than the incumbent its search starts
+    /// from, and the restart's presolve can fix every integer column away. The LP optimum of
+    /// such a model can be worse than the incumbent, and the incumbent stays the answer: before
+    /// the fix the LP's point was reported as the optimum over it.
+    #[test]
+    fn a_pure_lp_no_better_than_the_seed_reports_the_seed() {
+        // min x  s.t.  x >= 31 as a row, so no bound puts the objective's floor above the
+        // seed: the LP optimum is 31.
+        let mut b = ModelBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 100.0);
+        b.add_constraint("r", &[(x, 1.0)], 31.0, f64::INFINITY);
+        let lp = b.build().unwrap();
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        // The seed a restarted search carries: a point of the model before the restart's
+        // reduced-cost fixing, at 23.
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![23.0],
+                objective: 23.0,
+            },
+            false
+        ));
+        let out = racer.solve_as_pure_lp();
+        assert_eq!(out.status, Status::Optimal);
+        assert!(
+            out.lp_point.is_none(),
+            "the answer is the seed, not the LP's 31"
+        );
+    }
+
+    /// The restarted model with no point at all: the seed is the answer, and the search reports
+    /// it rather than an empty point.
+    #[test]
+    fn an_infeasible_pure_lp_keeps_the_seed() {
+        let mut b = ModelBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 1.0);
+        b.add_constraint("r", &[(x, 1.0)], 2.0, f64::INFINITY);
+        let lp = b.build().unwrap();
+        let opts = Options {
+            racers: 1,
+            presolve: false,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![0.5],
+                objective: 0.5,
+            },
+            false
+        ));
+        let out = racer.solve_as_pure_lp();
+        assert_eq!(out.status, Status::Infeasible);
+        assert!(
+            out.lp_point.is_none(),
+            "the seed is reported, not an empty point"
+        );
+    }
+
     /// A heuristic's point is polished before it is offered, so its continuous columns sit at the
     /// LP's vertex and not anywhere inside the feasibility tolerance. Once the search has halted
     /// the polish LP would stop at once, so no point comes back: the unpolished one reads better
@@ -10807,6 +10954,32 @@ mod tests {
                 ..first.symmetry
             }
         );
+    }
+
+    /// The first search's heuristics, level-2 imports and plugin contributors are the solve's
+    /// work too: a restart adds them to the restarted search's report rather than dropping them.
+    #[test]
+    fn a_restart_reports_the_first_search_heuristic_work_and_contributors() {
+        let lp = binary_knapsack();
+        let solution = || {
+            finish(
+                Shared::new(&lp, None, &Options::default(), -1.0, 1, MemoryWatch::none()),
+                Outcome::at_root(Status::Unknown, f64::NAN),
+            )
+        };
+        let mut first = solution();
+        first.fp_pumps = 3;
+        first.fixprop_walks = 2;
+        first.level2_imports = 1;
+        first.contributors = vec!["a@1".into(), "b@1".into()];
+        let mut later = solution();
+        later.fp_pumps = 1;
+        later.contributors = vec!["b@1".into()];
+        carry_first_race(&mut later, &first);
+        assert_eq!(later.fp_pumps, 4);
+        assert_eq!(later.fixprop_walks, 2);
+        assert_eq!(later.level2_imports, 1);
+        assert_eq!(later.contributors, ["b@1", "a@1"]);
     }
 
     /// Generators offered to the chain and to orbital fixing are handled by one of them: until
@@ -12847,8 +13020,10 @@ mod tests {
         let lp = deeper();
         let mut pc = Pseudocost::default();
         // Root cuts off: the loop closes this fixture's root, and the test needs the tree to branch.
+        // No restart: the root's reduced-cost fixing would restart on a model with no tree left.
         let opts = Options {
             root_cuts: false,
+            restart: false,
             ..Options::default()
         };
         let sol = search_with(&lp, &opts, &mut pc);
@@ -12902,6 +13077,9 @@ mod tests {
             presolve: false,
             root_cuts: false,
             probing_race: false,
+            // No restart: a restarted search branches with a fresh rule, and the lent rule's
+            // count would cover the first search only.
+            restart: false,
             ..Options::default()
         };
         let sol = search_with(&lp, &opts, &mut rel);

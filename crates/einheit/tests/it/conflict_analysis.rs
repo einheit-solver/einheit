@@ -153,6 +153,9 @@ fn wide_roster() -> Vec<(String, Model)> {
 fn shortening(racers: usize, conflict_shorten: bool) -> mip::Options {
     mip::Options {
         conflict_shorten,
+        // No restart: the counts compare one tree with shortening against one without, and a
+        // restart replaces the tree that learns with a smaller one.
+        restart: false,
         ..opts(racers, true)
     }
 }

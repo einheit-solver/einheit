@@ -79,11 +79,13 @@ fn cutoff_probing_proves_the_incumbent_from_the_probes() {
     // One racer and no heuristics queue, so the probes run between the racer's nodes (with more
     // racers they race the search on their own thread, and a model this small can end first); no
     // cuts, so the probes, not the loop, close what is left once the root walk's point is the
-    // incumbent.
+    // incumbent. No restart: the root's reduced-cost fixing would restart on a model whose root
+    // closes, and no node would be left for the probes to run between.
     let lp = aggregated();
     let o = mip::Options {
         root_cuts: false,
         heuristic_queue: false,
+        restart: false,
         ..opts(1, true)
     };
     let sol = mip::solve(&lp, &o);

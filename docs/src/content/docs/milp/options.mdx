@@ -206,11 +206,11 @@ default rule.
 | `reduced_cost_fixing` | `mip.search.reduced_cost_fixing=true\|false` | <B k="carry">true</B> | Tighten bounds from LP reduced costs once an integer point is known. |
 | `conflict_analysis` | `mip.search.conflict.enabled=true\|false` | <B k="off">false</B> | Learn a row from each node LP that is infeasible or reaches the cutoff, and a clause from each node proved empty, and propagate them at every node. Needs `mip.presolve.propagation`. |
 | `conflict_shorten` | `mip.search.conflict.shorten=true\|false` | <B k="off">false</B> | With conflict analysis, shorten a learned row that is too long to the columns whose bounds its node changed, and refuse it only when still too long. |
-| `restart` | `mip.restart.enabled=true\|false` | <B k="off">false</B> | Restart the search after the root when enough integer columns are fixed. |
+| `restart` | `mip.restart.enabled=true\|false` | <B k="carry">true</B> | Restart the search after the root when enough integer columns are fixed. |
 | `restart_min_fixed_share` | `mip.restart.min_fixed_share=F` | <B k="carry">0.2</B> | The share of free integer columns the root fixings must fix for a restart. |
 | `restart_late` | `mip.restart.late=always\|flat\|never` | <B k="carry">Always</B> | When the restart may fire once the tree has run longer than its root took. |
 | `restart_min_reduction` | `mip.restart.min_reduction=F` | <B k="carry">0</B> | The share of free integer columns a restart must remove for the search to restart again. |
-| `restart_reference` | `mip.restart.reference=true\|false` | <B k="off">false</B> | A restarted search keeps the incumbent as a point of its own model, for its neighbourhood heuristics. |
+| `restart_reference` | `mip.restart.reference=true\|false` | <B k="carry">true</B> | A restarted search keeps the incumbent as a point of its own model, for its neighbourhood heuristics. |
 | `max_restarts` | — | <B k="carry">8</B> | Restarts per search at most. |
 | `node_handle` | `mip.lp.node.handle=true\|false` | <B k="carry">true</B> | Solve node LPs on one persistent warm-start handle per racer. |
 | `lp` | `mip.lp.node.dse_per_row_below=M` sets `lp.dse_reopt_per_row_below`; `mip.lp.node.primal_ratio_test=standard\|harris` sets `lp.primal_ratio_test` | <B k="carry">dual simplex, presolve off</B> | The node LPs' options. The search forces the dual simplex and no presolve. |
