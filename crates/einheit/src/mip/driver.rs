@@ -52,7 +52,7 @@ use crate::mip::plugin::{self, Call, HeurTime, Heuristic, LpService, Placement, 
 use crate::mip::probing::Implications;
 use crate::mip::probing::{self, ProbeBudget, ProbeReport};
 use crate::mip::propagate::{Infeasible, NodeBox, Propagator, RowView, Tolerances};
-use crate::mip::prune::PruneRule;
+use crate::mip::prune::{self, PruneRule};
 use crate::mip::pump::EventPump;
 use crate::mip::redcost::Certificate;
 use crate::mip::reporter::{Reporter, SearchEvent, Silent};
@@ -7450,8 +7450,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let keep = open.saturating_sub(excess).max(SPILL_KEEP);
         let ids = self.tree.drain_worst(keep);
         let segment = spill_segment_len(self.spill_mark - target, per_open);
-        // Bound-contiguous batches, best first: a batch is taken back whole.
-        for (k, leaves) in ids.chunks(segment).enumerate() {
+        // Bound-contiguous batches, best first: a batch is taken back whole. A batch whose buffer
+        // the system refuses is split in halves, best half first, down to the smallest segment:
+        // at the limit a request of tens of megabytes is refused where its halves still fit.
+        let mut start = 0;
+        let mut len = segment.min(ids.len());
+        while start < ids.len() {
+            let leaves = &ids[start..start + len];
             match Batch::encode(&self.tree, leaves) {
                 Ok(Some(batch)) => {
                     let open = batch.open();
@@ -7459,7 +7464,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         // The pool's disk is behind: keep these nodes and the rest, and race on.
                         // The next reading tries again; 110 % of the limit still stops the search.
                         self.spill.refused += 1;
-                        for &id in ids[k * segment..].iter() {
+                        for &id in &ids[start..] {
                             self.tree.enqueue(id);
                         }
                         self.tree.compact_chains();
@@ -7473,18 +7478,26 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     }
                 }
                 Ok(None) => {}
+                Err(_) if len > SPILL_SEGMENT_MIN => {
+                    self.spill.split += 1;
+                    len = len.div_ceil(2);
+                    continue;
+                }
                 Err(_) => {
-                    // No memory for the batch's bytes (or a broken forest): keep these nodes and
-                    // the rest. At the limit this stops the search; below it the next reading
-                    // tries again.
+                    // No memory even for the smallest batch's bytes (or a broken forest): keep
+                    // these nodes and the rest. At the limit this stops the search; below it the
+                    // next reading tries again.
                     self.spill.errors += 1;
-                    for &id in ids[k * segment..].iter() {
+                    for &id in &ids[start..] {
                         self.tree.enqueue(id);
                     }
                     self.tree.compact_chains();
                     return false;
                 }
             }
+            // A split holds for the rest of this spill: memory does not come back between batches.
+            start += len;
+            len = len.min(ids.len() - start);
         }
         // The donated nodes' chains are garbage now: make their room the next chains'.
         self.tree.compact_chains();
@@ -7531,16 +7544,33 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.shared.halt(Halt::Memory);
     }
 
-    /// Take the pool's best batch when its best bound beats this racer's frontier (or the frontier
-    /// is empty): the best open work in the search does not wait in the pool while the racers
-    /// search worse nodes. One relaxed load when the pool holds nothing better.
+    /// Take the pool's best batch when its best bound beats this racer's frontier by more than
+    /// bound noise ([`prune::better_than`]), or the frontier is empty: the best open work in the
+    /// search does not wait in the pool while the racers search worse nodes. A racer still above
+    /// its spill's low water takes one only with an empty frontier ([`Racer::holds_its_spill`]).
+    /// One relaxed load when the pool holds nothing better.
     fn pull_batch(&mut self) {
         let frontier = self.tree.best_open_bound().unwrap_or(f64::INFINITY);
-        if self.shared.l1_best_key() < frontier
-            && let Some(batch) = self.shared.take_batch(self.me, frontier)
+        // Better by more than bound noise: a batch whose best bound ties the frontier holds no
+        // better work, and under memory pressure taking it back undoes the spill that made it.
+        let below = prune::better_than(frontier);
+        if self.shared.l1_best_key() < below
+            && !self.holds_its_spill(frontier)
+            && let Some(batch) = self.shared.take_batch(self.me, below)
         {
             self.absorb_batch(batch);
         }
+    }
+
+    /// Whether this racer, with `frontier` as its best open bound, leaves the pool's batches
+    /// where they are: it has spilled (it has a mark), its tree is still at or above its low
+    /// water, and it has open nodes of its own. Decoding a batch at the limit can find no memory
+    /// for its nodes, which are then lost to the search, and the batch came from a spill that
+    /// tree's growth called for. With an empty frontier it takes a batch as before.
+    fn holds_its_spill(&self, frontier: f64) -> bool {
+        frontier.is_finite()
+            && self.spill_mark > 0
+            && self.tree.memory().bytes >= mul_ratio(self.spill_mark, SPILL_LOW_WATER)
     }
 
     /// The most promising open node: from the frontier, after taking the pool's best batch when
@@ -12750,6 +12780,132 @@ mod tests {
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// A batch whose buffer the system refuses is split in halves, and the halves are donated:
+    /// at the limit a request of tens of megabytes is refused where half of it still fits. Before
+    /// this the first refused buffer kept every node in the tree and, at the limit, stopped the
+    /// search with `memlimit`.
+    #[test]
+    fn a_batch_whose_buffer_is_refused_is_donated_in_halves() {
+        let lp = multi_knapsack();
+        let dir = spill_dir("halves");
+        let opts = Options {
+            racers: 1,
+            spill: true,
+            spill_dir: Some(dir.clone()),
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        // Enough open nodes that a batch holds more than the smallest segment.
+        let open = 2_000u64;
+        let step = BranchStep::default();
+        for k in 0..open {
+            racer
+                .tree
+                .push(None, 0, 0.0, 1.0, step, -(k as f64), 1, None);
+        }
+        crate::mip::spill::refuse_buffers(1);
+        let moved = racer.spill_out(Some(1.0));
+        crate::mip::spill::refuse_buffers(0);
+        assert!(moved, "the halves fit");
+        assert_eq!(racer.spill.errors, 0);
+        assert_eq!(racer.spill.split, 1);
+        assert!(racer.spill.handed >= 2, "{} batches", racer.spill.handed);
+        assert!(racer.spill.spilled > 0);
+        assert_eq!(racer.spill.spilled + racer.tree.open_len() as u64, open);
+        drop(racer);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A busy racer takes a batch back only when its best bound beats the frontier by more than
+    /// bound noise. A batch that ties the frontier holds no better work, and taking it back undoes
+    /// the spill that made it: under a memory cap more than half of the spilled nodes came back
+    /// on bounds a few ulps below the frontier.
+    #[test]
+    fn a_batch_that_only_ties_the_frontier_stays_in_the_pool() {
+        let lp = multi_knapsack();
+        let opts = Options {
+            racers: 2,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        let step = BranchStep::default();
+        let frontier = -2.391_033_185_999_998_3;
+        racer.tree.push(None, 0, 0.0, 1.0, step, frontier, 1, None);
+        let batch_at = |best: f64| {
+            let mut tree = Tree::new();
+            tree.push(None, 0, 0.0, 0.0, step, best, 1, None);
+            let leaves = tree.drain_worst(0);
+            Batch::encode(&tree, &leaves).unwrap().unwrap()
+        };
+        // The bound a capped run pulled back on: a few ulps below the frontier.
+        shared.push_batch(batch_at(-2.391_033_185_999_999));
+        racer.pull_batch();
+        assert_eq!(racer.tree.open_len(), 1, "a tie stays in the pool");
+        assert_eq!(shared.pooled().1, 1);
+        // A batch better by more than noise is taken.
+        shared.push_batch(batch_at(frontier - 1e-3));
+        racer.pull_batch();
+        assert_eq!(racer.tree.open_len(), 2, "the better batch is taken");
+        assert_eq!(shared.pooled().1, 1, "the tie is still there");
+    }
+
+    /// A racer whose tree is still at or above its spill's low water leaves a better batch in the
+    /// pool while it has open nodes of its own, and takes it once its frontier is empty. Under a
+    /// cap, racers that took batches back at the limit found no memory to decode them, and the
+    /// search stopped with `memlimit` on nodes it could not store.
+    #[test]
+    fn a_racer_above_its_spills_low_water_takes_a_batch_only_with_an_empty_frontier() {
+        let lp = multi_knapsack();
+        let opts = Options {
+            racers: 2,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        let step = BranchStep::default();
+        racer.tree.push(None, 0, 0.0, 1.0, step, -1.0, 1, None);
+        let mut donor = Tree::new();
+        donor.push(None, 0, 0.0, 0.0, step, -5.0, 1, None);
+        let leaves = donor.drain_worst(0);
+        shared.push_batch(Batch::encode(&donor, &leaves).unwrap().unwrap());
+        // A mark at the tree's size: the tree is above its low water.
+        racer.spill_mark = racer.tree.memory().bytes.max(1);
+        racer.pull_batch();
+        assert_eq!(
+            racer.tree.open_len(),
+            1,
+            "the batch stays while the racer holds its spill"
+        );
+        // Its tree below the low water, it takes the better batch.
+        racer.spill_mark = 4 * racer.tree.memory().bytes;
+        racer.pull_batch();
+        assert_eq!(
+            racer.tree.open_len(),
+            2,
+            "below the low water it takes the batch"
+        );
+        // And with an empty frontier a racer above its low water takes one too.
+        donor.push(None, 0, 0.0, 0.0, step, -5.0, 1, None);
+        let leaves = donor.drain_worst(0);
+        shared.push_batch(Batch::encode(&donor, &leaves).unwrap().unwrap());
+        while let Some(id) = racer.tree.pop_best() {
+            racer.tree.close(id);
+        }
+        racer.spill_mark = 1;
+        racer.pull_batch();
+        assert_eq!(
+            racer.tree.open_len(),
+            1,
+            "an empty frontier takes the batch"
+        );
     }
 
     /// The pool refuses donations once its disk owes more than a sixteenth of the memory limit,

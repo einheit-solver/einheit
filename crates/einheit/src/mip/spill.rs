@@ -232,6 +232,8 @@ pub(crate) struct SpillStats {
     pub(crate) handed: u64,
     /// Donations the pool refused because its disk was behind; the racer kept the nodes.
     pub(crate) refused: u64,
+    /// Batches a racer split in halves because the system refused the buffer for their bytes.
+    pub(crate) split: u64,
     /// Writes that failed (their batches kept in memory) and reads that failed (the search
     /// stops at the memory limit, since their nodes cannot be searched).
     pub(crate) errors: u64,
@@ -247,6 +249,7 @@ impl SpillStats {
         self.peak_nodes += o.peak_nodes;
         self.handed += o.handed;
         self.refused += o.refused;
+        self.split += o.split;
         self.errors += o.errors;
     }
 }

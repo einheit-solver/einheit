@@ -40,6 +40,21 @@ pub struct PruneRule {
     pub implied: usize,
 }
 
+/// Bound keys closer than this, relative to `max(1, |key|)`, are equal for the search: the ε of
+/// the default cutoff, which absorbs the rounding noise in LP dual bounds.
+pub(crate) const BOUND_EPS: f64 = 1e-9;
+
+/// The least bound key below `key` that the search counts as better than `key`
+/// ([`BOUND_EPS`]); `key` itself when it is infinite.
+#[must_use]
+pub(crate) fn better_than(key: f64) -> f64 {
+    if key.is_finite() {
+        key - BOUND_EPS * key.abs().max(1.0)
+    } else {
+        key
+    }
+}
+
 /// How near a lattice value an incumbent's key counts as that value, relative to the key: the
 /// tolerance a column's value is held to when it is accepted as integral.
 const SNAP: f64 = 1e-6;
@@ -131,7 +146,7 @@ impl PruneRule {
     /// The prune threshold for incumbent key `z`: cut a node iff its bound key `≥` this.
     #[must_use]
     pub fn cutoff(&self, incumbent_key: f64) -> f64 {
-        let eps = 1e-9 * incumbent_key.abs().max(1.0);
+        let eps = BOUND_EPS * incumbent_key.abs().max(1.0);
         if self.granularity > 0.0 && self.implied > 0 {
             match self.below(incumbent_key) {
                 Some(lattice) => lattice + eps,

@@ -1214,6 +1214,9 @@ pub struct SpillReport {
     /// Donations the pool refused because its disk was behind; the racer kept those nodes and
     /// went on searching.
     pub refused: u64,
+    /// Batches a racer split in halves because the system refused the buffer for their bytes;
+    /// the halves were donated in their place.
+    pub split: u64,
     /// Writes or reads that failed. A failed write keeps its nodes in memory; a failed read
     /// stops the search at the memory limit, since its nodes cannot be searched.
     pub errors: u64,
@@ -1230,6 +1233,7 @@ impl From<spill::SpillStats> for SpillReport {
             peak_nodes: s.peak_nodes,
             handed: s.handed,
             refused: s.refused,
+            split: s.split,
             errors: s.errors,
         }
     }
