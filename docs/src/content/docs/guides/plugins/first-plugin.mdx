@@ -1,0 +1,96 @@
+---
+title: Write, build and load your first plugin
+description: Create a Rust plugin crate with one observer, build it as a library, and load it into the einheit command with plugins.path and observers.use.
+---
+
+import { Code } from '@astrojs/starlight/components';
+import observer from '../../../../../../crates/einheit-example-plugin/src/observer.rs?raw';
+import lib from '../../../../../../crates/einheit-example-plugin/src/lib.rs?raw';
+import runOut from '../../plugins/_output/observer.rust.txt?raw';
+
+A **plugin** is a library that adds parts to einheit: an observer, a controller, an LP backend, or a
+part of the MILP search. This guide writes the smallest useful plugin, an observer that prints one
+line per progress report, builds it, and loads it into the `einheit` command. It uses the
+observer of [`einheit-example-plugin`](/plugins/examples/), so every output on this page comes from
+a run of that crate.
+
+## Before you start
+
+You need a Rust toolchain and the `einheit` command. The plugin's library must be built for the
+same plugin ABI version as the `einheit` that loads it: `einheit --version` prints it on its
+`plugin ABI:` line.
+
+## Step 1: Create the crate
+
+```sh
+cargo new --lib my-plugin
+cd my-plugin
+cargo add einheit-plugin-sdk
+```
+
+Set the crate type in `Cargo.toml`. `cdylib` is the library einheit loads; `rlib` lets the crate's
+own tests use it:
+
+```toml
+[lib]
+crate-type = ["cdylib", "rlib"]
+```
+
+## Step 2: Write an observer
+
+An observer implements `Observer`. Every method has a default that does nothing, so implement the
+ones you need. This one prints a line on standard error for each progress report of an LP solve,
+and one for each better point a MILP search finds:
+
+<Code code={observer} lang="rust" title="crates/einheit-example-plugin/src/observer.rs" />
+
+## Step 3: Describe and export the plugin
+
+A plugin is a `Plugin` value: a name, a version and its items. `export_plugin!` makes the library
+return it to einheit. The example crate adds an item of every kind; your first plugin needs only
+the line `.observer("log", |_| Ok(Log))`:
+
+<Code code={lib} lang="rust" title="crates/einheit-example-plugin/src/lib.rs" />
+
+The plugin's name is the prefix of its items: this observer is `einheit-example-plugin.log`. Name
+your plugin after its crate.
+
+## Step 4: Build the library
+
+```sh
+cargo build --release
+```
+
+The library is `target/release/libmy_plugin.so` on Linux, `libmy_plugin.dylib` on macOS and
+`my_plugin.dll` on Windows.
+
+## Step 5: Load the plugin and select the observer
+
+Loading a plugin makes its items available; selecting one runs it. `plugins.path` names the
+library, and `observers.use` selects the observer:
+
+<Code lang="console" code={`$ einheit lp two-rows.mps --set plugins.path=target/debug/libeinheit_example_plugin.so \\
+    --set observers.use=einheit-example-plugin.log
+${runOut}`} />
+
+Each `[example]` line is the observer's: one per progress report, with the pivot count, the phase
+and the event. `two-rows.mps` is in `crates/einheit-plugin-sdk/examples/models/`.
+
+To load the plugin without naming its path on every run, install it into the user plugin folder
+with `cargo einheit install --path .` ([Loading plugins](/plugins/loading/)).
+
+## Check the result
+
+| You see | Cause | Fix |
+| --- | --- | --- |
+| No `[example]` lines | The observer is loaded but not selected. | Add `--set observers.use=<plugin>.<item>`. |
+| An error naming the plugin ABI version | The library was built for another einheit release. | Rebuild the plugin against the `einheit-plugin-sdk` that matches `einheit --version`. |
+| An error that the library cannot be opened | The path is wrong, or the crate is not a `cdylib`. | Check the path and the `crate-type` line. |
+| An unknown item name | The selected name does not match `<plugin>.<item>`. | Use the plugin's name from `Plugin::new` and the item's name. |
+
+## Related pages
+
+- [Writing a plugin in Rust](/plugins/writing/) for every kind of item and the plugin's settings.
+- [Loading plugins](/plugins/loading/) for the plugin folder, the project file and `EINHEIT_PLUGIN_PATH`.
+- [Produce custom logs](/guides/monitoring/custom-logs/) for observers in a Rust program.
+- [Give your plugin settings](/guides/plugins/settings/) for the next step.

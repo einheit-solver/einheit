@@ -132,6 +132,7 @@ const topics = [
               {
                 label: 'Writing plugins',
                 items: [
+                  { label: 'Write, build and load your first plugin', slug: 'guides/plugins/first-plugin' },
                   { label: 'Give your plugin settings', slug: 'guides/plugins/settings' },
                   { label: 'Replace the LP solver with your own', slug: 'guides/plugins/lp-backend' },
                 ],

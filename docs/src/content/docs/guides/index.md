@@ -55,5 +55,6 @@ These guides use the MILP solver's plugin kinds, which are a preview.
 
 | Guide | What it covers |
 | --- | --- |
+| [Write, build and load your first plugin](/guides/plugins/first-plugin/) | Create a plugin crate with one observer, build it, and load it into the `einheit` command. |
 | [Give your plugin settings](/guides/plugins/settings/) | Declare, read and set an item's settings. |
 | [Replace the LP solver with your own](/guides/plugins/lp-backend/) | Run LP solves with another solver, wrapped as an LP backend. |
