@@ -1065,6 +1065,21 @@ impl<'a> Shared<'a> {
 
     /// The same state for a restarted search that carries the incumbent as `point`, in the
     /// searched model's space ([`Self::reference`]).
+    /// The same state with the solution pool seeded from `points`, the pool of the search a
+    /// restart came from as points of this search's model ([`Self::solutions`]).
+    pub(crate) fn with_pool(self, points: Vec<Vec<f64>>) -> Self {
+        {
+            let mut pool = self
+                .solutions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            for x in points.into_iter().rev().take(POOL).rev() {
+                pool.push(Arc::new(x));
+            }
+        }
+        self
+    }
+
     pub(crate) fn with_reference(mut self, point: Option<Vec<f64>>) -> Self {
         self.reference = point.map(Arc::new);
         self

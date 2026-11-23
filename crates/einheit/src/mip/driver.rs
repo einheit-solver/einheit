@@ -769,7 +769,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
         proven_by_seed(&mut sol);
     }
     let (
-        Some((model, fixed, prepared, conflicts, closed, orbitopes, point, root_time)),
+        Some((model, fixed, prepared, conflicts, closed, orbitopes, point, root_time, pool)),
         Some(next),
     ) = (restart, next)
     else {
@@ -817,6 +817,8 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     .reduce(f64::max);
     // The incumbent as a point of the restarted model, when the search carries one.
     let point = point.filter(|_| opts.restart_reference);
+    // The solution pool as points of the restarted model ([`Options::restart_pool`]).
+    let pool: Vec<Arc<Vec<f64>>> = if opts.restart_pool { pool } else { Vec::new() };
     // A restart that removed too few of the free integer columns is the last on root fixings
     // ([`Options::restart_min_reduction`]): the search it starts, and those after it, keep
     // their trees.
@@ -851,6 +853,10 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             rounds_done: prepared,
             closed_after_move: after_move,
             reference: point.map(|x| carry_point(&x, Some(&map), &presolved.model)),
+            pool: pool
+                .iter()
+                .map(|x| carry_point(x, Some(&map), &presolved.model))
+                .collect(),
             root_time,
             restart_spent,
             floor,
@@ -883,6 +889,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
                 rounds_done: prepared,
                 closed_after_move: after_move,
                 reference: point.map(|x| carry_point(&x, None, &model)),
+                pool: pool.iter().map(|x| carry_point(x, None, &model)).collect(),
                 root_time,
                 restart_spent,
                 floor,
@@ -923,6 +930,7 @@ type Restarting = (
     Vec<PackingOrbitope>,
     Option<Arc<Vec<f64>>>,
     Option<Duration>,
+    Vec<Arc<Vec<f64>>>,
 );
 
 /// How the root that asks for a restart adopted the closed-root loop, which decides the stop
@@ -963,6 +971,9 @@ struct Carried {
     /// The best root bound of the searches before this one, as a key ([`Shared::with_floor`]):
     /// an incumbent at it is optimal. `None` in the first search.
     floor: Option<f64>,
+    /// The solution pool of the search it restarts, as points of this search's model
+    /// ([`Options::restart_pool`]); empty in the first search.
+    pool: Vec<Vec<f64>>,
 }
 
 /// The options of a search restarted in the closed shape: clique and zero-half cuts and the
@@ -1344,6 +1355,7 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
         Vec::new(),
         None,
         None,
+        Vec::new(),
         None,
         false,
         None,
@@ -1395,6 +1407,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         root_time: carried_root_time,
         restart_spent,
         floor,
+        pool: carried_pool,
     } = carried;
     // The rounds on probing's two-sided results ([`Options::implied_strengthening`]) run where
     // the model already holds a probe's result: in a restarted search, or when probing before
@@ -1671,6 +1684,14 @@ fn race_on<Br: Brancher, R: Reporter>(
         seed,
         // A search that substituted columns out searches another space than the point's.
         carried_reference.filter(|x| chained.is_empty() && x.len() == lp.num_cols()),
+        if chained.is_empty() {
+            carried_pool
+                .into_iter()
+                .filter(|x| x.len() == lp.num_cols())
+                .collect()
+        } else {
+            Vec::new()
+        },
         carried_root_time,
         restart_spent,
         floor,
@@ -2037,6 +2058,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     conflicts: Vec<(u32, u32)>,
     seed: Option<Incumbent>,
     reference: Option<Vec<f64>>,
+    carried_pool: Vec<Vec<f64>>,
     root_time: Option<Duration>,
     restart_spent: bool,
     floor: Option<f64>,
@@ -2102,6 +2124,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     .with_chain(chain)
     .with_restart(allow_restart)
     .with_reference(reference)
+    .with_pool(carried_pool)
     .with_root_time(root_time)
     .with_restart_spent(restart_spent)
     .with_floor(floor)
@@ -2214,6 +2237,8 @@ fn race_shared<Br: Brancher, R: Reporter>(
             // The incumbent as this search holds it, or the one it was itself restarted with.
             shared.search_point().or_else(|| shared.reference()),
             shared.root_time(),
+            // The solution pool crossover draws from ([`Options::restart_pool`]).
+            shared.solutions().0,
         )
     });
     let rule = shared.prune_rule(lp);
@@ -6712,8 +6737,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if !self.opts.crossover || !self.on_job || self.shared.halted() {
             return;
         }
-        let Some(centre) = self.rins_centre() else {
-            return;
+        let model = self.heur_relax();
+        // Around the search's own incumbent; in a restarted search that has installed none yet
+        // and carries its pool, around the incumbent it carries ([`Options::restart_pool`]).
+        let (centre, z) = match self.rins_centre() {
+            Some(centre) => (centre, None),
+            None if self.opts.restart_pool => match self.carried_centre(model) {
+                Some((centre, z)) => (centre, Some(z)),
+                None => return,
+            },
+            None => return,
         };
         let (pool, installs) = self.shared.solutions();
         if self.crossed.0 != installs {
@@ -6723,17 +6756,32 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return;
         };
         self.crossed.1 += 1;
-        let model = self.heur_relax();
         let int_tol = self.opts.int_tol;
-        let improve = submip::improvement(model, &centre, int_tol);
-        let nb = submip::rins_with(
-            model,
-            &partner,
-            &centre,
-            int_tol,
-            improve,
-            submip::MAX_FIXED_SHARE,
-        );
+        let nb = match z {
+            Some(z) => {
+                let improve = submip::improvement_over(model, &centre, z, int_tol);
+                submip::rins_about(
+                    model,
+                    &partner,
+                    &centre,
+                    int_tol,
+                    improve,
+                    submip::MAX_FIXED_SHARE,
+                    z,
+                )
+            }
+            None => {
+                let improve = submip::improvement(model, &centre, int_tol);
+                submip::rins_with(
+                    model,
+                    &partner,
+                    &centre,
+                    int_tol,
+                    improve,
+                    submip::MAX_FIXED_SHARE,
+                )
+            }
+        };
         if nb.agreed_share() < submip::MIN_FIXED_SHARE {
             return;
         }
@@ -9574,6 +9622,7 @@ mod tests {
                     root_time: None,
                     restart_spent: false,
                     floor: None,
+                    pool: Vec::new(),
                 },
                 false,
                 &opts,
@@ -10059,6 +10108,54 @@ mod tests {
             racer.stats.local_mip_runs, 1,
             "the new incumbent's search ran before the queue was read"
         );
+    }
+
+    /// A restarted search that keeps the pool of the search before it crosses the incumbent it
+    /// carries with a pooled point ([`Options::restart_pool`]), and runs no crossover without
+    /// the setting: the knapsack's empty incumbent and a pooled point that agree on six items
+    /// leave four free, which take a better load.
+    #[test]
+    fn a_restarted_search_crosses_the_incumbent_it_carries_with_its_pool() {
+        let mut b = ModelBuilder::new();
+        b.sense(Sense::Maximize);
+        let v: Vec<_> = (0..10)
+            .map(|j| b.add_var(format!("x{j}"), 1.0 + j as f64, 0.0, 1.0))
+            .collect();
+        let row: Vec<_> = v.iter().map(|&x| (x, 1.0)).collect();
+        b.add_constraint("cap", &row, f64::NEG_INFINITY, 4.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 10];
+        let mut pooled = vec![0.0; 10];
+        pooled[..4].fill(1.0);
+        for keep in [false, true] {
+            let opts = Options {
+                racers: 2,
+                restart_pool: keep,
+                ..Options::default()
+            };
+            let pool = if keep {
+                vec![pooled.clone()]
+            } else {
+                Vec::new()
+            };
+            let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none())
+                .with_heur_queue(true, HeurTime::Thread)
+                .with_reference(Some(vec![0.0; 10]))
+                .with_pool(pool);
+            let mut quiet = Silent;
+            let mut racer = Racer::new(&lp, &opts, &shared, 1, MostFractional, &mut quiet);
+            assert!(shared.offer(
+                Incumbent {
+                    x: vec![0.0; 10],
+                    objective: 0.0,
+                },
+                false
+            ));
+            racer.on_job = true;
+            racer.maybe_crossover();
+            assert_eq!(racer.stats.crossover_runs, u64::from(keep), "keep {keep}");
+            assert_eq!(racer.stats.crossover_found, u64::from(keep), "keep {keep}");
+        }
     }
 
     /// A restarted search that has installed no incumbent of its own mutates the one it carries

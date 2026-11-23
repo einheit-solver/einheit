@@ -854,6 +854,12 @@ pub struct Options {
     /// its RINS centres on it. Off, the mutation waits for the restarted search's first
     /// incumbent. Default **off** until the MILP gate decides.
     pub mutation_carried: bool,
+    /// A restarted search keeps the solution pool of the search it restarts, its points carried
+    /// to the restarted model as the incumbent is ([`restart_reference`](Self::restart_reference)),
+    /// and until it installs an incumbent of its own crossover pairs them with the incumbent it
+    /// carries. Off, the restarted search starts with an empty pool. Default **off** until the
+    /// MILP gate decides.
+    pub restart_pool: bool,
     /// **The neighbourhood rotation** of the heuristics worker's node jobs: each job searches one
     /// neighbourhood, chosen by the worker's record of each neighbourhood's success — every other job
     /// RINS while RINS succeeds about as often as the others, and otherwise the best upper
@@ -1390,6 +1396,7 @@ impl Default for Options {
             crossover: true,
             mutation: true,
             mutation_carried: false,
+            restart_pool: false,
             lns_rotate: false,
             proximity: false,
             feasible_rounding: false,

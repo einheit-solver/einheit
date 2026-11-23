@@ -2396,6 +2396,20 @@ pub static FLAGS: &[Flag] = &[
     Flag {
         name: "",
         value: ON_OFF,
+        group: Group::Search,
+        help: "A restarted search keeps the solution pool of the search it restarts, and \
+               crossover pairs it with the incumbent it carries.",
+        default: Some(|o| on_off(o.restart_pool)),
+        key: Some("mip.restart.pool"),
+        fields: &[field!(restart_pool)],
+        apply: |p, v| {
+            p.opts.restart_pool = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
         group: Group::Heuristics,
         help: "Each node job of the heuristics worker searches one neighbourhood, chosen by its \
                success so far: RINS on every other job while it succeeds, else the best of RINS, \
