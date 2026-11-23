@@ -2235,6 +2235,27 @@ pub static FLAGS: &[Flag] = &[
     Flag {
         name: "",
         value: Value::Text {
+            metavar: "F|off",
+            needs: "a number or `off`",
+        },
+        group: Group::Heuristics,
+        help: "The heuristics' time budget of a one-racer search that runs the queue's work \
+               itself, used while `mip.heuristics.budget_share` is off: the share of the racer's \
+               time on the tree that each heuristic may spend, scaled by how often it found an \
+               incumbent. `off` budgets nothing.",
+        default: Some(|o| zero_as(&o.heuristic_budget_share_one_racer.to_string(), "off")),
+        key: Some("mip.heuristics.one_racer_budget_share"),
+        fields: &[field!(heuristic_budget_share_one_racer)],
+        apply: |p, v| {
+            let v = word_as_zero(v, "off");
+            p.opts.heuristic_budget_share_one_racer =
+                stop_rule("`mip.heuristics.one_racer_budget_share`", v, false)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
             metavar: "N",
             needs: "a count",
         },

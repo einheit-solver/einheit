@@ -1002,6 +1002,18 @@ pub struct Options {
     /// is dropped. Work at the root is not charged. `0` (the default) budgets nothing.
     /// Provisional, not fitted.
     pub heuristic_budget_share: f64,
+    /// The heuristics' time budget of a one-racer search that runs the queue's work itself
+    /// ([`heuristic_queue_one_racer`](Self::heuristic_queue_one_racer)), used while
+    /// [`heuristic_budget_share`](Self::heuristic_budget_share) is `0`: the share of the racer's
+    /// time on the tree that each heuristic may spend, scaled by its success as that budget is.
+    /// With several racers the heuristics workers bound the queue's share by their number; a lone
+    /// racer has no worker, so without a budget each node's job runs before the next node and a
+    /// sub-MIP that finds nothing can take nearly all of the search's time. `0` budgets nothing.
+    /// Default `0.05`, fitted at one racer on synthetic instances by the total wall: shares from
+    /// 0.005 to 1 all beat no budget there, and 0.05 beat the shares on either side of it. The
+    /// budget is in wall time, so which node jobs run can differ run to run; a one-racer search
+    /// that must repeat its tree exactly sets this to `0`.
+    pub heuristic_budget_share_one_racer: f64,
     /// The most open nodes a racer leaving the pool takes from the node pool at once, the best
     /// bounds first, so it has work before it next touches the pool. Provisional, not fitted.
     pub heuristic_pool_take: usize,
@@ -1360,6 +1372,7 @@ impl Default for Options {
             heuristic_queue_post_min_value: 0.0,
             heuristic_pool_waiting: true,
             heuristic_budget_share: 0.0,
+            heuristic_budget_share_one_racer: 0.05,
             heuristic_pool_take: 16,
             heuristic_pool_poll_secs: 0.5,
             indicator_coupling: false,
@@ -1510,6 +1523,10 @@ impl std::fmt::Debug for Options {
             .field("heuristic_pool_jump_high", &self.heuristic_pool_jump_high)
             .field("heuristic_pool_jump_low", &self.heuristic_pool_jump_low)
             .field("heuristic_budget_share", &self.heuristic_budget_share)
+            .field(
+                "heuristic_budget_share_one_racer",
+                &self.heuristic_budget_share_one_racer,
+            )
             .field("exchange_interval_secs", &self.exchange_interval_secs)
             .field("exchange_batch", &self.exchange_batch)
             .field(

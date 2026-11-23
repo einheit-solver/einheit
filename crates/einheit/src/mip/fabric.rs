@@ -760,10 +760,8 @@ impl<'a> Shared<'a> {
             job_log: OnceLock::new(),
             pool_standing: AtomicUsize::new(0),
             pool_jumping: AtomicUsize::new(0),
-            ledger: Ledger::new(
-                opts.heuristic_budget_share,
-                schedule::PLUGINS + opts.heuristics.len(),
-            ),
+            // Set by `with_budget` below, once the share's inputs are in place.
+            ledger: Ledger::new(0.0, 0),
             pool_empty: AtomicUsize::new(0),
             pool_peak: AtomicUsize::new(0),
             start_pending: AtomicBool::new(false),
@@ -786,6 +784,7 @@ impl<'a> Shared<'a> {
             trusted_rows: Mutex::new(Vec::new()),
             credits: Mutex::new(Credits::default()),
         }
+        .with_budget()
     }
 
     /// Whether the search keeps the incumbent's searched-space point: a sub-MIP centres on it, and
@@ -1114,7 +1113,29 @@ impl<'a> Shared<'a> {
         self.start_pending = AtomicBool::new(
             self.heuristic_pool && (self.opts.feasibility_jump || self.opts.tempering),
         );
+        self.with_budget()
+    }
+
+    /// The same state with the heuristics' ledger at the share this search's shape calls for
+    /// ([`Shared::budget_share`]). The ledger is rebuilt before any racer charges it, each time
+    /// a builder changes what decides the share.
+    fn with_budget(mut self) -> Self {
+        self.ledger = Ledger::new(
+            self.budget_share(),
+            schedule::PLUGINS + self.opts.heuristics.len(),
+        );
         self
+    }
+
+    /// The heuristics' time budget's share: [`Options::heuristic_budget_share`] when it is set,
+    /// and otherwise [`Options::heuristic_budget_share_one_racer`] for a lone racer that runs the
+    /// queue's work itself ([`Shared::lone_heuristics`]), which no heuristics worker bounds.
+    fn budget_share(&self) -> f64 {
+        if self.opts.heuristic_budget_share > 0.0 || !self.lone_heuristics() {
+            self.opts.heuristic_budget_share
+        } else {
+            self.opts.heuristic_budget_share_one_racer
+        }
     }
 
     /// Whether the search runs the worker pool: every thread a racer, any of them working the
@@ -1288,7 +1309,7 @@ impl<'a> Shared<'a> {
     pub(crate) fn within(mut self, outer: Option<&OuterHalt<'a>>) -> Self {
         self.outer = outer.map(|o| o.code);
         self.outer_flag = outer.map(|o| Arc::clone(&o.flag));
-        self
+        self.with_budget()
     }
 
     /// Whether this search runs as a heuristic inside another ([`Shared::within`]). Such a search

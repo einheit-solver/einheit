@@ -73,6 +73,10 @@ fn the_library_default_walks_the_commands_tree() {
             "mip.racers=1",
             "--set",
             "mip.lp.root.use=dual",
+            // The trees are compared node by node: a lone racer's heuristics budget admits node
+            // jobs by wall time, which can differ run to run.
+            "--set",
+            "mip.heuristics.one_racer_budget_share=off",
             "--stats",
         ])
         .output()
@@ -91,6 +95,7 @@ fn the_library_default_walks_the_commands_tree() {
             // be compared node by node.
             racers: 1,
             root_lp: mip::RootLp::Dual,
+            heuristic_budget_share_one_racer: 0.0,
             ..mip::Options::default()
         },
     );

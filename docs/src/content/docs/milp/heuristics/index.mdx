@@ -59,7 +59,8 @@ and the sub-MIP run **beside the racers**: the lead posts the root's point and s
 once. While the queue is empty, a racer posts the point of the node it just solved, and a sub-MIP
 runs from each posted point. Points found reach the racers as incumbents. With one racer there is no
 queue: `mip.heuristics.queue.one_racer` (on by default) runs the heuristics worker's work on the racer
-between nodes instead.
+between nodes instead. A budget bounds that work's share of the racer's time
+(`mip.heuristics.one_racer_budget_share`, 0.05 of its time on the tree by default).
 
 ### `heuristic_queue_time` <B k="carry">thread</B> · `mip.heuristics.queue.time=thread|idle`
 

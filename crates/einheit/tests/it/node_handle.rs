@@ -125,6 +125,9 @@ fn run(lp: &Model, racers: usize, node_handle: bool, root_cuts: bool) -> mip::So
             // The dual-simplex root: runs are compared tree for tree, and a raced root can take
             // either method's basis.
             root_lp: mip::RootLp::Dual,
+            // Runs are compared tree for tree: a lone racer's heuristics budget admits node jobs
+            // by wall time, which can differ run to run.
+            heuristic_budget_share_one_racer: 0.0,
             ..mip::Options::default()
         }
         .with_brancher(mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap()),

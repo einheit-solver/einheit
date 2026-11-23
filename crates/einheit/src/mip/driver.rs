@@ -9379,6 +9379,82 @@ mod tests {
         assert_eq!(racer.stats.heur_jobs, 4, "the tree's time earned it back");
     }
 
+    /// A lone racer that runs the queue's work itself has no heuristics worker to bound the
+    /// jobs' share of its time, so with the general budget off its own budget does: the first
+    /// node job runs, and the next are dropped until the racer's time on the tree has earned
+    /// them back. Several racers, a search run inside another, or the one-racer share at `0` leave
+    /// the budget off, and a general budget takes precedence.
+    #[test]
+    fn a_lone_racers_node_jobs_run_only_within_their_share() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            racers: 1,
+            heuristic_budget_share: 0.0,
+            heuristic_budget_share_one_racer: 0.1,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        assert!(shared.lone_heuristics());
+        assert!(shared.ledger().on(), "a lone racer's jobs are budgeted");
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        let node = HeurJob {
+            depth: 0,
+            x: vec![1.0, 0.0],
+            ..job(false)
+        };
+        let calls = |shared: &Shared| shared.ledger().account(schedule::SUB_MIP).calls;
+        racer.run_job(&node);
+        assert_eq!(racer.stats.heur_jobs, 1, "an arm that never ran may run");
+        assert_eq!(calls(&shared), 1);
+        for _ in 0..10 {
+            racer.run_job(&node);
+        }
+        assert_eq!(
+            racer.stats.heur_jobs, 1,
+            "no tree time yet: every later job is dropped"
+        );
+        shared.ledger().add_tree(Duration::from_secs(1_000));
+        racer.run_job(&node);
+        assert_eq!(racer.stats.heur_jobs, 2, "the tree's time earned it back");
+
+        let off = |opts: &Options, racers: usize| {
+            !Shared::new(&lp, None, opts, 1.0, racers, MemoryWatch::none())
+                .ledger()
+                .on()
+        };
+        assert!(off(&opts, 2), "several racers: the workers bound the queue");
+        let zero = Options {
+            heuristic_budget_share_one_racer: 0.0,
+            ..opts.clone()
+        };
+        assert!(off(&zero, 1), "a one-racer share of 0 budgets nothing");
+        let no_queue = Options {
+            heuristic_queue_one_racer: false,
+            ..opts.clone()
+        };
+        assert!(
+            off(&no_queue, 1),
+            "a racer that runs no jobs needs no budget"
+        );
+        let outer = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        let inner = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none())
+            .within(Some(&outer.as_outer()));
+        assert!(
+            !inner.ledger().on(),
+            "a nested search runs no lone heuristics"
+        );
+        let general = Options {
+            heuristic_budget_share: 0.3,
+            ..opts.clone()
+        };
+        let both = Shared::new(&lp, None, &general, 1.0, 2, MemoryWatch::none());
+        assert!(
+            both.ledger().on(),
+            "the general budget holds at any racer count"
+        );
+    }
+
     /// A node donated to the pool, as a busy racer hands it over.
     fn donated() -> Donated {
         Donated {
@@ -10396,6 +10472,8 @@ mod tests {
             // Feasibility jump's point would leave the sub-MIP on RENS until a better one lands.
             feasibility_jump: false,
             local_mip: false,
+            // The test counts node jobs: a lone racer's budget would drop most of them.
+            heuristic_budget_share_one_racer: 0.0,
             node_limit: Some(300),
             ..Options::default()
         };
