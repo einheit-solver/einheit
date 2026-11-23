@@ -969,6 +969,213 @@ fn merged(rows: &Flat, literals: usize, budget: u64, stats: &mut CliqueStats) ->
     out
 }
 
+/// What clique strengthening did to a model ([`strengthen`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Strengthened {
+    /// Set-packing rows rewritten as the larger clique of the table that holds them.
+    pub rows_extended: usize,
+    /// Set-packing rows dropped (made free) because a written clique or a set-partitioning row
+    /// already implies them.
+    pub rows_dropped: usize,
+    /// Binaries fixed because a set-partitioning row's clique extends past the row: with exactly
+    /// one of the row's literals at 1, every other literal of the clique is 0.
+    pub fixed: usize,
+}
+
+/// A row that reads, at every integer point, as `Σ ℓ ≤ 1` over binary literals `literals` (each its
+/// column at 1, or its complement), and whether its other side also makes it `Σ ℓ ≥ 1`
+/// (set partitioning). `None` for any other row: a non-binary column, unequal coefficient
+/// magnitudes, or sides that allow two literals at 1 or none at all.
+fn packing_row(
+    lp: &Model,
+    cols: &[usize],
+    vals: &[f64],
+    (row_lo, row_hi): (f64, f64),
+) -> Option<(Vec<u32>, bool)> {
+    let terms: Vec<(usize, f64)> = cols
+        .iter()
+        .zip(vals)
+        .filter(|&(_, &a)| a != 0.0)
+        .map(|(&j, &a)| (j, a))
+        .collect();
+    if terms.len() < 2 || terms.iter().any(|&(j, _)| !is_binary(lp, j)) {
+        return None;
+    }
+    let mag = terms[0].1.abs();
+    if terms
+        .iter()
+        .any(|&(_, a)| (a.abs() - mag).abs() > ROUNDING * mag.max(1.0))
+    {
+        return None;
+    }
+    // In each sign, `sign·a·x = L + mag·Σ ℓ` with ℓ the column for a positive term and its
+    // complement for a negative one, and `L` the sum of the negative terms.
+    for sign in [1.0, -1.0] {
+        let least: f64 = terms.iter().map(|&(_, a)| (sign * a).min(0.0)).sum();
+        let (pack, cover) = if sign > 0.0 {
+            (row_hi, row_lo)
+        } else {
+            (-row_lo, -row_hi)
+        };
+        if !pack.is_finite() {
+            continue;
+        }
+        let su = (pack - least) / mag;
+        if !(1.0 - MARGIN..2.0 - MARGIN).contains(&su) {
+            continue;
+        }
+        let mut literals: Vec<u32> = terms
+            .iter()
+            .map(|&(j, a)| literal(j, sign * a > 0.0))
+            .collect();
+        literals.sort_unstable();
+        let partition = cover.is_finite() && {
+            let sl = (cover - least) / mag;
+            sl > MARGIN && sl <= 1.0 + MARGIN
+        };
+        return Some((literals, partition));
+    }
+    None
+}
+
+/// A rewritten row: its columns, coefficients and sides.
+type NewRow = (Vec<usize>, Vec<f64>, f64, f64);
+
+/// **Clique strengthening** (Brito & Santos 2021, after Atamtürk, Nemhauser & Savelsbergh 2000):
+/// each set-packing row of `lp` whose literals the merged table `table` holds in a larger clique
+/// is rewritten as that clique; a set-packing row that a written clique or a set-partitioning row
+/// already implies is dropped (its sides made free, so every row keeps its index); and where a
+/// set-partitioning row's clique reaches past the row, the literals past it are fixed to 0. Only
+/// rows whose literals are their own class representatives are touched, so every written or kept
+/// row implies the dropped ones in the LP relaxation too, not only at integer points. Every
+/// integer-feasible point of `lp` is one of the result. `None` when nothing changes.
+#[must_use]
+pub fn strengthen(lp: &Model, table: &CliqueTable) -> Option<(Model, Strengthened)> {
+    let rows = RowView::new(lp);
+    let mut new_rows: Vec<Option<NewRow>> = vec![None; rows.len()];
+    let mut written: Vec<bool> = vec![false; table.len()];
+    let mut out = Strengthened::default();
+    let mut lower = lp.col_lower.clone();
+    let mut upper = lp.col_upper.clone();
+    // Partitioning rows first, so the packing rows they imply are dropped rather than written.
+    let mut order: Vec<(usize, Vec<u32>, bool)> = Vec::new();
+    for i in 0..rows.len() {
+        let (cols, vals) = rows.row(i);
+        if let Some((literals, partition)) =
+            packing_row(lp, cols, vals, (lp.row_lower[i], lp.row_upper[i]))
+            && literals.iter().all(|&l| table.representative(l) == l)
+        {
+            order.push((i, literals, partition));
+        }
+    }
+    order.sort_by_key(|e| !e.2);
+    for (i, literals, partition) in order {
+        // The largest clique of the table that holds every literal of the row.
+        let probe = *literals
+            .iter()
+            .min_by_key(|&&l| table.cliques_of(l).len())
+            .expect("a packing row has two literals");
+        let Some(c) = table
+            .cliques_of(probe)
+            .iter()
+            .map(|&c| c as usize)
+            .filter(|&c| {
+                let k = table.clique(c);
+                literals.iter().all(|l| k.binary_search(l).is_ok())
+            })
+            .max_by_key(|&c| table.clique(c).len())
+        else {
+            continue;
+        };
+        let clique = table.clique(c);
+        if partition {
+            for &l in clique {
+                if literals.binary_search(&l).is_ok() {
+                    continue;
+                }
+                let j = column(l);
+                let (lo, hi) = if is_positive(l) {
+                    (0.0, 0.0)
+                } else {
+                    (1.0, 1.0)
+                };
+                if lower[j] <= lo && upper[j] >= hi && (lower[j] != lo || upper[j] != hi) {
+                    lower[j] = lower[j].max(lo);
+                    upper[j] = upper[j].min(hi);
+                    out.fixed += 1;
+                }
+            }
+            written[c] = true;
+            continue;
+        }
+        if written[c] {
+            new_rows[i] = Some((Vec::new(), Vec::new(), f64::NEG_INFINITY, f64::INFINITY));
+            out.rows_dropped += 1;
+            continue;
+        }
+        written[c] = true;
+        if clique.len() > literals.len() {
+            let mut cols = Vec::with_capacity(clique.len());
+            let mut vals = Vec::with_capacity(clique.len());
+            let mut negated = 0.0;
+            for &l in clique {
+                cols.push(column(l));
+                if is_positive(l) {
+                    vals.push(1.0);
+                } else {
+                    vals.push(-1.0);
+                    negated += 1.0;
+                }
+            }
+            new_rows[i] = Some((cols, vals, f64::NEG_INFINITY, 1.0 - negated));
+            out.rows_extended += 1;
+        }
+    }
+    if out == Strengthened::default() {
+        return None;
+    }
+    let n = lp.num_cols();
+    let mut triplets: Vec<(usize, usize, f64)> = Vec::with_capacity(lp.nnz());
+    let mut row_lower = lp.row_lower.clone();
+    let mut row_upper = lp.row_upper.clone();
+    for i in 0..rows.len() {
+        match &new_rows[i] {
+            Some((cols, vals, lo, hi)) => {
+                if cols.is_empty() {
+                    // A dropped row keeps its coefficients and loses its sides.
+                    let (c0, v0) = rows.row(i);
+                    triplets.extend(c0.iter().zip(v0).map(|(&j, &v)| (j, i, v)));
+                } else {
+                    triplets.extend(cols.iter().zip(vals).map(|(&j, &v)| (j, i, v)));
+                }
+                row_lower[i] = *lo;
+                row_upper[i] = *hi;
+            }
+            None => {
+                let (c0, v0) = rows.row(i);
+                triplets.extend(c0.iter().zip(v0).map(|(&j, &v)| (j, i, v)));
+            }
+        }
+    }
+    triplets.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut col_ptr = vec![0usize; n + 1];
+    for &(j, _, _) in &triplets {
+        col_ptr[j + 1] += 1;
+    }
+    for j in 0..n {
+        col_ptr[j + 1] += col_ptr[j];
+    }
+    let mut model = lp.clone();
+    model.col_ptr = col_ptr;
+    model.row_idx = triplets.iter().map(|t| t.1).collect();
+    model.val = triplets.iter().map(|t| t.2).collect();
+    model.row_lower = row_lower;
+    model.row_upper = row_upper;
+    model.col_lower = lower;
+    model.col_upper = upper;
+    Some((model, out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1000,6 +1207,140 @@ mod tests {
 
     fn neg(j: usize) -> u32 {
         literal(j, false)
+    }
+
+    /// A row's sorted `(column, coefficient)` terms and its sides.
+    type Row = (Vec<(usize, f64)>, f64, f64);
+
+    /// The rows of `lp` after [`strengthen`], each as its sorted `(column, coefficient)` terms and
+    /// its sides.
+    fn rows_of(lp: &Model) -> Vec<Row> {
+        let view = RowView::new(lp);
+        (0..view.len())
+            .map(|i| {
+                let (c, v) = view.row(i);
+                let mut t: Vec<(usize, f64)> = c.iter().copied().zip(v.iter().copied()).collect();
+                t.sort_by_key(|e| e.0);
+                (t, lp.row_lower[i], lp.row_upper[i])
+            })
+            .collect()
+    }
+
+    /// Clique strengthening rewrites the triangle's first row as `x0 + x1 + x2 ≤ 1` and drops
+    /// the two rows it implies, keeping every row index.
+    #[test]
+    fn strengthening_writes_the_triangle_and_drops_the_rows_it_implies() {
+        let lp = binaries(
+            3,
+            &[
+                (&[(0, 1.0), (1, 1.0)], -INF, 1.0),
+                (&[(0, 1.0), (2, 1.0)], -INF, 1.0),
+                (&[(1, 1.0), (2, 1.0)], -INF, 1.0),
+            ],
+        );
+        let table = CliqueTable::new(&lp);
+        let (out, done) = strengthen(&lp, &table).expect("the triangle strengthens");
+        assert_eq!(
+            done,
+            Strengthened {
+                rows_extended: 1,
+                rows_dropped: 2,
+                fixed: 0
+            }
+        );
+        let rows = rows_of(&out);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0], (vec![(0, 1.0), (1, 1.0), (2, 1.0)], -INF, 1.0));
+        for row in &rows[1..] {
+            assert!(
+                row.1 == -INF && row.2 == INF,
+                "a dropped row is free: {row:?}"
+            );
+        }
+    }
+
+    /// A set-partitioning row whose clique reaches past it fixes the literals past it to 0, and
+    /// the packing rows the clique then holds are dropped: `x0 + x1 + x2 = 1` with `x0 + x3 ≤ 1`,
+    /// `x1 + x3 ≤ 1` and `x2 + x3 ≤ 1` fixes `x3 = 0`. A row whose coefficients differ is left
+    /// alone. (A two-literal partition is an equivalence the table substitutes, never a row
+    /// this reads.)
+    #[test]
+    fn a_partitioning_row_fixes_what_its_clique_reaches_past_it() {
+        let lp = binaries(
+            6,
+            &[
+                (&[(0, 1.0), (1, 1.0), (2, 1.0)], 1.0, 1.0),
+                (&[(0, 1.0), (3, 1.0)], -INF, 1.0),
+                (&[(1, 1.0), (3, 1.0)], -INF, 1.0),
+                (&[(2, 1.0), (3, 1.0)], -INF, 1.0),
+                (&[(4, 2.0), (5, 3.0)], -INF, 6.0),
+            ],
+        );
+        let table = CliqueTable::new(&lp);
+        let (out, done) = strengthen(&lp, &table).expect("the partition strengthens");
+        assert_eq!(
+            done,
+            Strengthened {
+                rows_extended: 0,
+                rows_dropped: 3,
+                fixed: 1
+            }
+        );
+        assert_eq!((out.col_lower[3], out.col_upper[3]), (0.0, 0.0));
+        let rows = rows_of(&out);
+        assert_eq!(rows[0], (vec![(0, 1.0), (1, 1.0), (2, 1.0)], 1.0, 1.0));
+        assert_eq!(rows[4], (vec![(4, 2.0), (5, 3.0)], -INF, 6.0));
+    }
+
+    /// A packing row written on its lower side, `−x0 − x1 ≥ −1`, is read as `x0 + x1 ≤ 1`, and
+    /// rows over a complemented literal (`x0 − x3 ≤ 0` is the clique `{x0, x̄3}`) are rewritten
+    /// with the complement's sign. Either way the result has exactly the original's integer
+    /// points.
+    #[test]
+    fn strengthening_reads_both_sides_and_complements() {
+        let lp = binaries(
+            3,
+            &[
+                (&[(0, -1.0), (1, -1.0)], -1.0, INF),
+                (&[(0, 1.0), (2, 1.0)], -INF, 1.0),
+                (&[(1, 1.0), (2, 1.0)], -INF, 1.0),
+            ],
+        );
+        let table = CliqueTable::new(&lp);
+        let (out, done) = strengthen(&lp, &table).expect("strengthens");
+        assert_eq!(done.rows_extended + done.rows_dropped, 3);
+        // Every integer point of the original satisfies the result and the other way round.
+        for bits in 0..8u32 {
+            let x: Vec<f64> = (0..3).map(|j| f64::from((bits >> j) & 1)).collect();
+            let feasible = |m: &Model| {
+                rows_of(m).iter().all(|(t, lo, hi)| {
+                    let a: f64 = t.iter().map(|&(j, c)| c * x[j]).sum();
+                    a >= lo - 1e-9 && a <= hi + 1e-9
+                })
+            };
+            assert_eq!(feasible(&lp), feasible(&out), "point {x:?}");
+        }
+        let lp = binaries(
+            4,
+            &[
+                (&[(0, 1.0), (3, -1.0)], -INF, 0.0),
+                (&[(0, 1.0), (1, 1.0)], -INF, 1.0),
+                (&[(1, 1.0), (3, -1.0)], -INF, 0.0),
+            ],
+        );
+        let table = CliqueTable::new(&lp);
+        if let Some((out, _)) = strengthen(&lp, &table) {
+            for bits in 0..16u32 {
+                let x: Vec<f64> = (0..4).map(|j| f64::from((bits >> j) & 1)).collect();
+                let feasible = |m: &Model| {
+                    rows_of(m).iter().all(|(t, lo, hi)| {
+                        let a: f64 = t.iter().map(|&(j, c)| c * x[j]).sum();
+                        a >= lo - 1e-9 && a <= hi + 1e-9
+                    }) && (0..4).all(|j| x[j] >= m.col_lower[j] && x[j] <= m.col_upper[j])
+                };
+                assert_eq!(feasible(&lp), feasible(&out), "point {x:?}");
+            }
+        }
     }
 
     /// Binaries `x0, x1` and continuous `u, v ∈ [0, 38]` (columns 2 and 3), with `rows` over them.

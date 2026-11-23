@@ -2602,6 +2602,21 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "Before the root LP, rewrite each set-packing row as the larger clique the clique \
+               table holds it in, drop the set-packing rows that are then implied, and fix what a \
+               set-partitioning row's clique reaches past the row.",
+        default: Some(|o| on_off(o.clique_strengthening)),
+        key: Some("mip.presolve.clique_strengthening"),
+        fields: &[field!(clique_strengthening)],
+        apply: |p, v| {
+            p.opts.clique_strengthening = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--parity",
         value: ON_OFF,
         group: Group::Presolve,

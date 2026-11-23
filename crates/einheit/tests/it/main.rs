@@ -37,6 +37,7 @@ mod cli_auto_detect;
 mod cli_contract;
 mod cli_surface;
 mod clique_cuts;
+mod clique_strengthening;
 mod closed_root;
 mod closed_root_loop;
 mod closed_stdout;

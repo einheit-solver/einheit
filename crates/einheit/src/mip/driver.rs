@@ -2773,6 +2773,8 @@ struct RootStats {
     capped_rounds: u32,
     /// Columns root propagation tightened before the root LP.
     prop_tightenings: u64,
+    /// What clique strengthening did before the root LP ([`Options::clique_strengthening`]).
+    clique: crate::mip::clique::Strengthened,
     /// The root relaxation was unbounded with indicators undecided, so the search proved
     /// nothing ([`resolve_unbounded_root`](Racer::resolve_unbounded_root)).
     unbounded: bool,
@@ -2809,6 +2811,7 @@ impl Default for RootStats {
             first_round_unmoved: false,
             capped_rounds: 0,
             prop_tightenings: 0,
+            clique: crate::mip::clique::Strengthened::default(),
             unbounded: false,
         }
     }
@@ -3127,6 +3130,9 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         node_handle: shared.node_handle(),
         propagation: shared.propagation(),
         prop_root_tightenings: o.root.prop_tightenings,
+        clique_rows_extended: o.root.clique.rows_extended as u64,
+        clique_rows_dropped: o.root.clique.rows_dropped as u64,
+        clique_fixed: o.root.clique.fixed as u64,
         prop_tightenings: o.stats.prop_tightenings,
         lexred_tightenings: o.stats.lexred_tightenings,
         orbital_fixings: o.stats.orbital_fixings,
@@ -4179,6 +4185,27 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             None
         };
         let root_model: &Model = tightened.as_ref().unwrap_or(self.lp);
+        // Clique strengthening rewrites the root model's set-packing rows by the clique table
+        // ([`Options::clique_strengthening`]); every integer-feasible point of the original stays.
+        // The table takes the conflicts probing has published by now (all of them when probing
+        // ran before the search).
+        let strengthened = self
+            .opts
+            .clique_strengthening
+            .then(|| {
+                let table = crate::mip::clique::CliqueTable::with_conflicts(
+                    root_model,
+                    true,
+                    self.shared.conflicts(),
+                );
+                crate::mip::clique::strengthen(root_model, &table)
+            })
+            .flatten()
+            .map(|(model, done)| {
+                self.root.clique = done;
+                model
+            });
+        let root_model: &Model = strengthened.as_ref().unwrap_or(root_model);
         // A search run inside another stops before its root LP once that search halted.
         if self.shared.stop_requested() {
             return self.end_race(Stop::Stopped);
@@ -4333,7 +4360,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 let leaving = ((self.opts.root_cut_age > 0 || path_rows_on(self.opts))
                     && cut_relax.is_some())
                 .then(|| root_model.clone());
-                if let Some(relax) = cut_relax.or(chained).or(tightened) {
+                if let Some(relax) = cut_relax.or(chained).or(strengthened).or(tightened) {
                     debug_assert_eq!(root.var_status.len(), relax.num_cols() + relax.num_rows());
                     match leaving.filter(|base| {
                         root_pool_leaves(self.opts, base.num_rows(), relax.num_rows())

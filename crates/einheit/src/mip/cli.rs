@@ -31,6 +31,8 @@
 //! stats.node_handle=on      # --stats: whether node LPs ran on the persistent handle
 //! stats.propagation=on      # --stats: whether domain propagation ran
 //! stats.prop_root_tightenings=0 # --stats: bounds root propagation tightened
+//! stats.clique_strengthening=0/0/0 # --stats: set-packing rows extended/dropped and binaries
+//!                           #          fixed by clique strengthening
 //! stats.prop_tightenings=0  # --stats: bounds node propagation tightened, over all nodes
 //! stats.lexred_tightenings=0 # --stats: of those, bounds lexicographic reduction moved
 //! stats.prop_prunes=0       # --stats: nodes propagation pruned without an LP solve
@@ -938,6 +940,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
             if sol.propagation { "on" } else { "off" }
         );
         println!("stats.prop_root_tightenings={}", sol.prop_root_tightenings);
+        println!(
+            "stats.clique_strengthening={}/{}/{}",
+            sol.clique_rows_extended, sol.clique_rows_dropped, sol.clique_fixed
+        );
         println!("stats.prop_tightenings={}", sol.prop_tightenings);
         println!("stats.prop_prunes={}", sol.prop_prunes);
         println!(
