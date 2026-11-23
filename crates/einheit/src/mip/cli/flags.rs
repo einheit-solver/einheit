@@ -1702,6 +1702,43 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Cuts,
+        help: "Aggregated c-MIR: the most rows eliminated into one start row.",
+        default: Some(|o| o.aggregation_max_steps.to_string()),
+        key: Some("mip.cuts.aggregation.max_steps"),
+        fields: &[field!(aggregation_max_steps)],
+        apply: |p, v| {
+            p.opts.aggregation_max_steps = count("`mip.cuts.aggregation.max_steps`", v)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Cuts,
+        help: "Aggregated c-MIR: the most cuts one start row's path gives, one from each \
+               combination along it that separates; 1 ends the path at its first cut.",
+        default: Some(|o| o.aggregation_cuts_per_path.to_string()),
+        key: Some("mip.cuts.aggregation.cuts_per_path"),
+        fields: &[field!(aggregation_cuts_per_path)],
+        apply: |p, v| {
+            let k: usize = count("`mip.cuts.aggregation.cuts_per_path`", v)?;
+            if k == 0 {
+                return Err("`mip.cuts.aggregation.cuts_per_path` must be at least 1".into());
+            }
+            p.opts.aggregation_cuts_per_path = k;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
         value: Value::Choice(&["efficacy", "hybrid"]),
         group: Group::Cuts,
         help: "How a round ranks its cuts: by efficacy, or by efficacy, objective parallelism and \

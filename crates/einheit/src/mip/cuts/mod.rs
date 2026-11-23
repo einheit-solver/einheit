@@ -28,7 +28,7 @@ pub mod pool;
 pub mod root;
 pub mod zerohalf;
 
-pub use aggregate::{AggregationRules, Aggregator, separate_aggregated};
+pub use aggregate::{AggregationRules, Aggregator, MAX_AGGREGATIONS, separate_aggregated};
 pub use clique::separate_clique;
 pub use gmi::Derivation;
 pub use gmi::separate_gmi;

@@ -126,6 +126,8 @@ default rule.
 | `indicator_coupling` | — | <B k="off">false</B> | Couple each indicator side's slack to its binary with a bound row. |
 | `indicator_big_m_rows` | — | <B k="off">false</B> | With coupling, write each bounded indicator side as its big-M row. |
 | `aggregation_rules` | `mip.cuts.aggregation.rules` | <B k="carry">Signed</B> | How aggregation complements and eliminates continuous columns. |
+| `aggregation_max_steps` | `mip.cuts.aggregation.max_steps=N` | <B k="carry">5</B> | Aggregated c-MIR: the most rows eliminated into one start row. |
+| `aggregation_cuts_per_path` | `mip.cuts.aggregation.cuts_per_path=N` | <B k="carry">1</B> | Aggregated c-MIR: the most cuts one start row's path gives, one from each combination along it that separates. |
 | `cut_selection` | `mip.cuts.selection=efficacy\|hybrid` | <B k="carry">Efficacy</B> | How a round ranks its cuts: by efficacy, or by efficacy, objective parallelism and integral support. |
 | `cmir_f0_max` | `mip.cuts.cmir.f0_max=F` | <B k="carry">0.999</B> | The largest fractional right-hand side a c-MIR cut may have. |
 | `root_cut_per_round` | `mip.cuts.root.per_round=N` | <B k="carry">1000</B> | The most cuts one round adds, and the most each exact separator derives. |

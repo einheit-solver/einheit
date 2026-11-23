@@ -17,6 +17,7 @@ mod adj_guard_consumption_gate;
 mod adj_guard_flag_pin;
 mod adj_guard_flip_delivery;
 mod adversarial_numerics;
+mod aggregation_paths;
 mod amortized_clock_gate;
 mod audit_roundoff_floor_gate;
 mod basis_factorization;

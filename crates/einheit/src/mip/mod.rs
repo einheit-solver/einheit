@@ -614,6 +614,12 @@ pub struct Options {
     /// eliminates any column off all its bounds, the farthest with a row first. Default `Signed`
     /// (ADR 0177, aggregated c-MIR uses the signed rules by default); `Nearest` stays selectable.
     pub aggregation_rules: cuts::AggregationRules,
+    /// Aggregated c-MIR: rows eliminated into one start row at most
+    /// ([`cuts::MirParams::aggregation_max_steps`]).
+    pub aggregation_max_steps: usize,
+    /// Aggregated c-MIR: cuts one start row's path may give
+    /// ([`cuts::MirParams::aggregation_cuts_per_path`]).
+    pub aggregation_cuts_per_path: usize,
     /// With [`root_cuts`](Self::root_cuts), how a round ranks its candidate cuts
     /// ([`cuts::CutSelection`]): `Efficacy` by efficacy alone under one parallelism bar; `Hybrid`
     /// by efficacy plus objective parallelism and integral support, the candidates that score well
@@ -1351,6 +1357,8 @@ impl Default for Options {
             cmir_flips: false,
             cover_choice: cuts::CoverChoice::Value,
             aggregation_rules: cuts::AggregationRules::Signed,
+            aggregation_max_steps: cuts::MAX_AGGREGATIONS,
+            aggregation_cuts_per_path: 1,
             cut_selection: cuts::CutSelection::Efficacy,
             cmir_f0_max: cuts::MirParams::default().cmir_f0_max,
             node_handle: true,
@@ -1514,6 +1522,8 @@ impl std::fmt::Debug for Options {
             .field("cmir_flips", &self.cmir_flips)
             .field("cover_choice", &self.cover_choice)
             .field("aggregation_rules", &self.aggregation_rules)
+            .field("aggregation_max_steps", &self.aggregation_max_steps)
+            .field("aggregation_cuts_per_path", &self.aggregation_cuts_per_path)
             .field("cut_selection", &self.cut_selection)
             .field("cmir_f0_max", &self.cmir_f0_max)
             .field("node_handle", &self.node_handle)

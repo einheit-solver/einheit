@@ -5707,6 +5707,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 cover_compete: self.opts.cover_compete,
                 cover_choice: self.opts.cover_choice,
                 cmir_flips: self.opts.cmir_flips,
+                aggregation_max_steps: self.opts.aggregation_max_steps,
+                aggregation_cuts_per_path: self.opts.aggregation_cuts_per_path,
                 ..cuts::MirParams::default()
             },
             cmir: self.opts.cmir_cuts,
@@ -5881,6 +5883,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 rounding_min_slack: self.opts.feas_tol,
                 cover_cuts: false,
                 cmir_flips: self.opts.cmir_flips,
+                aggregation_max_steps: self.opts.aggregation_max_steps,
+                aggregation_cuts_per_path: self.opts.aggregation_cuts_per_path,
                 ..cuts::MirParams::default()
             },
             cmir: self.opts.cmir_cuts,
@@ -8491,6 +8495,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 cover_compete: self.opts.cover_compete,
                 cover_choice: self.opts.cover_choice,
                 cmir_flips: self.opts.cmir_flips,
+                aggregation_max_steps: self.opts.aggregation_max_steps,
+                aggregation_cuts_per_path: self.opts.aggregation_cuts_per_path,
                 ..cuts::MirParams::default()
             },
             cmir: self.opts.cmir_cuts,

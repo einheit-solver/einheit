@@ -113,6 +113,12 @@ pub struct MirParams {
     /// integer column strictly inside a finite box is complemented at its other bound when
     /// that raises the efficacy (`complement_step`). The aggregated screen always runs it.
     pub cmir_flips: bool,
+    /// Aggregated c-MIR: rows eliminated into one start row at most (the path's length after its
+    /// start row). [`MAX_AGGREGATIONS`](super::aggregate::MAX_AGGREGATIONS) by default.
+    pub aggregation_max_steps: usize,
+    /// Aggregated c-MIR: cuts a start row's path may give, one from each combination along it
+    /// whose screen reaches the efficacy floor; `1` ends the path at its first cut.
+    pub aggregation_cuts_per_path: usize,
 }
 
 /// How a base row's cover is chosen from its knapsack items, at the separation point `v`.
@@ -138,6 +144,8 @@ impl Default for MirParams {
             rounding_min_slack: 1e-6,
             cover_cuts: false,
             cover_compete: false,
+            aggregation_max_steps: super::aggregate::MAX_AGGREGATIONS,
+            aggregation_cuts_per_path: 1,
             cover_choice: CoverChoice::Value,
             cmir_flips: false,
         }

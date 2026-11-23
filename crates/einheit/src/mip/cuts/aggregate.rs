@@ -17,8 +17,9 @@
 //! 2. **c-MIR.** The combination is complemented and screened for its best divisor in `f64`
 //!    (`best_divisor`), then each integer variable inside its box is tried at its other bound,
 //!    kept there when that raises the efficacy (`complement_step`). A screen that reaches the
-//!    efficacy floor ends the start row's search, and its cut is estimated in the structural
-//!    columns. Once every start row is screened, the manager's selection runs on the estimates
+//!    efficacy floor ends the start row's search (or, with
+//!    [`MirParams::aggregation_cuts_per_path`] above one, counts towards it), and its cut is
+//!    estimated in the structural columns. Once every start row is screened, the manager's selection runs on the estimates
 //!    and only its survivors are derived exactly (the [`manager`](super::manager) module docs).
 //! 3. **Aggregation.** Otherwise the continuous variable farthest from all its bounds is
 //!    eliminated by adding the tightest other row that contains it, with the multiplier that
@@ -379,7 +380,9 @@ pub fn separate_aggregated(
     };
     let mut sc = Scratch::new(n);
     let mut est = Estimator::new(n);
-    let mut lambda: Vec<(usize, f64)> = Vec::with_capacity(MAX_AGGREGATIONS + 1);
+    let max_steps = params.aggregation_max_steps;
+    let cuts_per_path = params.aggregation_cuts_per_path.max(1);
+    let mut lambda: Vec<(usize, f64)> = Vec::with_capacity(max_steps + 1);
     let mut full: Vec<(usize, f64)> = Vec::new();
     // (distance, column) of the continuous columns that may be eliminated next.
     let mut elim: Vec<(f64, usize)> = Vec::new();
@@ -398,7 +401,9 @@ pub fn separate_aggregated(
         let mut cmir: Option<(f64, Vec<usize>, Vec<f64>, Source)> = None;
         lambda.clear();
         lambda.push((start, sign));
-        for step in 0..=MAX_AGGREGATIONS {
+        // Cuts this start row's path has given ([`MirParams::aggregation_cuts_per_path`]).
+        let mut found = 0usize;
+        for step in 0..=max_steps {
             combo.load(rows, &lambda);
             let tiny = TINY * combo.max_abs();
             // Bound substitution: a continuous column whose nearest bound is a variable bound is
@@ -474,10 +479,13 @@ pub fn separate_aggregated(
                             screened.push(e, &est.cols, &est.coefs, (full.clone(), delta, flips));
                         }
                     }
-                    break;
+                    found += 1;
+                    if found >= cuts_per_path {
+                        break;
+                    }
                 }
             }
-            if step == MAX_AGGREGATIONS {
+            if step == max_steps {
                 break;
             }
             // Aggregation: eliminate a column through the tightest other row that holds it, the
