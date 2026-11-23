@@ -1,0 +1,95 @@
+---
+title: Primal pricer
+description: A primal pricer chooses the entering variable inside the built-in primal simplex. What einheit passes it, what it may return, what einheit keeps correct whatever it returns, and an example in Rust.
+sidebar:
+  order: 3
+---
+
+import { Code } from '@astrojs/starlight/components';
+import rust from '../../../../../../crates/einheit-example-plugin/src/primal.rs?raw';
+import twoRows from '../../../../../../crates/einheit-plugin-sdk/examples/models/two-rows.mps?raw';
+import rustOut from '../_output/primal-pricer.rust.txt?raw';
+
+A primal pricer chooses the entering variable inside the built-in primal simplex. Everything else
+in the solve is einheit's: presolve, scaling, the ratio test and the factorization. The ABI kind
+name is `primal-pricer`, and its table is `EhPrimalPricerTable`.
+
+## When einheit calls it
+
+einheit creates a pricer for each solve that selects it, and calls it from one thread, in this
+order:
+
+1. `requests` once, after the pricer is created. A pricer that asks for the pivot row
+   (`EH_REQUEST_PIVOT_ROW`) receives it in `update`. Computing it costs one extra BTRAN and a row
+   of products per pivot, so a pricer that does not ask does not pay for it.
+2. `start(vars)` once, before the first choice. `vars` counts the model's columns, then one
+   logical variable per row.
+3. `choose` for each entering variable.
+4. `update(pivot)` after each pivot.
+
+Only `choose` is required. Every other call has a default that does nothing.
+
+## What it receives
+
+- **`choose`** receives, for each variable, its reduced cost when moving it would improve the
+  objective, and `0` for a variable that may not enter: a basic one, one at the bound its reduced
+  cost points away from, and one whose reduced cost is within the optimality tolerance. A negative
+  entry enters by increasing, a positive one by decreasing.
+- **`update`** receives the entering variable, the leaving variable (none when the entering
+  variable moved to its other bound and the basis did not change), the pivot element, and the
+  pivot row `ρᵀa_j` for every variable `j` when the pricer asked for it.
+
+## What it may return
+
+`choose` returns the entering variable: one whose entry is nonzero, or no variable when none may
+enter. In C, write the index to `variable`, or `EH_NO_VARIABLE`. The direction follows the sign of
+the entry.
+
+## What einheit guarantees
+
+The primal simplex keeps the solve correct whatever the pricer returns. A variable whose entry is
+`0`, an index out of range, no variable while one may enter, or an error is replaced by the
+variable with the largest reduced cost. After a long run of degenerate pivots, the anti-cycling
+rule takes the first variable that may enter without calling the pricer. A pricer changes the path
+and the time to the optimum, never the optimum.
+
+A selected pricer is asked for every choice. The primal simplex's maintained pricing
+(`lp.simplex.method.primal.price_maintained`), which scores candidates from einheit's own weights,
+does not run while a plugin's pricer is selected.
+
+## Select it
+
+| Where | How |
+| --- | --- |
+| Command line | `--set lp.simplex.method.primal.pricing.use=<plugin>.<item>` |
+| Settings file | `[lp.simplex.method.primal.pricing]` `use = "<plugin>.<item>"` |
+| Rust | `Options::primal_pricer`, from `Registry::primal_pricer` |
+
+einheit's own pricers are `devex`, the default, and `dantzig`; these names without a plugin always mean einheit's own, so name a plugin's pricer of the same name in full. The pricer is used by every primal
+loop of the run: the primal simplex (`lp.simplex.method.use = "primal"`), the primal cleanup after
+the dual simplex, and the warm re-solves of `--dive`. The item's own settings sit under
+`lp.simplex.method.primal.pricing.<plugin>.<item>.<key>`. `--stats` names the pricer in
+`stats.composition`.
+
+## Example
+
+The Rust example, `devex`, keeps Devex reference weights (Harris 1973) and asks for the pivot row
+to update them. The same file holds the ratio test example of the
+[Ratio test](/plugins/kinds/ratio-test/) page. The run solves this model with the primal simplex
+and keeps the lines of `--stats` that name the pricer:
+
+<Code code={twoRows} lang="text" title="two-rows.mps" />
+
+<Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/primal.rs" />
+<Code lang="console" code={`$ einheit lp two-rows.mps --stats \\
+    --set plugins.path=target/debug/libeinheit_example_plugin.so \\
+    --set lp.simplex.method.use=primal \\
+    --set lp.simplex.method.primal.pricing.use=einheit-example-plugin.devex \\
+    | grep -E '^(Model status|Objective value|stats\\.(composition|iters)=)'
+${rustOut}`} />
+
+The second entry of `stats.composition` is the primal pricer.
+
+A C or C++ plugin fills the same table: `EhPrimalPricerTable` in `einheit_plugin.h`, or a class
+derived from `einheit::plugin::PrimalPricer` added with `Plugin::primal_pricer` in
+`einheit/plugin.hpp`.

@@ -20,6 +20,10 @@ pub(crate) struct Selection {
     pub(crate) callbacks: Callbacks,
     /// The plugin dual pricer `lp.simplex.method.dual.pricing.use` named, if it named one.
     pub(crate) dual_pricer: Option<crate::lp::DualPricerFactory>,
+    /// The plugin primal pricer `lp.simplex.method.primal.pricing.use` named, if it named one.
+    pub(crate) primal_pricer: Option<crate::lp::PrimalPricerFactory>,
+    /// The plugin ratio test `lp.simplex.method.primal.ratio_test.use` named, if it named one.
+    pub(crate) ratio_test: Option<crate::lp::RatioTestFactory>,
 }
 
 impl Selection {
@@ -113,6 +117,8 @@ pub(crate) fn select(registry: &mut Registry, s: &Settings) -> Result<Selection,
         .chain(&s.observers)
         .chain(&s.controllers)
         .chain(&s.dual_pricer)
+        .chain(&s.primal_pricer)
+        .chain(&s.ratio_test)
         .map(String::as_str);
     load_selected(registry, names, s.project.as_ref(), "einheit lp")?;
     // The items each strategy selects, by qualified name: a setting may only be given for one of them.
@@ -142,6 +148,26 @@ pub(crate) fn select(registry: &mut Registry, s: &Settings) -> Result<Selection,
                 .map_err(|e| format!("`{pricer_key}`: {e}"))
         })
         .transpose()?;
+    let primal_key = format!("{}.use", super::config::PRIMAL_PRICER_STRATEGY);
+    let primal_item = s
+        .primal_pricer
+        .as_deref()
+        .map(|n| {
+            registry
+                .resolve(Kind::PrimalPricer, n)
+                .map_err(|e| format!("`{primal_key}`: {e}"))
+        })
+        .transpose()?;
+    let ratio_key = format!("{}.use", super::config::RATIO_TEST_STRATEGY);
+    let ratio_item = s
+        .ratio_test
+        .as_deref()
+        .map(|n| {
+            registry
+                .resolve(Kind::RatioTest, n)
+                .map_err(|e| format!("`{ratio_key}`: {e}"))
+        })
+        .transpose()?;
 
     // Each item's values, grouped, in the order given (a later value for a key wins).
     let mut items: Vec<(&str, &str)> = Vec::new();
@@ -150,6 +176,10 @@ pub(crate) fn select(registry: &mut Registry, s: &Settings) -> Result<Selection,
             "lp" => backend_item == v.item,
             "observers" => observer_items.contains(&v.item),
             "controllers" => controller_items.contains(&v.item),
+            super::config::PRIMAL_PRICER_STRATEGY => {
+                primal_item.as_deref() == Some(v.item.as_str())
+            }
+            super::config::RATIO_TEST_STRATEGY => ratio_item.as_deref() == Some(v.item.as_str()),
             _ => pricer_item.as_deref() == Some(v.item.as_str()),
         };
         if !selected {
@@ -213,10 +243,26 @@ pub(crate) fn select(registry: &mut Registry, s: &Settings) -> Result<Selection,
                 .map_err(|e| format!("`{pricer_key}`: {e}"))
         })
         .transpose()?;
+    let primal_pricer = primal_item
+        .map(|item| {
+            registry
+                .primal_pricer(&item, &std::collections::BTreeMap::new())
+                .map_err(|e| format!("`{primal_key}`: {e}"))
+        })
+        .transpose()?;
+    let ratio_test = ratio_item
+        .map(|item| {
+            registry
+                .ratio_test(&item, &std::collections::BTreeMap::new())
+                .map_err(|e| format!("`{ratio_key}`: {e}"))
+        })
+        .transpose()?;
     Ok(Selection {
         backend,
         callbacks,
         dual_pricer,
+        primal_pricer,
+        ratio_test,
     })
 }
 
@@ -229,10 +275,12 @@ mod tests {
     use crate::model::ModelBuilder;
     use crate::plugin::Registry;
     use crate::plugin::sdk::{
-        Config, DualPricer, Error, LpBackend, LpView, Observer, Plugin, Setting, SolutionOut,
-        SolveCtx, Status as SdkStatus, StopReason, Value,
+        Config, DualPricer, Error, LpBackend, LpView, Observer, Plugin, PrimalPricer, RatioChoice,
+        RatioTest, RatioView, Setting, SolutionOut, SolveCtx, Status as SdkStatus, StopReason,
+        Value,
     };
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// The settings the `fast` backend was last created with.
     static SEEN: Mutex<Option<Config>> = Mutex::new(None);
@@ -267,6 +315,73 @@ mod tests {
         }
     }
 
+    /// The settings the `first` primal pricer was last created with.
+    static PRIMAL_SEEN: Mutex<Option<Config>> = Mutex::new(None);
+    /// Choices the `first` pricer and the `min` ratio test made.
+    static PRIMAL_CHOICES: AtomicUsize = AtomicUsize::new(0);
+    static RATIO_CHOICES: AtomicUsize = AtomicUsize::new(0);
+
+    /// A primal pricer that takes the lowest variable that may enter.
+    struct First;
+
+    impl PrimalPricer for First {
+        fn choose_entering(&mut self, reduced_cost: &[f64]) -> Option<usize> {
+            PRIMAL_CHOICES.fetch_add(1, Ordering::Relaxed);
+            reduced_cost.iter().position(|&d| d != 0.0)
+        }
+    }
+
+    /// The exact minimum-ratio test, first row on a tie.
+    struct Min;
+
+    impl RatioTest for Min {
+        fn choose(&mut self, view: &RatioView<'_>) -> RatioChoice {
+            RATIO_CHOICES.fetch_add(1, Ordering::Relaxed);
+            let mut best = (view.entering_flip, RatioChoice::Flip);
+            for i in 0..view.column.len() {
+                let delta = -view.dir * view.column[i];
+                if delta.abs() <= view.feas_tol {
+                    continue;
+                }
+                let bound = if delta > 0.0 {
+                    view.basic_upper[i]
+                } else {
+                    view.basic_lower[i]
+                };
+                let t = ((bound - view.basic_value[i]) / delta).max(0.0);
+                if t < best.0 {
+                    best = (t, RatioChoice::Row(i));
+                }
+            }
+            if best.0.is_infinite() {
+                RatioChoice::Unbounded
+            } else {
+                best.1
+            }
+        }
+    }
+
+    /// A primal pricer whose every pick is one that may not enter.
+    struct Wrong;
+
+    impl PrimalPricer for Wrong {
+        fn choose_entering(&mut self, reduced_cost: &[f64]) -> Option<usize> {
+            reduced_cost
+                .iter()
+                .position(|&d| d == 0.0)
+                .or(Some(usize::MAX - 7))
+        }
+    }
+
+    /// A ratio test that always calls the move unbounded.
+    struct Endless;
+
+    impl RatioTest for Endless {
+        fn choose(&mut self, _view: &RatioView<'_>) -> RatioChoice {
+            RatioChoice::Unbounded
+        }
+    }
+
     fn test_plugin() -> Plugin {
         Plugin::new("test", "0.1.0")
             .lp_backend("fast", &[], |config| {
@@ -291,6 +406,37 @@ mod tests {
                 0.0,
                 "Ignore rows below this infeasibility.",
             ))
+            .primal_pricer("first", |config| {
+                *PRIMAL_SEEN.lock().unwrap() = Some(config.clone());
+                Ok(First)
+            })
+            .setting(Setting::int("skip", 0, "Variables to skip."))
+            .primal_pricer("wrong", |_| Ok(Wrong))
+            .ratio_test("min", |_| Ok(Min))
+            .ratio_test("endless", |_| Ok(Endless))
+    }
+
+    /// max 3x + 2y  s.t.  x + y <= 4,  x + 3y <= 6,  y <= 1.5  →  12 at (4, 0).
+    fn small_lp() -> crate::lp::Model {
+        let mut b = ModelBuilder::new();
+        b.sense(Sense::Maximize);
+        let x = b.add_var("x", 3.0, 0.0, f64::INFINITY);
+        let y = b.add_var("y", 2.0, 0.0, 1.5);
+        b.add_constraint("c1", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 4.0);
+        b.add_constraint("c2", &[(x, 1.0), (y, 3.0)], f64::NEG_INFINITY, 6.0);
+        b.build().unwrap()
+    }
+
+    /// The primal simplex on `lp` with `options`' primal components, presolve off so the loop runs.
+    fn primal_solve(lp: &crate::lp::Model, options: Options) -> crate::lp::Solution {
+        crate::lp::solve(
+            lp,
+            &Options {
+                driver: crate::lp::Driver::Primal,
+                presolve: crate::lp::PresolveMode::Off,
+                ..options
+            },
+        )
     }
 
     crate::plugin::sdk::plugin_entry!(fn test_entry = test_plugin);
@@ -592,5 +738,148 @@ mod tests {
         .unwrap();
         let why = select(&mut registry, &s).err().unwrap();
         assert!(why.contains("lp.simplex.method.dual.pricing.use"), "{why}");
+    }
+
+    /// A plugin's primal pricer and ratio test, selected in the tree with a setting, run inside
+    /// the built-in primal simplex: the solve reaches the optimum, both are asked, and the
+    /// composition names them.
+    #[test]
+    fn a_plugin_primal_pricer_and_ratio_test_are_selected_and_run_in_the_primal_simplex() {
+        let mut registry = registry();
+        let s = settings(
+            r#"
+            [lp.simplex.method.primal.pricing]
+            use = "test.first"
+            [lp.simplex.method.primal.pricing."test.first"]
+            skip = 2
+            [lp.simplex.method.primal.ratio_test]
+            use = "test.min"
+            "#,
+        );
+        let selection = select(&mut registry, &s).unwrap();
+        let pricer = selection.primal_pricer.expect("the pricer is selected");
+        let ratio = selection.ratio_test.expect("the ratio test is selected");
+        assert_eq!(pricer.name(), "test.first");
+        assert_eq!(ratio.name(), "test.min");
+        assert_eq!(
+            PRIMAL_SEEN.lock().unwrap().clone().unwrap().get("skip"),
+            Some(&Value::Int(2))
+        );
+        let (pricer_before, ratio_before) = (
+            PRIMAL_CHOICES.load(Ordering::Relaxed),
+            RATIO_CHOICES.load(Ordering::Relaxed),
+        );
+        let sol = primal_solve(
+            &small_lp(),
+            Options {
+                primal_pricer: Some(pricer),
+                primal_ratio_rule: Some(ratio),
+                ..Options::default()
+            },
+        );
+        assert_eq!(sol.status, Status::Optimal);
+        assert!((sol.objective - 12.0).abs() < 1e-9, "{}", sol.objective);
+        assert!(PRIMAL_CHOICES.load(Ordering::Relaxed) > pricer_before);
+        assert!(RATIO_CHOICES.load(Ordering::Relaxed) > ratio_before);
+        assert!(
+            sol.composition.contains("test.first") && sol.composition.contains("test.min"),
+            "{}",
+            sol.composition
+        );
+    }
+
+    /// A pick that may not enter and a ratio test that calls every move unbounded are replaced by
+    /// einheit's own choices, so the solve still reaches the optimum and does not report the
+    /// bounded model unbounded.
+    #[test]
+    fn a_plugins_invalid_primal_picks_are_replaced() {
+        let registry = registry();
+        let none = std::collections::BTreeMap::new();
+        let sol = primal_solve(
+            &small_lp(),
+            Options {
+                primal_pricer: Some(registry.primal_pricer("test.wrong", &none).unwrap()),
+                primal_ratio_rule: Some(registry.ratio_test("test.endless", &none).unwrap()),
+                ..Options::default()
+            },
+        );
+        assert_eq!(sol.status, Status::Optimal);
+        assert!((sol.objective - 12.0).abs() < 1e-9, "{}", sol.objective);
+    }
+
+    /// einheit's own primal pricers and ratio tests resolve by name to the primal simplex's own
+    /// types, which reach the same optimum as the defaults.
+    #[test]
+    fn einheits_own_primal_components_resolve_by_name() {
+        let registry = registry();
+        let none = std::collections::BTreeMap::new();
+        for (pricer, ratio) in [("dantzig", "standard"), ("devex", "harris")] {
+            let pricer = registry.primal_pricer(pricer, &none).unwrap();
+            let ratio = registry.ratio_test(ratio, &none).unwrap();
+            let sol = primal_solve(
+                &small_lp(),
+                Options {
+                    primal_pricer: Some(pricer),
+                    primal_ratio_rule: Some(ratio),
+                    ..Options::default()
+                },
+            );
+            assert_eq!(sol.status, Status::Optimal);
+            assert!((sol.objective - 12.0).abs() < 1e-9);
+        }
+    }
+
+    /// `--set` takes the primal strategies' keys: a plugin's item by its qualified name, one of
+    /// einheit's own through the option table, a plugin setting only for the selected item, and
+    /// the ratio test's former leaf key refused with its new name.
+    #[test]
+    fn the_primal_strategies_take_set_and_refuse_the_former_ratio_test_key() {
+        let mut registry = registry();
+        let mut applied = Vec::new();
+        let mut s = Settings::default();
+        for a in [
+            "lp.simplex.method.primal.pricing.use=test.first",
+            "lp.simplex.method.primal.pricing.test.first.skip=1",
+            "lp.simplex.method.primal.ratio_test.use=test.min",
+        ] {
+            config::apply_set(&mut s, a, &mut applied).unwrap();
+        }
+        assert_eq!(s.primal_pricer.as_deref(), Some("test.first"));
+        assert_eq!(s.ratio_test.as_deref(), Some("test.min"));
+        let selection = select(&mut registry, &s).unwrap();
+        assert!(selection.primal_pricer.is_some() && selection.ratio_test.is_some());
+
+        let mut s = Settings::default();
+        config::apply_set(
+            &mut s,
+            "lp.simplex.method.primal.ratio_test.use=standard",
+            &mut applied,
+        )
+        .unwrap();
+        assert!(s.ratio_test.is_none());
+        assert_eq!(
+            s.opts.primal_ratio_test,
+            crate::lp::simplex::PrimalRatioTest::Standard
+        );
+        config::apply_set(
+            &mut s,
+            "lp.simplex.method.primal.pricing.test.first.skip=1",
+            &mut applied,
+        )
+        .unwrap();
+        let why = select(&mut registry, &s).err().unwrap();
+        assert!(why.contains("does not select"), "{why}");
+
+        let why = config::apply_set(
+            &mut Settings::default(),
+            "lp.simplex.method.primal.ratio_test=harris",
+            &mut applied,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            why.contains("lp.simplex.method.primal.ratio_test.use"),
+            "{why}"
+        );
     }
 }

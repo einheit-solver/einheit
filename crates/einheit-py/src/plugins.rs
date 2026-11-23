@@ -216,6 +216,8 @@ pub(crate) fn plugins(py: Python<'_>) -> PyResult<Py<PyList>> {
             (Kind::Observer, "observer"),
             (Kind::Controller, "controller"),
             (Kind::DualPricer, "dual-pricer"),
+            (Kind::PrimalPricer, "primal-pricer"),
+            (Kind::RatioTest, "ratio-test"),
             (Kind::Other(mip::EH_KIND_MIP_BRANCHER), "mip-brancher"),
             (Kind::Other(mip::EH_KIND_MIP_HEURISTIC), "mip-heuristic"),
             (Kind::Other(mip::EH_KIND_MIP_SEPARATOR), "mip-separator"),

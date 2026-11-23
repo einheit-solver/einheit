@@ -6,6 +6,8 @@
 //!
 //! - an [`LpBackend`], which solves a whole LP;
 //! - a [`DualPricer`], which chooses the leaving row inside the built-in dual simplex;
+//! - a [`PrimalPricer`], which chooses the entering variable inside the built-in primal simplex;
+//! - a [`RatioTest`], which chooses the leaving row inside the built-in primal simplex;
 //! - an [`Observer`], which watches solves;
 //! - a [`Controller`], which may stop a solve.
 //!
@@ -225,10 +227,107 @@ pub trait DualPricer: Send + 'static {
     fn update(&mut self, _pivot: &DualPivot<'_>) {}
 }
 
+/// What a [`PrimalPricer`] asks the primal simplex to compute at each pivot. Default: nothing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PrimalRequests {
+    /// The pivot row `ρᵀa_j` of every variable `j`, `ρ = B⁻ᵀe_r` for the leaving row `r`: what
+    /// a reference-weight update such as Devex needs. One extra BTRAN per pivot.
+    pub pivot_row: bool,
+}
+
+/// One primal pivot, as a [`PrimalPricer`]'s [`update`](PrimalPricer::update) sees it.
+#[derive(Debug, Clone, Copy)]
+pub struct PrimalPivot<'a> {
+    /// The variable that entered.
+    pub entering: usize,
+    /// The variable that left the basis, or `None` when the entering variable moved to its other
+    /// bound and the basis did not change.
+    pub leaving: Option<usize>,
+    /// The pivot element, the entering column's entry in the leaving row.
+    pub pivot: f64,
+    /// The pivot row for every variable, when the pricer requested it.
+    pub pivot_row: Option<&'a [f64]>,
+}
+
+/// The built-in primal simplex's entering-variable rule. Einheit creates one per solve and calls
+/// it from one thread at a time: [`start`](Self::start) once, then
+/// [`choose_entering`](Self::choose_entering) for each entering variable and
+/// [`update`](Self::update) after each pivot. Einheit keeps the solve correct whatever the pricer
+/// picks: a variable that may not enter, or `None` while one may, is replaced by the variable with
+/// the largest reduced cost, and after many degenerate pivots the primal simplex takes the first
+/// variable that may enter without asking.
+pub trait PrimalPricer: Send + 'static {
+    /// What the pricer needs computed at each pivot. Asked once, after creation.
+    fn requests(&self) -> PrimalRequests {
+        PrimalRequests::default()
+    }
+    /// A solve over `vars` variables starts: the model's columns, then one logical per row.
+    fn start(&mut self, _vars: usize) {}
+    /// The entering variable: an index whose `reduced_cost` is nonzero, or `None` when there is
+    /// none. `reduced_cost[k]` is variable `k`'s reduced cost when moving it improves the
+    /// objective, and `0.0` for a variable that may not enter. A negative entry enters by
+    /// increasing, a positive one by decreasing.
+    fn choose_entering(&mut self, reduced_cost: &[f64]) -> Option<usize>;
+    /// The pivot has been taken.
+    fn update(&mut self, _pivot: &PrimalPivot<'_>) {}
+}
+
+/// The entering move a [`RatioTest`] chooses the leaving row for. For basis row `i`, as the
+/// entering variable moves by `t` in direction `dir`, the basic variable of row `i` moves by
+/// `−dir·column[i]·t`.
+#[derive(Debug, Clone, Copy)]
+pub struct RatioView<'a> {
+    /// The entering column `B⁻¹a_q`, one entry per basis row.
+    pub column: &'a [f64],
+    /// The value of each row's basic variable.
+    pub basic_value: &'a [f64],
+    /// The lower bound of each row's basic variable (`-inf` allowed).
+    pub basic_lower: &'a [f64],
+    /// The upper bound of each row's basic variable (`+inf` allowed).
+    pub basic_upper: &'a [f64],
+    /// `+1.0` when the entering variable increases, `−1.0` when it decreases.
+    pub dir: f64,
+    /// The step at which the entering variable reaches its own other bound (`+inf` when there is
+    /// none).
+    pub entering_flip: f64,
+    /// The primal feasibility tolerance: a row whose `|column[i]|` is at most this does not block.
+    pub feas_tol: f64,
+}
+
+/// A [`RatioTest`]'s choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RatioChoice {
+    /// The basic variable of this row leaves, at the bound it moves toward.
+    Row(usize),
+    /// The entering variable reaches its own other bound first; no row leaves.
+    Flip,
+    /// Nothing bounds the step: the model is unbounded along this edge.
+    Unbounded,
+}
+
+/// The built-in primal simplex's leaving-row rule. Einheit creates one per solve and calls it from
+/// one thread at a time: [`choose`](Self::choose) for each entering move,
+/// [`on_step`](Self::on_step) after each pivot that changed the basis, and [`reset`](Self::reset)
+/// as a phase starts and after each refactorization. The ratio test chooses the row and einheit
+/// takes the step to that row's bound. Einheit accepts the choice only when no basic variable then
+/// passes its bound by more than the feasibility tolerance, and otherwise takes the Harris two-pass
+/// test's.
+pub trait RatioTest: Send + 'static {
+    /// The leaving row for the move `view` describes.
+    fn choose(&mut self, view: &RatioView<'_>) -> RatioChoice;
+    /// A phase starts or the basis was refactorized.
+    fn reset(&mut self) {}
+    /// A pivot that changed the basis was taken.
+    fn on_step(&mut self) {}
+}
+
 type ObserverFactory = Box<dyn Fn(&Config) -> Result<Box<dyn Observer>, Error> + Send + Sync>;
 type ControllerFactory = Box<dyn Fn(&Config) -> Result<Box<dyn Controller>, Error> + Send + Sync>;
 type BackendFactory = Box<dyn Fn(&Config) -> Result<Box<dyn LpBackend>, Error> + Send + Sync>;
 type PricerFactory = Box<dyn Fn(&Config) -> Result<Box<dyn DualPricer>, Error> + Send + Sync>;
+type PrimalPricerFactory =
+    Box<dyn Fn(&Config) -> Result<Box<dyn PrimalPricer>, Error> + Send + Sync>;
+type RatioTestFactory = Box<dyn Fn(&Config) -> Result<Box<dyn RatioTest>, Error> + Send + Sync>;
 
 /// What one item of a [`Plugin`] is.
 pub(crate) enum ItemKind {
@@ -245,6 +344,8 @@ pub(crate) enum ItemKind {
         parts: export::ForeignParts,
     },
     DualPricer(PricerFactory),
+    PrimalPricer(PrimalPricerFactory),
+    RatioTest(RatioTestFactory),
 }
 
 /// One item of a [`Plugin`]: its name, its settings and what it is.
@@ -358,6 +459,38 @@ impl Plugin {
             name,
             ItemKind::DualPricer(Box::new(move |c| {
                 create(c).map(|p| Box::new(p) as Box<dyn DualPricer>)
+            })),
+        )
+    }
+
+    /// Add a primal pricer named `name`; `create` builds one from its settings for each solve. A
+    /// run selects it as `lp.simplex.method.primal.pricing.use = "<plugin>.<name>"`.
+    #[must_use]
+    pub fn primal_pricer<P: PrimalPricer>(
+        self,
+        name: &str,
+        create: impl Fn(&Config) -> Result<P, Error> + Send + Sync + 'static,
+    ) -> Self {
+        self.push(
+            name,
+            ItemKind::PrimalPricer(Box::new(move |c| {
+                create(c).map(|p| Box::new(p) as Box<dyn PrimalPricer>)
+            })),
+        )
+    }
+
+    /// Add a ratio test named `name`; `create` builds one from its settings for each solve. A run
+    /// selects it as `lp.simplex.method.primal.ratio_test.use = "<plugin>.<name>"`.
+    #[must_use]
+    pub fn ratio_test<R: RatioTest>(
+        self,
+        name: &str,
+        create: impl Fn(&Config) -> Result<R, Error> + Send + Sync + 'static,
+    ) -> Self {
+        self.push(
+            name,
+            ItemKind::RatioTest(Box::new(move |c| {
+                create(c).map(|r| Box::new(r) as Box<dyn RatioTest>)
             })),
         )
     }

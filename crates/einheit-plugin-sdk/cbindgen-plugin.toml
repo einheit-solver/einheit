@@ -25,9 +25,17 @@ trailer = """
 #define EH_KIND_OBSERVER "observer"
 #define EH_KIND_CONTROLLER "controller"
 #define EH_KIND_DUAL_PRICER "dual-pricer"
+#define EH_KIND_PRIMAL_PRICER "primal-pricer"
+#define EH_KIND_RATIO_TEST "ratio-test"
 
 /* A dual pricer's answer when no row may leave: `usize::MAX`, which cbindgen cannot write. */
 #define EH_NO_ROW SIZE_MAX
+/* A primal pricer's answer when no variable may enter: `usize::MAX`. */
+#define EH_NO_VARIABLE SIZE_MAX
+/* A ratio test's answers for a bound flip and for an unbounded move: `usize::MAX` and
+   `usize::MAX - 1`. */
+#define EH_RATIO_FLIP SIZE_MAX
+#define EH_RATIO_UNBOUNDED (SIZE_MAX - 1)
 
 /* Marks the one symbol a plugin exports. Build the plugin with hidden visibility, so nothing else
    is exported. */
@@ -87,6 +95,12 @@ include = [
   "EhLeavingView",
   "EhDualPivot",
   "EhDualPricerTable",
+  "EhEnteringView",
+  "EhPrimalPivot",
+  "EhPrimalRequests",
+  "EhPrimalPricerTable",
+  "EhRatioView",
+  "EhRatioTestTable",
 ]
 
 [const]

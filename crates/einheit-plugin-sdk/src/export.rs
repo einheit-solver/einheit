@@ -10,18 +10,23 @@
 
 use crate::abi::{
     EH_ABI_MAJOR, EH_ABI_MINOR, EH_CONTINUE, EH_ERROR, EH_INVALID, EH_KIND_CONTROLLER,
-    EH_KIND_DUAL_PRICER, EH_KIND_LP_BACKEND, EH_KIND_OBSERVER, EH_NO_ROW, EH_OK, EH_REQUEST_TAU,
-    EH_STOP, EhConfig, EhControllerTable, EhDualPivot, EhDualPricerTable, EhError, EhItem,
-    EhLeavingView, EhLp, EhLpBackendTable, EhObserverTable, EhPlugin, EhPricerRequests, EhProgress,
-    EhSearchEvent, EhSettingSpec, EhSolution, EhSolutionSink, EhSolveCtx, EhSolveInfo, EhStatus,
-    EhStr, EhValue, size_of,
+    EH_KIND_DUAL_PRICER, EH_KIND_LP_BACKEND, EH_KIND_OBSERVER, EH_KIND_PRIMAL_PRICER,
+    EH_KIND_RATIO_TEST, EH_NO_ROW, EH_NO_VARIABLE, EH_OK, EH_RATIO_FLIP, EH_RATIO_UNBOUNDED,
+    EH_REQUEST_PIVOT_ROW, EH_REQUEST_TAU, EH_STOP, EhConfig, EhControllerTable, EhDualPivot,
+    EhDualPricerTable, EhEnteringView, EhError, EhItem, EhLeavingView, EhLp, EhLpBackendTable,
+    EhObserverTable, EhPlugin, EhPricerRequests, EhPrimalPivot, EhPrimalPricerTable,
+    EhPrimalRequests, EhProgress, EhRatioTestTable, EhRatioView, EhSearchEvent, EhSettingSpec,
+    EhSolution, EhSolutionSink, EhSolveCtx, EhSolveInfo, EhStatus, EhStr, EhValue, size_of,
 };
 use crate::settings::{Config, Kind, Setting, Value};
 use crate::views::{
     ColType, Control, LpView, Phase, Progress, ProgressEvent, SearchEvent, Sense, SolutionView,
     SolveInfo, Status, StopReason, native,
 };
-use crate::{Controller, DualPivot, DualPricer, Error, ItemKind, LpBackend, Observer, Plugin};
+use crate::{
+    Controller, DualPivot, DualPricer, Error, ItemKind, LpBackend, Observer, Plugin, PrimalPivot,
+    PrimalPricer, RatioChoice, RatioTest, RatioView,
+};
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
@@ -1009,6 +1014,282 @@ static PRICER_TABLE: EhDualPricerTable = EhDualPricerTable {
 };
 
 // ---------------------------------------------------------------------------------------------
+// Primal pricers
+// ---------------------------------------------------------------------------------------------
+
+unsafe extern "C" fn primal_create(
+    data: *const c_void,
+    config: *const EhConfig,
+    state: *mut *mut c_void,
+    error: *mut EhError,
+) -> EhStatus {
+    // SAFETY: `data` is this item's `ItemData`, kept alive by its descriptor.
+    let Some(ItemData::PrimalPricer(factory)) = (unsafe { data.cast::<ItemData>().as_ref() })
+    else {
+        // SAFETY: `error` is Einheit's.
+        unsafe { report(error, "not a primal pricer's data") };
+        return EH_INVALID;
+    };
+    // SAFETY: `config` is Einheit's, valid for the call.
+    let config = unsafe { config_of(config) };
+    // SAFETY: `state` and `error` are Einheit's.
+    unsafe { create_with::<dyn PrimalPricer>(|| factory(&config), state, error) }
+}
+
+unsafe extern "C" fn primal_destroy(state: *mut c_void) {
+    // SAFETY: Einheit frees each pricer it created once.
+    unsafe { destroy_as::<dyn PrimalPricer>(state) };
+}
+
+/// The primal pricer behind `state`, mutably for the call.
+///
+/// # Safety
+/// `state` is a live pointer `create_with::<dyn PrimalPricer>` wrote, used by one thread at a time.
+unsafe fn primal<'a>(state: *mut c_void) -> &'a mut dyn PrimalPricer {
+    // SAFETY: the caller's contract; a pricer's state is used by one thread at a time, so this is
+    // the only reference.
+    unsafe { &mut **state.cast::<Box<dyn PrimalPricer>>() }
+}
+
+unsafe extern "C" fn primal_requests(state: *mut c_void) -> EhPrimalRequests {
+    if state.is_null() {
+        return 0;
+    }
+    // SAFETY: Einheit passes the state it created.
+    let p = unsafe { primal(state) };
+    match catch_unwind(AssertUnwindSafe(|| p.requests())) {
+        Ok(r) => {
+            if r.pivot_row {
+                EH_REQUEST_PIVOT_ROW
+            } else {
+                0
+            }
+        }
+        Err(panic) => {
+            eprintln!(
+                "einheit plugin: a primal pricer's requests panicked: {}",
+                panic_message(&*panic)
+            );
+            0
+        }
+    }
+}
+
+unsafe extern "C" fn primal_start(state: *mut c_void, n_vars: usize) {
+    if state.is_null() {
+        return;
+    }
+    // SAFETY: Einheit passes the state it created.
+    let p = unsafe { primal(state) };
+    guarded("a primal pricer's start", || p.start(n_vars));
+}
+
+unsafe extern "C" fn primal_choose(
+    state: *mut c_void,
+    view: *const EhEnteringView,
+    variable: *mut usize,
+    error: *mut EhError,
+) -> EhStatus {
+    if state.is_null() || variable.is_null() {
+        // SAFETY: `error` is Einheit's.
+        unsafe {
+            report(
+                error,
+                "choose was called without a pricer or a place for the variable",
+            )
+        };
+        return EH_INVALID;
+    }
+    // SAFETY: Einheit's view, valid for the call.
+    let Some(view) = (unsafe { read_sized(view, |v| v.size) }) else {
+        // SAFETY: `error` is Einheit's.
+        unsafe { report(error, "the entering view is missing or too small") };
+        return EH_INVALID;
+    };
+    // SAFETY: `reduced_cost` holds `n_vars` values by the ABI's contract.
+    let Some(reduced_cost) = (unsafe { slice_of(view.reduced_cost, view.n_vars) }) else {
+        // SAFETY: `error` is Einheit's.
+        unsafe { report(error, "the entering view has no reduced costs") };
+        return EH_INVALID;
+    };
+    // SAFETY: Einheit passes the state it created.
+    let p = unsafe { primal(state) };
+    match catch_unwind(AssertUnwindSafe(|| p.choose_entering(reduced_cost))) {
+        Ok(choice) => {
+            // SAFETY: `variable` is non-null and writable by the contract.
+            unsafe { *variable = choice.unwrap_or(EH_NO_VARIABLE) };
+            EH_OK
+        }
+        Err(panic) => {
+            // SAFETY: `error` is Einheit's.
+            unsafe { report(error, &panic_message(&*panic)) };
+            EH_ERROR
+        }
+    }
+}
+
+unsafe extern "C" fn primal_update(state: *mut c_void, pivot: *const EhPrimalPivot) {
+    if state.is_null() {
+        return;
+    }
+    // SAFETY: Einheit's pivot, valid for the call.
+    let Some(pivot) = (unsafe { read_sized(pivot, |p| p.size) }) else {
+        return;
+    };
+    // SAFETY: `pivot_row` is null or holds `n_vars` values by the ABI's contract.
+    let pivot_row = unsafe { slice_of(pivot.pivot_row, pivot.n_vars) };
+    let view = PrimalPivot {
+        entering: pivot.entering,
+        leaving: (pivot.leaving != EH_NO_VARIABLE).then_some(pivot.leaving),
+        pivot: pivot.pivot,
+        pivot_row,
+    };
+    // SAFETY: Einheit passes the state it created.
+    let p = unsafe { primal(state) };
+    guarded("a primal pricer's update", || p.update(&view));
+}
+
+static PRIMAL_PRICER_TABLE: EhPrimalPricerTable = EhPrimalPricerTable {
+    size: size_of::<EhPrimalPricerTable>(),
+    create: Some(primal_create),
+    destroy: Some(primal_destroy),
+    requests: Some(primal_requests),
+    start: Some(primal_start),
+    choose: Some(primal_choose),
+    update: Some(primal_update),
+};
+
+// ---------------------------------------------------------------------------------------------
+// Ratio tests
+// ---------------------------------------------------------------------------------------------
+
+unsafe extern "C" fn ratio_create(
+    data: *const c_void,
+    config: *const EhConfig,
+    state: *mut *mut c_void,
+    error: *mut EhError,
+) -> EhStatus {
+    // SAFETY: `data` is this item's `ItemData`, kept alive by its descriptor.
+    let Some(ItemData::RatioTest(factory)) = (unsafe { data.cast::<ItemData>().as_ref() }) else {
+        // SAFETY: `error` is Einheit's.
+        unsafe { report(error, "not a ratio test's data") };
+        return EH_INVALID;
+    };
+    // SAFETY: `config` is Einheit's, valid for the call.
+    let config = unsafe { config_of(config) };
+    // SAFETY: `state` and `error` are Einheit's.
+    unsafe { create_with::<dyn RatioTest>(|| factory(&config), state, error) }
+}
+
+unsafe extern "C" fn ratio_destroy(state: *mut c_void) {
+    // SAFETY: Einheit frees each ratio test it created once.
+    unsafe { destroy_as::<dyn RatioTest>(state) };
+}
+
+/// The ratio test behind `state`, mutably for the call.
+///
+/// # Safety
+/// `state` is a live pointer `create_with::<dyn RatioTest>` wrote, used by one thread at a time.
+unsafe fn ratio<'a>(state: *mut c_void) -> &'a mut dyn RatioTest {
+    // SAFETY: the caller's contract; a ratio test's state is used by one thread at a time, so
+    // this is the only reference.
+    unsafe { &mut **state.cast::<Box<dyn RatioTest>>() }
+}
+
+unsafe extern "C" fn ratio_choose(
+    state: *mut c_void,
+    view: *const EhRatioView,
+    choice: *mut usize,
+    error: *mut EhError,
+) -> EhStatus {
+    if state.is_null() || choice.is_null() {
+        // SAFETY: `error` is Einheit's.
+        unsafe {
+            report(
+                error,
+                "choose was called without a ratio test or a place for the choice",
+            )
+        };
+        return EH_INVALID;
+    }
+    // SAFETY: Einheit's view, valid for the call.
+    let Some(view) = (unsafe { read_sized(view, |v| v.size) }) else {
+        // SAFETY: `error` is Einheit's.
+        unsafe { report(error, "the ratio view is missing or too small") };
+        return EH_INVALID;
+    };
+    // SAFETY: each vector holds `n_rows` values by the ABI's contract.
+    let vectors = unsafe {
+        (
+            slice_of(view.column, view.n_rows),
+            slice_of(view.basic_value, view.n_rows),
+            slice_of(view.basic_lower, view.n_rows),
+            slice_of(view.basic_upper, view.n_rows),
+        )
+    };
+    let (Some(column), Some(basic_value), Some(basic_lower), Some(basic_upper)) = vectors else {
+        // SAFETY: `error` is Einheit's.
+        unsafe { report(error, "the ratio view is missing a vector") };
+        return EH_INVALID;
+    };
+    let view = RatioView {
+        column,
+        basic_value,
+        basic_lower,
+        basic_upper,
+        dir: view.dir,
+        entering_flip: view.entering_flip,
+        feas_tol: view.feas_tol,
+    };
+    // SAFETY: Einheit passes the state it created.
+    let r = unsafe { ratio(state) };
+    match catch_unwind(AssertUnwindSafe(|| r.choose(&view))) {
+        Ok(c) => {
+            let code = match c {
+                RatioChoice::Row(i) => i,
+                RatioChoice::Flip => EH_RATIO_FLIP,
+                RatioChoice::Unbounded => EH_RATIO_UNBOUNDED,
+            };
+            // SAFETY: `choice` is non-null and writable by the contract.
+            unsafe { *choice = code };
+            EH_OK
+        }
+        Err(panic) => {
+            // SAFETY: `error` is Einheit's.
+            unsafe { report(error, &panic_message(&*panic)) };
+            EH_ERROR
+        }
+    }
+}
+
+unsafe extern "C" fn ratio_reset(state: *mut c_void) {
+    if state.is_null() {
+        return;
+    }
+    // SAFETY: Einheit passes the state it created.
+    let r = unsafe { ratio(state) };
+    guarded("a ratio test's reset", || r.reset());
+}
+
+unsafe extern "C" fn ratio_on_step(state: *mut c_void) {
+    if state.is_null() {
+        return;
+    }
+    // SAFETY: Einheit passes the state it created.
+    let r = unsafe { ratio(state) };
+    guarded("a ratio test's on_step", || r.on_step());
+}
+
+static RATIO_TEST_TABLE: EhRatioTestTable = EhRatioTestTable {
+    size: size_of::<EhRatioTestTable>(),
+    create: Some(ratio_create),
+    destroy: Some(ratio_destroy),
+    choose: Some(ratio_choose),
+    reset: Some(ratio_reset),
+    on_step: Some(ratio_on_step),
+};
+
+// ---------------------------------------------------------------------------------------------
 // The descriptor
 // ---------------------------------------------------------------------------------------------
 
@@ -1018,6 +1299,8 @@ enum ItemData {
     Controller(crate::ControllerFactory),
     LpBackend(crate::BackendFactory),
     DualPricer(crate::PricerFactory),
+    PrimalPricer(crate::PrimalPricerFactory),
+    RatioTest(crate::RatioTestFactory),
 }
 
 /// The function table and data of an item whose kind another crate defines.
@@ -1307,6 +1590,16 @@ impl Descriptor {
                         EH_KIND_DUAL_PRICER,
                         ItemData::DualPricer(factory),
                         std::ptr::from_ref(&PRICER_TABLE).cast(),
+                    ),
+                    ItemKind::PrimalPricer(factory) => (
+                        EH_KIND_PRIMAL_PRICER,
+                        ItemData::PrimalPricer(factory),
+                        std::ptr::from_ref(&PRIMAL_PRICER_TABLE).cast(),
+                    ),
+                    ItemKind::RatioTest(factory) => (
+                        EH_KIND_RATIO_TEST,
+                        ItemData::RatioTest(factory),
+                        std::ptr::from_ref(&RATIO_TEST_TABLE).cast(),
                     ),
                     ItemKind::LpBackend { reads, factory } => {
                         let reads = leak_slice(reads.iter().map(|t| leak_str(t)).collect());

@@ -47,13 +47,16 @@ Each `EhItem` has a `kind`, a `name`, a `table` for its kind, the settings it de
 | `"observer"` | `EhObserverTable` | `create`, `destroy` |
 | `"controller"` | `EhControllerTable` | `create`, `destroy` |
 | `"dual-pricer"` | `EhDualPricerTable` | `create`, `destroy`, `choose` |
+| `"primal-pricer"` | `EhPrimalPricerTable` | `create`, `destroy`, `choose` |
+| `"ratio-test"` | `EhRatioTestTable` | `create`, `destroy`, `choose` |
 | `"mip-brancher"` | `EhMipBrancherTable` | `create`, `destroy`, `branch` |
 | `"mip-heuristic"` | `EhMipHeuristicTable` | `create`, `destroy`, `run` |
 | `"mip-separator"` | `EhMipSeparatorTable` | `create`, `destroy`, `separate` |
 | `"mip-lazy"` | `EhMipLazyTable` | `create`, `destroy`, `check` |
 
-An observer's events, a controller's polls and a dual pricer's `requests`, `start`, `resume`,
-`phase_start`, `update` and `refactorized` are optional: a null function is not called. An item
+An observer's events, a controller's polls, a dual pricer's `requests`, `start`, `resume`,
+`phase_start`, `update` and `refactorized`, a primal pricer's `requests`, `start` and `update`, and
+a ratio test's `reset` and `on_step` are optional: a null function is not called. An item
 of a kind einheit does not know is kept and listed, and never called.
 
 ## Versioning
@@ -102,7 +105,8 @@ compiled into einheit's binary. A plugin library ignores them and never calls `p
   state. Make its state thread-safe.
 - A **backend**'s state is used by one thread at a time. `EhSolveCtx::threads` is how many threads
   the backend may use, its own included.
-- A **dual pricer**'s state belongs to one solve and is used by one thread at a time.
+- A **dual pricer**'s, a **primal pricer**'s and a **ratio test**'s state belongs to one solve
+  and is used by one thread at a time.
 
 ## Settings
 
@@ -111,8 +115,9 @@ An item declares its settings as `EhSettingSpec` values: a key, a one-sentence h
 choices) and a default. einheit checks every value a run sets against its kind. Each `create`
 receives an `EhConfig` holding every key the item declares, at its default unless the run set it.
 A run sets them under the strategy the item fills: `lp.<plugin>.<item>.<key>` for a backend,
-`lp.simplex.method.dual.pricing.<plugin>.<item>.<key>` for a dual pricer, and `observers.…` and
-`controllers.…` for observers and controllers. [Plugin settings](/plugins/settings/#where-a-run-sets-them)
+`lp.simplex.method.dual.pricing.<plugin>.<item>.<key>` for a dual pricer,
+`lp.simplex.method.primal.pricing.…` for a primal pricer, `lp.simplex.method.primal.ratio_test.…`
+for a ratio test, and `observers.…` and `controllers.…` for observers and controllers. [Plugin settings](/plugins/settings/#where-a-run-sets-them)
 lists the strategies of every kind.
 
 ## Solving: the backend's view of a run

@@ -95,8 +95,8 @@ pub use presolve::{
     DefaultPresolve, IdentityPresolve, ImpliedLayer, PresolveResult, PresolveStats, PresolveStatus,
     Presolver, Reductions,
 };
-pub use pricing::{Dantzig, Devex, Pricing};
-pub use ratio_test::{Expand, Harris, RatioTest, Standard};
+pub use pricing::{Dantzig, Devex, Pricing, PrimalPricerFactory};
+pub use ratio_test::{Expand, Harris, RatioTest, RatioTestFactory, Standard};
 pub use scaling::{GeometricMean, Scaler, Scaling};
 pub use simplex::{
     Callbacks, Control, Controller, Driver, EdgeWeightMode, LpReopt, Observer, Options,

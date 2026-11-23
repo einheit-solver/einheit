@@ -334,6 +334,8 @@ def solve(
     controllers: list[str] | None = None,
     plugin_settings: dict[str, dict[str, bool | int | float | str]] | None = None,
     dual_pricer: str | None = None,
+    primal_pricer: str | None = None,
+    ratio_test: str | None = None,
     relax: bool = False,
     node_limit: int | None = None,
     mip_gap: float | None = None,
@@ -349,8 +351,9 @@ def solve(
     and bound** — a preview whose interfaces and defaults may change — unless ``relax`` is true,
     which solves its continuous relaxation. A MIP solve reads ``time_limit``, ``presolve`` (the
     MIP search's presolve), ``observers``, ``controllers``, ``plugin_settings`` and the MIP-only
-    arguments below; the LP-only ``max_iters``, ``driver``, ``edge_weight``, ``backend`` and
-    ``dual_pricer`` raise ``ValueError`` on it, as the MIP-only arguments do on an LP solve.
+    arguments below; the LP-only ``max_iters``, ``driver``, ``edge_weight``, ``backend``,
+    ``dual_pricer``, ``primal_pricer`` and ``ratio_test`` raise ``ValueError`` on it, as the
+    MIP-only arguments do on an LP solve.
 
     A model with a constraint matrix entry above ``1e15`` in absolute value raises
     ``ValueError`` before the solve starts: a coefficient that large leaves no precision for
@@ -380,6 +383,10 @@ def solve(
         dual_pricer: The dual simplex's leaving-row rule by name: einheit's own
             (``"steepest"``, ``"devex"``, ``"dantzig"``) or a plugin's (``"my-plugin.rule"``).
             Naming it together with ``edge_weight`` is refused, since both choose the rule.
+        primal_pricer: The primal loops' entering-variable rule by name: einheit's own
+            (``"devex"``, the default, ``"dantzig"``) or a plugin's.
+        ratio_test: The primal loops' ratio test by name: einheit's own (``"harris"``, the
+            default, ``"standard"``) or a plugin's.
         relax: Solve a model with integer columns as its continuous relaxation.
         node_limit: MIP: stop after this many branch-and-bound nodes (``"node_limit"``).
         mip_gap: MIP: stop once the relative gap is at most this, in ``[0, 1)``

@@ -1,6 +1,6 @@
 ---
 title: Selecting plugins
-description: Choose the LP backend, the dual pricer, the observers, the controllers and the MILP search's parts of a run from a settings file or --set.
+description: Choose the LP backend, the dual pricer, the primal pricer and ratio test, the observers, the controllers and the MILP search's parts of a run from a settings file or --set.
 sidebar:
   order: 7
 ---
@@ -66,6 +66,24 @@ The pricer replaces only the choice of the leaving row: presolve, scaling, the r
 rest of the built-in simplex run as before. It is used for every solve of the run, including the
 warm re-solves of `mip.heuristics.dive.enabled`. The pricer owns the whole choice of the leaving row; the built-in pricers'
 positive-edge preference does not apply to it. `--stats` names it in `stats.composition`.
+
+## Choose the primal pricer and the ratio test
+
+`lp.simplex.method.primal.pricing.use` names the entering-variable rule of the built-in primal
+simplex, and `lp.simplex.method.primal.ratio_test.use` its leaving-row rule. Each takes one of
+einheit's own (`devex`, the default, or `dantzig`; `harris`, the default, or `standard`) or a
+plugin's item by its qualified name:
+
+```toml
+[lp.simplex.method.primal.pricing]
+use = "my-plugin.devex"
+[lp.simplex.method.primal.ratio_test]
+use = "my-plugin.textbook"
+```
+
+They are used by every primal loop of the run: the primal simplex
+(`lp.simplex.method.use = "primal"`), the primal cleanup after the dual simplex, and the warm
+re-solves of `--dive`. `--stats` names them in `stats.composition`.
 
 ## Add observers and controllers
 

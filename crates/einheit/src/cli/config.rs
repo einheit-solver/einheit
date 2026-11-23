@@ -92,12 +92,40 @@ pub(crate) const ITEM_STRATEGIES: [&str; 3] = ["lp", "observers", "controllers"]
 /// or a plugin's (`<plugin>.<item>`), whose settings sit at `<strategy>.<plugin>.<item>.<key>`.
 pub(crate) const PRICER_STRATEGY: &str = "lp.simplex.method.dual.pricing";
 
-/// Whether `key` is a setting of a plugin's dual pricer, `PRICER_STRATEGY.<plugin>.<item>.<key>`. The
-/// dual simplex's own pricers' settings have one segment fewer.
+/// The built-in primal simplex's entering-variable strategy: its `use` names one of the primal
+/// simplex's own pricers or a plugin's.
+pub(crate) const PRIMAL_PRICER_STRATEGY: &str = "lp.simplex.method.primal.pricing";
+
+/// The built-in primal simplex's ratio test strategy: its `use` names one of the primal simplex's
+/// own ratio tests or a plugin's.
+pub(crate) const RATIO_TEST_STRATEGY: &str = "lp.simplex.method.primal.ratio_test";
+
+/// The built-in simplex's strategies whose `use` may name a plugin's item.
+const SIMPLEX_STRATEGIES: [&str; 3] =
+    [PRICER_STRATEGY, PRIMAL_PRICER_STRATEGY, RATIO_TEST_STRATEGY];
+
+/// The strategy `key` sets a plugin item's setting of, `<strategy>.<plugin>.<item>.<key>`, among
+/// [`SIMPLEX_STRATEGIES`]. The simplex's own components' settings have one segment fewer.
+fn simplex_plugin_key(key: &str) -> Option<&'static str> {
+    SIMPLEX_STRATEGIES.into_iter().find(|strategy| {
+        key.strip_prefix(strategy)
+            .and_then(|r| r.strip_prefix('.'))
+            .is_some_and(|r| r.split('.').count() == 3)
+    })
+}
+
+/// Whether `key` is a setting of a plugin's item in one of [`SIMPLEX_STRATEGIES`].
 fn is_pricer_plugin_key(key: &str) -> bool {
-    key.strip_prefix(PRICER_STRATEGY)
-        .and_then(|r| r.strip_prefix('.'))
-        .is_some_and(|r| r.split('.').count() == 3)
+    simplex_plugin_key(key).is_some()
+}
+
+/// The slot in `s` that holds the plugin item `strategy`'s `use` names.
+fn simplex_selection<'a>(s: &'a mut Settings, strategy: &str) -> &'a mut Option<String> {
+    match strategy {
+        PRIMAL_PRICER_STRATEGY => &mut s.primal_pricer,
+        RATIO_TEST_STRATEGY => &mut s.ratio_test,
+        _ => &mut s.dual_pricer,
+    }
 }
 
 /// What a key the tree replaced is now called, for the refusal that names it.
@@ -164,28 +192,33 @@ fn apply_plugin_key(s: &mut Settings, key: &str, value: Value) -> Option<Result<
     if let Some(why) = replaced(key) {
         return Some(Err(why));
     }
-    // The pricer strategy: a plugin's pricer by its qualified name, and that pricer's settings. One
-    // of the dual simplex's own is the option table's to set.
-    if key == format!("{PRICER_STRATEGY}.use") {
+    // The simplex's strategies: a plugin's item by its qualified name, and that item's settings.
+    // One of the simplex's own is the option table's to set.
+    if let Some(strategy) = SIMPLEX_STRATEGIES
+        .into_iter()
+        .find(|strategy| key.strip_suffix(".use") == Some(*strategy))
+    {
         let name = match &value {
             Value::Text(t) => t.clone(),
             _ => return None,
         };
         if name.contains('.') {
-            s.dual_pricer = Some(name);
-            // Naming the pricer is the decision the `compound` route would take.
-            s.edge_weight_explicit = true;
+            *simplex_selection(s, strategy) = Some(name);
+            if strategy == PRICER_STRATEGY {
+                // Naming the pricer is the decision the `compound` route would take.
+                s.edge_weight_explicit = true;
+            }
             return Some(Ok(()));
         }
-        s.dual_pricer = None;
+        *simplex_selection(s, strategy) = None;
         return None;
     }
-    if is_pricer_plugin_key(key) {
-        let rest = &key[PRICER_STRATEGY.len() + 1..];
+    if let Some(strategy) = simplex_plugin_key(key) {
+        let rest = &key[strategy.len() + 1..];
         let segments: Vec<&str> = rest.split('.').collect();
         return Some(single(value).map(|text| {
             s.plugin_values.push(super::flags::PluginValue {
-                strategy: PRICER_STRATEGY.to_string(),
+                strategy: strategy.to_string(),
                 item: format!("{}.{}", segments[0], segments[1]),
                 key: segments[2].to_string(),
                 text,
@@ -467,7 +500,9 @@ fn apply_table(
         .keys()
         .filter(|k| {
             is_pricer_plugin_key(k)
-                || (k.as_str() == format!("{PRICER_STRATEGY}.use")
+                || (SIMPLEX_STRATEGIES
+                    .iter()
+                    .any(|strategy| k.strip_suffix(".use") == Some(*strategy))
                     && values
                         .get(*k)
                         .is_some_and(|v| matches!(v, Value::Text(t) if t.contains('.'))))

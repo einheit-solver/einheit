@@ -459,6 +459,10 @@ pub(crate) const RENAMED: &[(&str, &str)] = &[
         "lp.simplex.method.dual.slipstream.sparse_basic_update",
     ),
     (
+        "lp.simplex.method.primal.ratio_test",
+        "lp.simplex.method.primal.ratio_test.use",
+    ),
+    (
         "lp.simplex.presolve.agg_gate",
         "lp.simplex.presolve.aggregator.keep_share",
     ),

@@ -145,6 +145,12 @@ pub(crate) struct Settings {
     /// `lp.simplex.method.dual.pricing.use` naming a plugin's dual pricer (`<plugin>.<item>`);
     /// `None` when it names one of the dual simplex's own, which `opts.edge_weight` holds.
     pub(crate) dual_pricer: Option<String>,
+    /// `lp.simplex.method.primal.pricing.use` naming a plugin's primal pricer; `None` when it
+    /// names one of the primal simplex's own, which `pricer` holds.
+    pub(crate) primal_pricer: Option<String>,
+    /// `lp.simplex.method.primal.ratio_test.use` naming a plugin's ratio test; `None` when it
+    /// names one of the primal simplex's own, which `opts.primal_ratio_test` holds.
+    pub(crate) ratio_test: Option<String>,
     /// `plugins.path`: plugin libraries, or directories of them, to load.
     pub(crate) plugin_paths: Vec<String>,
     /// `plugins.disable`: installed plugins never loaded from the user plugin folder.
@@ -239,6 +245,8 @@ impl Default for Settings {
             color: ColorChoice::Auto,
             backend: None,
             dual_pricer: None,
+            primal_pricer: None,
+            ratio_test: None,
             plugin_paths: Vec::new(),
             plugin_disable: Vec::new(),
             plugin_discover: true,
@@ -1038,7 +1046,7 @@ pub(crate) static FLAGS: &[Flag] = &[
     ),
     choice!(
         "",
-        Some("lp.simplex.method.primal.ratio_test"),
+        Some("lp.simplex.method.primal.ratio_test.use"),
         group::METHOD,
         "The ratio test of the primal loops, the cleanup after the dual included: the exact \
          minimum ratio, or the Harris two-pass test, which takes the largest pivot among the rows \

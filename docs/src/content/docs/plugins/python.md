@@ -1,6 +1,6 @@
 ---
 title: Plugins in Python
-description: Use installed einheit plugins from Python by name — LP backends, dual pricers, observers, controllers and the MILP search's parts.
+description: Use installed einheit plugins from Python by name — LP backends, dual and primal pricers, ratio tests, observers, controllers and the MILP search's parts.
 sidebar:
   order: 4
 ---
@@ -57,6 +57,9 @@ print(sol.backend, sol.plugin)  # my-plugin.fast my-plugin@0.1.0
 - `dual_pricer` names the built-in dual simplex's leaving-row rule: einheit's own `"steepest"`,
   `"devex"` or `"dantzig"`, or a plugin's dual pricer. It chooses what `edge_weight` chooses, so
   naming both raises `ValueError`. `PluginInfo.dual_pricers` lists a plugin's pricers.
+- `primal_pricer` and `ratio_test` name the primal loops' entering-variable rule and ratio test:
+  einheit's own (`"devex"` or `"dantzig"`; `"harris"` or `"standard"`) or a plugin's.
+  `PluginInfo.primal_pricers` and `PluginInfo.ratio_tests` list a plugin's.
 - `plugin_settings` sets each part's settings for this call, by the part's qualified name. Every
   setting a call does not set is at its default; one call's settings never carry over to the next.
 - A name without a plugin, such as `"fast"`, is accepted when exactly one plugin has a part of that

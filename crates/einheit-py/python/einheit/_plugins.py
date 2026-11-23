@@ -98,8 +98,9 @@ class ItemInfo:
     name: str
     """The qualified name, ``"<plugin>.<item>"``."""
     kind: str
-    """``"lp-backend"``, ``"observer"``, ``"controller"``, ``"dual-pricer"``, ``"mip-brancher"``,
-    ``"mip-heuristic"``, ``"mip-separator"`` or ``"mip-lazy"``."""
+    """``"lp-backend"``, ``"observer"``, ``"controller"``, ``"dual-pricer"``, ``"primal-pricer"``,
+    ``"ratio-test"``, ``"mip-brancher"``, ``"mip-heuristic"``, ``"mip-separator"`` or
+    ``"mip-lazy"``."""
     settings: tuple[Setting, ...]
 
 
@@ -133,6 +134,16 @@ class PluginInfo:
     def dual_pricers(self) -> tuple[str, ...]:
         """The qualified names of the plugin's dual pricers."""
         return self._of("dual-pricer")
+
+    @property
+    def primal_pricers(self) -> tuple[str, ...]:
+        """The qualified names of the plugin's primal pricers."""
+        return self._of("primal-pricer")
+
+    @property
+    def ratio_tests(self) -> tuple[str, ...]:
+        """The qualified names of the plugin's ratio tests."""
+        return self._of("ratio-test")
 
     @property
     def branchers(self) -> tuple[str, ...]:
@@ -227,7 +238,8 @@ def load_installed(names: Iterable[str] | None = None) -> None:
             wanted: set[str] | None = None
             if names is not None:
                 wanted = set()
-                known = _builtin_names()
+                # einheit's own primal ratio tests are named outside the registry.
+                known = _builtin_names() | {"harris", "standard"}
                 for name in names:
                     plugin, dot, _ = name.partition(".")
                     if dot:
@@ -313,6 +325,8 @@ def solve(
     controllers: list[str] | None = None,
     plugin_settings: dict[str, dict[str, bool | int | float | str]] | None = None,
     dual_pricer: str | None = None,
+    primal_pricer: str | None = None,
+    ratio_test: str | None = None,
     relax: bool = False,
     node_limit: int | None = None,
     mip_gap: float | None = None,
@@ -346,6 +360,8 @@ def solve(
     controllers: list[str] | None = None,
     plugin_settings: dict[str, dict[str, bool | int | float | str]] | None = None,
     dual_pricer: str | None = None,
+    primal_pricer: str | None = None,
+    ratio_test: str | None = None,
     relax: bool = False,
     node_limit: int | None = None,
     mip_gap: float | None = None,
@@ -365,8 +381,9 @@ def solve(
 
     A model with integer or binary columns is solved by branch and bound unless ``relax`` is
     true; the first such solve in a process issues a :class:`PreviewWarning`. A solve that names
-    a plugin part (``backend``, ``observers``, ``controllers``, ``dual_pricer``, ``brancher``,
-    ``heuristics``, ``separators``, ``lazy`` or ``plugin_settings``) loads the installed plugins
+    a plugin part (``backend``, ``observers``, ``controllers``, ``dual_pricer``,
+    ``primal_pricer``, ``ratio_test``, ``brancher``, ``heuristics``, ``separators``, ``lazy`` or
+    ``plugin_settings``) loads the installed plugins
     those names select first.
     """
     named = [
@@ -375,6 +392,8 @@ def solve(
         *(controllers or []),
         *(plugin_settings or {}),
         *([dual_pricer] if dual_pricer else []),
+        *([primal_pricer] if primal_pricer else []),
+        *([ratio_test] if ratio_test else []),
         *([brancher] if brancher is not None else []),
         *(heuristics or []),
         *(separators or []),
@@ -397,6 +416,8 @@ def solve(
             "controllers": controllers,
             "plugin_settings": plugin_settings,
             "dual_pricer": dual_pricer,
+            "primal_pricer": primal_pricer,
+            "ratio_test": ratio_test,
             "node_limit": node_limit,
             "mip_gap": mip_gap,
             "racers": racers,
@@ -428,6 +449,8 @@ def solve(
         controllers=controllers,
         plugin_settings=plugin_settings,
         dual_pricer=dual_pricer,
+        primal_pricer=primal_pricer,
+        ratio_test=ratio_test,
         relax=relax,
         node_limit=node_limit,
         mip_gap=mip_gap,

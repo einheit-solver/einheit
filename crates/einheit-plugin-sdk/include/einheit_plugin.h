@@ -13,13 +13,19 @@
 #define EH_ABI_MAJOR 0
 
 // The ABI minor version. While [`EH_ABI_MAJOR`] is 0, a plugin must match it exactly.
-#define EH_ABI_MINOR 5
+#define EH_ABI_MINOR 6
 
 // A controller's answer: let the solve go on.
 #define EH_CONTINUE 0
 
 // A controller's answer: stop the solve.
 #define EH_STOP 1
+
+
+
+
+
+
 
 
 
@@ -49,6 +55,9 @@ typedef uint32_t EhProgressEvent;
 
 // What a dual pricer asks the dual simplex to compute at each pivot: a bit set.
 typedef uint32_t EhPricerRequests;
+
+// What a primal pricer asks the primal simplex to compute at each pivot: a bit set.
+typedef uint32_t EhPrimalRequests;
 
 // A UTF-8 string that is not NUL-terminated. `ptr` may be null when `len` is 0.
 typedef struct EhStr {
@@ -519,6 +528,125 @@ typedef struct EhDualPricerTable {
   void (*refactorized)(void *state);
 } EhDualPricerTable;
 
+// The variables a primal pricer chooses the entering variable from.
+typedef struct EhEnteringView {
+  // This struct's size in bytes.
+  size_t size;
+  // The number of variables: the model's columns, then one logical per row.
+  size_t n_vars;
+  // Per variable, its reduced cost when moving it would improve the objective, and `0` for a
+  // variable that may not enter (a basic one, one at the bound its reduced cost points to, one
+  // whose reduced cost is within the optimality tolerance). A negative entry enters by
+  // increasing, a positive one by decreasing. `n_vars` entries.
+  const double *reduced_cost;
+} EhEnteringView;
+
+// One primal pivot, as a primal pricer's `update` sees it.
+typedef struct EhPrimalPivot {
+  // This struct's size in bytes.
+  size_t size;
+  // The number of variables.
+  size_t n_vars;
+  // The variable that entered.
+  size_t entering;
+  // The variable that left the basis, or [`EH_NO_VARIABLE`] when the entering variable moved
+  // to its other bound and the basis did not change.
+  size_t leaving;
+  // The pivot element, the entering column's entry in the leaving row.
+  double pivot;
+  // The pivot row `ρᵀa_j` for every variable `j`, `n_vars` entries, when the pricer requested
+  // it ([`EH_REQUEST_PIVOT_ROW`]); null otherwise.
+  const double *pivot_row;
+} EhPrimalPivot;
+
+// The table of an [`EH_KIND_PRIMAL_PRICER`] item: the primal simplex's entering-variable rule.
+// Einheit creates one per solve and calls it from one thread at a time: `start` once, `choose`
+// for each entering variable and `update` after each pivot. A pick whose view entry is `0`, or
+// [`EH_NO_VARIABLE`] while a variable may enter, is replaced by the variable with the largest
+// reduced cost. The direction follows the reduced cost's sign. After many degenerate pivots the
+// primal simplex takes the first variable that may enter instead of asking, so it terminates
+// whatever the pricer picks.
+typedef struct EhPrimalPricerTable {
+  // This struct's size in bytes.
+  size_t size;
+  // Create a pricer.
+  EhStatus (*create)(const void *data,
+                     const struct EhConfig *config,
+                     void **state,
+                     struct EhError *error);
+  // Free a pricer.
+  void (*destroy)(void *state);
+  // What the pricer needs computed at each pivot ([`EH_REQUEST_PIVOT_ROW`]); absent means
+  // nothing.
+  EhPrimalRequests (*requests)(void *state);
+  // A solve over `n_vars` variables starts. Optional.
+  void (*start)(void *state,
+                size_t n_vars);
+  // Choose the entering variable: write its index, or [`EH_NO_VARIABLE`], to `variable`.
+  EhStatus (*choose)(void *state,
+                     const struct EhEnteringView *view,
+                     size_t *variable,
+                     struct EhError *error);
+  // The pivot has been taken. Optional.
+  void (*update)(void *state,
+                 const struct EhPrimalPivot *pivot);
+} EhPrimalPricerTable;
+
+// The entering move a ratio test chooses the leaving row for. For basis row `i`, as the entering
+// variable moves by `t` in direction `dir`, the basic variable of row `i` moves by
+// `−dir·column[i]·t`.
+typedef struct EhRatioView {
+  // This struct's size in bytes.
+  size_t size;
+  // The number of basis rows.
+  size_t n_rows;
+  // The entering column `B⁻¹a_q`, `n_rows` entries.
+  const double *column;
+  // The value of each row's basic variable, `n_rows` entries.
+  const double *basic_value;
+  // The lower bound of each row's basic variable (`-inf` allowed), `n_rows` entries.
+  const double *basic_lower;
+  // The upper bound of each row's basic variable (`+inf` allowed), `n_rows` entries.
+  const double *basic_upper;
+  // `+1` when the entering variable increases, `−1` when it decreases.
+  double dir;
+  // The step at which the entering variable reaches its own other bound (`+inf` when there is
+  // none).
+  double entering_flip;
+  // The primal feasibility tolerance: a row whose motion `|column[i]|` is at most this does not
+  // block.
+  double feas_tol;
+} EhRatioView;
+
+// The table of an [`EH_KIND_RATIO_TEST`] item: the primal simplex's leaving-row rule. Einheit
+// creates one per solve and calls it from one thread at a time: `choose` for each entering move,
+// `on_step` after each pivot that changed the basis, and `reset` as a phase starts and after each
+// refactorization. The ratio test chooses the row; einheit takes the step to that row's bound
+// (or to the entering variable's other bound for [`EH_RATIO_FLIP`]) and accepts it only when no
+// basic variable then passes its bound by more than the feasibility tolerance. A choice that
+// fails this, or is not a row that blocks, is replaced by the Harris two-pass test's.
+typedef struct EhRatioTestTable {
+  // This struct's size in bytes.
+  size_t size;
+  // Create a ratio test.
+  EhStatus (*create)(const void *data,
+                     const struct EhConfig *config,
+                     void **state,
+                     struct EhError *error);
+  // Free a ratio test.
+  void (*destroy)(void *state);
+  // Choose the leaving row: write its index, [`EH_RATIO_FLIP`] or [`EH_RATIO_UNBOUNDED`] to
+  // `choice`.
+  EhStatus (*choose)(void *state,
+                     const struct EhRatioView *view,
+                     size_t *choice,
+                     struct EhError *error);
+  // A phase starts or the basis was refactorized. Optional.
+  void (*reset)(void *state);
+  // A pivot that changed the basis was taken. Optional.
+  void (*on_step)(void *state);
+} EhRatioTestTable;
+
 // The call succeeded.
 #define EH_OK 0
 
@@ -619,6 +747,9 @@ typedef struct EhDualPricerTable {
 // `τ = B⁻¹ρ`, the FTRAN of the leaving row's BTRAN image `ρ = B⁻ᵀe_r`: one extra FTRAN per pivot.
 #define EH_REQUEST_TAU 1
 
+// The pivot row `ρᵀA` of the leaving row: one extra BTRAN and a row of products per pivot.
+#define EH_REQUEST_PIVOT_ROW 1
+
 /* The string constants, which cbindgen cannot emit; `tests/header.rs` checks them against the
    crate. */
 #define EH_ENTRY_SYMBOL "einheit_plugin_entry"
@@ -626,9 +757,17 @@ typedef struct EhDualPricerTable {
 #define EH_KIND_OBSERVER "observer"
 #define EH_KIND_CONTROLLER "controller"
 #define EH_KIND_DUAL_PRICER "dual-pricer"
+#define EH_KIND_PRIMAL_PRICER "primal-pricer"
+#define EH_KIND_RATIO_TEST "ratio-test"
 
 /* A dual pricer's answer when no row may leave: `usize::MAX`, which cbindgen cannot write. */
 #define EH_NO_ROW SIZE_MAX
+/* A primal pricer's answer when no variable may enter: `usize::MAX`. */
+#define EH_NO_VARIABLE SIZE_MAX
+/* A ratio test's answers for a bound flip and for an unbounded move: `usize::MAX` and
+   `usize::MAX - 1`. */
+#define EH_RATIO_FLIP SIZE_MAX
+#define EH_RATIO_UNBOUNDED (SIZE_MAX - 1)
 
 /* Marks the one symbol a plugin exports. Build the plugin with hidden visibility, so nothing else
    is exported. */

@@ -1286,6 +1286,15 @@ pub struct Options {
     /// any other is called through the [`DualPricer`](crate::lp::DualPricer) interface. `None` (the
     /// default) leaves the choice to `edge_weight`.
     pub dual_pricer: Option<crate::lp::dual_pricing::DualPricerFactory>,
+    /// The primal loops' entering-variable rule, as a component built for each solve; when set it
+    /// takes the place of the default [`Devex`](crate::lp::Devex) in every primal loop: the
+    /// primal simplex, the cleanup after the dual, and the warm re-solves. `None` (the default)
+    /// runs Devex.
+    pub primal_pricer: Option<crate::lp::pricing::PrimalPricerFactory>,
+    /// The primal loops' ratio test, as a component built for each solve; when set it takes the
+    /// place of [`primal_ratio_test`](Self::primal_ratio_test). `None` (the default) leaves the
+    /// choice to `primal_ratio_test`.
+    pub primal_ratio_rule: Option<crate::lp::ratio_test::RatioTestFactory>,
     /// **Which pricer a warm child re-solved on the persistent handle uses** ([`ReoptEdgeWeight`]).
     /// Defaults to [`ReoptEdgeWeight::Inherit`] — the parent's steepest-edge weights (ADR 0093: a
     /// warm child inherits its parent's steepest-edge weights, re-established exactly on a restored
@@ -2956,6 +2965,24 @@ pub struct Options {
 }
 
 impl Options {
+    /// The primal loops' entering-variable rule for one solve:
+    /// [`primal_pricer`](Self::primal_pricer)'s when set, Devex otherwise.
+    pub(crate) fn primal_pricing(&self) -> Box<dyn crate::lp::pricing::Pricing + Send> {
+        match &self.primal_pricer {
+            Some(factory) => factory.make(),
+            None => Box::new(crate::lp::Devex::new()),
+        }
+    }
+
+    /// The primal loops' ratio test for one solve: [`primal_ratio_rule`](Self::primal_ratio_rule)'s
+    /// when set, [`primal_ratio_test`](Self::primal_ratio_test)'s otherwise.
+    pub(crate) fn primal_ratio(&self) -> Box<dyn crate::lp::ratio_test::RatioTest + Send> {
+        match &self.primal_ratio_rule {
+            Some(factory) => factory.make(),
+            None => self.primal_ratio_test.rule(),
+        }
+    }
+
     /// Whether the instance-adaptive DSE-recompute route runs: an explicit
     /// [`adaptive_dse_batch`](Self::adaptive_dse_batch) setting wins in either direction, otherwise
     /// einheit's compiled default ([`crate::lp::adaptive::instance::DSE_BATCH_DEFAULT`]) decides.
@@ -3031,6 +3058,8 @@ impl Default for Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
             dual_pricer: None,
+            primal_pricer: None,
+            primal_ratio_rule: None,
             reopt_edge_weight: ReoptEdgeWeight::Inherit,
             primal_price_maintained: false,
             primal_long_step: false,
@@ -3294,6 +3323,8 @@ mod tests {
             driver,
             edge_weight,
             dual_pricer,
+            primal_pricer,
+            primal_ratio_rule,
             reopt_edge_weight,
             primal_price_maintained,
             primal_long_step,
@@ -3424,6 +3455,7 @@ mod tests {
         assert_eq!(driver, Driver::Dual);
         assert_eq!(edge_weight, EdgeWeightMode::DualSteepestEdge);
         assert!(dual_pricer.is_none());
+        assert!(primal_pricer.is_none() && primal_ratio_rule.is_none());
         // the warm child's pricer — the parent's steepest-edge weights, re-established exactly
         // on a restored entry (ADR 0093 (a warm child inherits its parent's steepest-edge weights), the field's rule); `devex` is the off-switch, ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s
         // fresh Devex framework on every child.

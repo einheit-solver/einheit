@@ -373,6 +373,8 @@ const topics = [
                 items: [
                   { label: 'LP backend', slug: 'plugins/kinds/lp-backend' },
                   { label: 'Dual pricer', slug: 'plugins/kinds/dual-pricer' },
+                  { label: 'Primal pricer', slug: 'plugins/kinds/primal-pricer' },
+                  { label: 'Ratio test', slug: 'plugins/kinds/ratio-test' },
                   { label: 'Observer', slug: 'plugins/kinds/observer' },
                   { label: 'Controller', slug: 'plugins/kinds/controller' },
                   { label: 'MIP plugins', slug: 'plugins/mip' },

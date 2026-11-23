@@ -72,6 +72,8 @@ A part's settings sit under the strategy it fills and its qualified name,
 | --- | --- |
 | LP backend | `lp.<plugin>.<item>` |
 | Dual pricer | `lp.simplex.method.dual.pricing.<plugin>.<item>` |
+| Primal pricer | `lp.simplex.method.primal.pricing.<plugin>.<item>` |
+| Ratio test | `lp.simplex.method.primal.ratio_test.<plugin>.<item>` |
 | Observer | `observers.<plugin>.<item>` |
 | Controller | `controllers.<plugin>.<item>` |
 | Brancher | `mip.branching.<plugin>.<item>` |

@@ -8,6 +8,7 @@ use crate::lp::{Callbacks, Model, Options, Solution, SolveInfo};
 use einheit_plugin_sdk::Entry;
 use einheit_plugin_sdk::abi::{
     EH_KIND_CONTROLLER, EH_KIND_DUAL_PRICER, EH_KIND_LP_BACKEND, EH_KIND_OBSERVER,
+    EH_KIND_PRIMAL_PRICER, EH_KIND_RATIO_TEST,
 };
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -161,6 +162,8 @@ pub struct Registry {
     observers: Items<Arc<RawItem>>,
     controllers: Items<Arc<RawItem>>,
     pricers: Items<Arc<RawItem>>,
+    primal_pricers: Items<Arc<RawItem>>,
+    ratio_tests: Items<Arc<RawItem>>,
     /// Items of kinds this crate does not call, by kind: another crate of the program calls them
     /// through [`foreign`](Registry::foreign), and a listing shows them.
     foreign: BTreeMap<&'static str, Items<Arc<RawItem>>>,
@@ -246,6 +249,8 @@ impl Registry {
             observers: Items::new(Kind::Observer),
             controllers: Items::new(Kind::Controller),
             pricers: Items::new(Kind::DualPricer),
+            primal_pricers: Items::new(Kind::PrimalPricer),
+            ratio_tests: Items::new(Kind::RatioTest),
             foreign: BTreeMap::new(),
             linked: Vec::new(),
             offered: Vec::new(),
@@ -661,6 +666,8 @@ impl Registry {
                 EH_KIND_OBSERVER => &mut self.observers,
                 EH_KIND_CONTROLLER => &mut self.controllers,
                 EH_KIND_DUAL_PRICER => &mut self.pricers,
+                EH_KIND_PRIMAL_PRICER => &mut self.primal_pricers,
+                EH_KIND_RATIO_TEST => &mut self.ratio_tests,
                 other => {
                     let kind = intern(other);
                     self.foreign
@@ -778,6 +785,8 @@ impl Registry {
             Kind::Observer => self.observers.by_name.keys().cloned().collect(),
             Kind::Controller => self.controllers.by_name.keys().cloned().collect(),
             Kind::DualPricer => self.pricers.by_name.keys().cloned().collect(),
+            Kind::PrimalPricer => self.primal_pricers.by_name.keys().cloned().collect(),
+            Kind::RatioTest => self.ratio_tests.by_name.keys().cloned().collect(),
             Kind::Setting => self
                 .specs
                 .iter()
@@ -826,13 +835,15 @@ impl Registry {
     }
 
     /// The qualified name `name` resolves to among the items of `kind`: a backend, an observer,
-    /// a controller or a dual pricer.
+    /// a controller, a dual pricer, a primal pricer or a ratio test.
     pub fn resolve(&self, kind: Kind, name: &str) -> Result<String, RegistryError> {
         let items = match kind {
             Kind::Backend => &self.backends,
             Kind::Observer => &self.observers,
             Kind::Controller => &self.controllers,
             Kind::DualPricer => &self.pricers,
+            Kind::PrimalPricer => &self.primal_pricers,
+            Kind::RatioTest => &self.ratio_tests,
             Kind::Other(other) => match self.foreign.get(other) {
                 Some(items) => items,
                 None => {
@@ -894,6 +905,94 @@ impl Registry {
                 Err(why) => {
                     eprintln!("einheit: {why}; the dual simplex chooses by largest infeasibility");
                     Box::new(NoChoice(owned.clone()))
+                }
+            },
+        ))
+    }
+
+    /// The primal pricer `name`, as the factory a solve's [`Options::primal_pricer`] takes: a
+    /// fresh pricer for every solve, created with the item's settings (`configs`' entry for it
+    /// when there is one, else the registry's).
+    ///
+    /// einheit's own pricers, `devex` and `dantzig` (also as `einheit.devex`), are the primal
+    /// simplex's own types and no items of the registry: the plugin `einheit` already has dual
+    /// pricers of those names, and a plugin's item names are unique whatever their kind. A
+    /// plugin's pricer is created once here, so a pricer that cannot be created is refused before
+    /// the solve. A later creation that fails leaves the choice to Devex and prints why.
+    ///
+    /// [`Options::primal_pricer`]: crate::lp::simplex::Options::primal_pricer
+    pub fn primal_pricer(
+        &self,
+        name: &str,
+        configs: &BTreeMap<String, PluginConfig>,
+    ) -> Result<crate::lp::PrimalPricerFactory, RegistryError> {
+        match name.strip_prefix("einheit.").unwrap_or(name) {
+            "devex" => {
+                return Ok(crate::lp::PrimalPricerFactory::new("devex", || {
+                    Box::new(crate::lp::Devex::new())
+                }));
+            }
+            "dantzig" => {
+                return Ok(crate::lp::PrimalPricerFactory::new("dantzig", || {
+                    Box::new(crate::lp::Dantzig)
+                }));
+            }
+            _ => {}
+        }
+        let (qualified, entry) = self.primal_pricers.resolve(name)?;
+        let config = self.config_in(qualified, configs).clone();
+        let item = Arc::clone(&entry.value);
+        drop(abi::primal_pricer(&item, &config, qualified)?);
+        let owned = qualified.to_owned();
+        Ok(crate::lp::PrimalPricerFactory::new(
+            qualified,
+            move || match abi::primal_pricer(&item, &config, &owned) {
+                Ok(pricer) => Box::new(pricer) as Box<dyn crate::lp::Pricing + Send>,
+                Err(why) => {
+                    eprintln!("einheit: {why}; the primal simplex prices with Devex");
+                    Box::new(crate::lp::Devex::new())
+                }
+            },
+        ))
+    }
+
+    /// The ratio test `name`, as the factory a solve's [`Options::primal_ratio_rule`] takes: a
+    /// fresh ratio test for every solve, created with the item's settings, as
+    /// [`primal_pricer`](Self::primal_pricer) does. einheit's own, `harris` and `standard`, are
+    /// the primal simplex's own types, named as the pricers are; a later creation of a plugin's
+    /// that fails leaves the choice to the Harris test and prints why.
+    ///
+    /// [`Options::primal_ratio_rule`]: crate::lp::simplex::Options::primal_ratio_rule
+    pub fn ratio_test(
+        &self,
+        name: &str,
+        configs: &BTreeMap<String, PluginConfig>,
+    ) -> Result<crate::lp::RatioTestFactory, RegistryError> {
+        match name.strip_prefix("einheit.").unwrap_or(name) {
+            "harris" => {
+                return Ok(crate::lp::RatioTestFactory::new("harris", || {
+                    Box::new(crate::lp::Harris)
+                }));
+            }
+            "standard" => {
+                return Ok(crate::lp::RatioTestFactory::new("standard", || {
+                    Box::new(crate::lp::Standard)
+                }));
+            }
+            _ => {}
+        }
+        let (qualified, entry) = self.ratio_tests.resolve(name)?;
+        let config = self.config_in(qualified, configs).clone();
+        let item = Arc::clone(&entry.value);
+        drop(abi::ratio_test(&item, &config, qualified)?);
+        let owned = qualified.to_owned();
+        Ok(crate::lp::RatioTestFactory::new(
+            qualified,
+            move || match abi::ratio_test(&item, &config, &owned) {
+                Ok(test) => Box::new(test) as Box<dyn crate::lp::RatioTest + Send>,
+                Err(why) => {
+                    eprintln!("einheit: {why}; the primal simplex takes the Harris ratio test");
+                    Box::new(crate::lp::Harris)
                 }
             },
         ))
@@ -1028,6 +1127,8 @@ fn kind_of(kind: &str) -> Kind {
         EH_KIND_OBSERVER => Kind::Observer,
         EH_KIND_CONTROLLER => Kind::Controller,
         EH_KIND_DUAL_PRICER => Kind::DualPricer,
+        EH_KIND_PRIMAL_PRICER => Kind::PrimalPricer,
+        EH_KIND_RATIO_TEST => Kind::RatioTest,
         other => Kind::Other(intern(other)),
     }
 }

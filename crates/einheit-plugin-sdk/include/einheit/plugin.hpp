@@ -1,6 +1,6 @@
 // Einheit plugins in C++20: a header-only layer over the C ABI in einheit_plugin.h.
 //
-// A plugin derives from einheit::plugin::Observer, Controller, LpBackend or DualPricer, describes itself with
+// A plugin derives from einheit::plugin::Observer, Controller, LpBackend, DualPricer, PrimalPricer or RatioTest, describes itself with
 // einheit::plugin::Plugin, and exports it with EINHEIT_PLUGIN:
 //
 //     struct Budget final : einheit::plugin::Controller {
@@ -296,6 +296,82 @@ public:
     virtual void refactorized() {}
 };
 
+/// The variables a primal pricer chooses the entering variable from: per variable, its reduced
+/// cost when moving it improves the objective, `0` for one that may not enter. A negative entry
+/// enters by increasing, a positive one by decreasing.
+struct EnteringView {
+    explicit EnteringView(const EhEnteringView& raw) noexcept
+        : reduced_cost(raw.reduced_cost, raw.n_vars) {}
+
+    std::span<const double> reduced_cost;
+};
+
+/// One primal pivot: the entering variable, the leaving one (none when the entering variable moved
+/// to its other bound), the pivot element, and the pivot row when the pricer requested it.
+struct PrimalPivot {
+    explicit PrimalPivot(const EhPrimalPivot& raw) noexcept
+        : entering(raw.entering),
+          leaving(raw.leaving == EH_NO_VARIABLE ? std::nullopt
+                                                : std::optional<std::size_t>{raw.leaving}),
+          pivot(raw.pivot),
+          pivot_row(raw.pivot_row == nullptr ? std::span<const double>{}
+                                             : std::span<const double>{raw.pivot_row, raw.n_vars}) {}
+
+    std::size_t entering;
+    std::optional<std::size_t> leaving;
+    double pivot;
+    std::span<const double> pivot_row;
+};
+
+/// The primal simplex's entering-variable rule. Einheit creates one per solve and calls it from
+/// one thread at a time: `start`, then `choose` for each entering variable and `update` after each
+/// pivot. A choice that may not enter, or none while one may, is replaced by the variable with the
+/// largest reduced cost, so a pricer cannot change the optimum.
+class PrimalPricer {
+public:
+    virtual ~PrimalPricer() = default;
+    /// What the pricer needs computed at each pivot: EH_REQUEST_PIVOT_ROW, or 0 for nothing.
+    [[nodiscard]] virtual EhPrimalRequests requests() const { return 0; }
+    virtual void start(std::size_t /*n_vars*/) {}
+    /// The entering variable, or none.
+    [[nodiscard]] virtual std::optional<std::size_t> choose(const EnteringView& view) = 0;
+    virtual void update(const PrimalPivot&) {}
+};
+
+/// The entering move a ratio test chooses the leaving row for: per basis row, the entering column,
+/// the basic variable's value and bounds; the direction, the step to the entering variable's own
+/// other bound, and the feasibility tolerance.
+struct RatioView {
+    explicit RatioView(const EhRatioView& raw) noexcept
+        : column(raw.column, raw.n_rows),
+          basic_value(raw.basic_value, raw.n_rows),
+          basic_lower(raw.basic_lower, raw.n_rows),
+          basic_upper(raw.basic_upper, raw.n_rows),
+          dir(raw.dir),
+          entering_flip(raw.entering_flip),
+          feas_tol(raw.feas_tol) {}
+
+    std::span<const double> column;
+    std::span<const double> basic_value;
+    std::span<const double> basic_lower;
+    std::span<const double> basic_upper;
+    double dir;
+    double entering_flip;
+    double feas_tol;
+};
+
+/// The primal simplex's leaving-row rule. `choose` returns a basis row, EH_RATIO_FLIP or
+/// EH_RATIO_UNBOUNDED. Einheit takes the step to the chosen row's bound and keeps the choice only
+/// when no basic variable then passes its bound by more than the feasibility tolerance; otherwise
+/// the Harris two-pass test chooses.
+class RatioTest {
+public:
+    virtual ~RatioTest() = default;
+    [[nodiscard]] virtual std::size_t choose(const RatioView& view) = 0;
+    virtual void reset() {}
+    virtual void on_step() {}
+};
+
 /// Something that solves a whole LP. It sets at least the status.
 class LpBackend {
 public:
@@ -425,6 +501,46 @@ inline constexpr EhDualPricerTable dual_pricer_table{
     &pricer_phase_start,       &pricer_refactorized,
 };
 
+inline PrimalPricer& primal(void* state) noexcept { return *static_cast<PrimalPricer*>(state); }
+
+inline EhPrimalRequests primal_requests(void* s) noexcept {
+    try {
+        return primal(s).requests();
+    } catch (...) {
+        return 0;
+    }
+}
+inline void primal_start(void* s, std::size_t n) noexcept { swallowed([&] { primal(s).start(n); }); }
+inline EhStatus primal_choose(void* s, const EhEnteringView* view, std::size_t* variable,
+                              EhError* error) noexcept {
+    return guarded(error, [&] {
+        const std::optional<std::size_t> chosen = primal(s).choose(EnteringView(*view));
+        *variable = chosen.value_or(EH_NO_VARIABLE);
+    });
+}
+inline void primal_update(void* s, const EhPrimalPivot* p) noexcept {
+    swallowed([&] { primal(s).update(PrimalPivot(*p)); });
+}
+
+inline constexpr EhPrimalPricerTable primal_pricer_table{
+    sizeof(EhPrimalPricerTable), &create<PrimalPricer>, &destroy<PrimalPricer>, &primal_requests,
+    &primal_start,               &primal_choose,        &primal_update,
+};
+
+inline RatioTest& ratio(void* state) noexcept { return *static_cast<RatioTest*>(state); }
+
+inline EhStatus ratio_choose(void* s, const EhRatioView* view, std::size_t* choice,
+                             EhError* error) noexcept {
+    return guarded(error, [&] { *choice = ratio(s).choose(RatioView(*view)); });
+}
+inline void ratio_reset(void* s) noexcept { swallowed([&] { ratio(s).reset(); }); }
+inline void ratio_on_step(void* s) noexcept { swallowed([&] { ratio(s).on_step(); }); }
+
+inline constexpr EhRatioTestTable ratio_test_table{
+    sizeof(EhRatioTestTable), &create<RatioTest>, &destroy<RatioTest>, &ratio_choose,
+    &ratio_reset,             &ratio_on_step,
+};
+
 inline constexpr EhObserverTable observer_table{
     sizeof(EhObserverTable), &create<Observer>, &destroy<Observer>, &on_solve_start, &on_progress,
     &on_solve_end,           &on_root,          &on_incumbent,      &on_nodes,       &on_search_end,
@@ -472,6 +588,30 @@ public:
     Plugin& dual_pricer(std::string name) {
         static_assert(std::is_base_of_v<DualPricer, T> && std::is_constructible_v<T, const Config&>);
         return dual_pricer(std::move(name), [](const Config& c) { return std::make_unique<T>(c); });
+    }
+
+    /// A primal pricer: the primal simplex's entering-variable rule, selected by a run with
+    /// `lp.simplex.method.primal.pricing.use = "<plugin>.<name>"`.
+    Plugin& primal_pricer(std::string name, detail::Factory<PrimalPricer> factory) {
+        return add(std::move(name), EH_KIND_PRIMAL_PRICER, std::move(factory),
+                   &detail::primal_pricer_table, {});
+    }
+    template <class T>
+    Plugin& primal_pricer(std::string name) {
+        static_assert(std::is_base_of_v<PrimalPricer, T> && std::is_constructible_v<T, const Config&>);
+        return primal_pricer(std::move(name), [](const Config& c) { return std::make_unique<T>(c); });
+    }
+
+    /// A ratio test: the primal simplex's leaving-row rule, selected by a run with
+    /// `lp.simplex.method.primal.ratio_test.use = "<plugin>.<name>"`.
+    Plugin& ratio_test(std::string name, detail::Factory<RatioTest> factory) {
+        return add(std::move(name), EH_KIND_RATIO_TEST, std::move(factory), &detail::ratio_test_table,
+                   {});
+    }
+    template <class T>
+    Plugin& ratio_test(std::string name) {
+        static_assert(std::is_base_of_v<RatioTest, T> && std::is_constructible_v<T, const Config&>);
+        return ratio_test(std::move(name), [](const Config& c) { return std::make_unique<T>(c); });
     }
 
     /// An LP backend. `reads` names the tables of the built-in simplex's settings it honours, as

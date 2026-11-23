@@ -369,7 +369,7 @@ docs-plugin-examples mode="check":
     cut_stats='^(status|objective|plugins\.|stats\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
     run() { local name="$1"; shift; "$@" > "$tmp/$name.txt" 2>&1; }
 
-    # The four LP kinds: the backend and the pricer on the two-row model and the box, the
+    # The six LP kinds: the backend and the pricers and ratio test on the two-row model and the box, the
     # observers and controllers on the two-row model.
     x=einheit-example-plugin
     run lp-backend.rust "$einheit" lp "$models/two-rows.mps" --solution --set "$rust" --set lp.use=$x.dantzig
@@ -378,6 +378,8 @@ docs-plugin-examples mode="check":
     run dual-pricer.rust sh -c "'$einheit' lp '$models/two-rows.mps' --stats --set '$rust' --set lp.simplex.method.dual.pricing.use=$x.steepest-edge | grep -E '$lp_stats'"
     run dual-pricer.c sh -c "'$einheit' lp '$models/two-rows.mps' --stats --set '$c_box' --set lp.simplex.method.dual.pricing.use=c-box.largest | grep -E '$lp_stats'"
     run dual-pricer.cpp sh -c "'$einheit' lp '$models/two-rows.mps' --stats --set '$cpp_box' --set lp.simplex.method.dual.pricing.use=cpp-box.largest | grep -E '$lp_stats'"
+    run primal-pricer.rust sh -c "'$einheit' lp '$models/two-rows.mps' --stats --set '$rust' --set lp.simplex.method.use=primal --set lp.simplex.method.primal.pricing.use=$x.devex | grep -E '$lp_stats'"
+    run ratio-test.rust sh -c "'$einheit' lp '$models/two-rows.mps' --stats --set '$rust' --set lp.simplex.method.use=primal --set lp.simplex.method.primal.ratio_test.use=$x.textbook | grep -E '$lp_stats'"
     run observer.rust "$einheit" lp "$models/two-rows.mps" --set "$rust" --set observers.use=$x.log
     run observer.rust-mip "$einheit" mip "$knapsack" "${mip[@]}" --set "$rust" --set observers.use=$x.log
     run observer.c "$einheit" lp "$models/two-rows.mps" --set "$c_counter" --set observers.use=c-counter.count

@@ -65,8 +65,15 @@ pub struct PivotInfo<'a> {
 /// The entering-variable rule (ADR 0002 (Pluggable strategies) pluggable strategy).
 pub trait Pricing {
     /// The component's name, as [`Solution::composition`](crate::lp::Solution::composition) reports it.
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         std::any::type_name::<Self>()
+    }
+
+    /// Whether the rule makes every choice through [`select`](Self::select). A rule that does
+    /// (a plugin's pricer) keeps the primal simplex off its maintained-pricing path, which scores
+    /// candidates from [`weight`](Self::weight) without asking the rule. `false` by default.
+    fn owns_choice(&self) -> bool {
+        false
     }
 
     /// Reset all per-variable state for a problem of `ntot` variables (called once at solve start).
@@ -328,5 +335,47 @@ impl Pricing for Devex {
         if weights.len() == self.weight.len() && !weights.is_empty() {
             self.weight = weights;
         }
+    }
+}
+
+/// A primal pricer built fresh for every solve: einheit's own rule or a plugin's. Set it on
+/// [`Options::primal_pricer`](crate::lp::simplex::Options::primal_pricer) to run a rule the
+/// default [`Devex`] does not name.
+#[derive(Clone)]
+pub struct PrimalPricerFactory {
+    name: std::sync::Arc<str>,
+    make: std::sync::Arc<dyn Fn() -> Box<dyn Pricing + Send> + Send + Sync>,
+}
+
+impl PrimalPricerFactory {
+    /// A factory named `name` whose pricers `make` builds.
+    pub fn new(
+        name: impl Into<std::sync::Arc<str>>,
+        make: impl Fn() -> Box<dyn Pricing + Send> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            make: std::sync::Arc::new(make),
+        }
+    }
+
+    /// The name the factory was registered under.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// A fresh pricer for one solve.
+    #[must_use]
+    pub fn make(&self) -> Box<dyn Pricing + Send> {
+        (self.make)()
+    }
+}
+
+impl std::fmt::Debug for PrimalPricerFactory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrimalPricerFactory")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
     }
 }

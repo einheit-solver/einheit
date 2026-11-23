@@ -137,6 +137,46 @@ fn the_dual_pricer_runs_inside_the_builtin_dual_simplex() {
     }
 }
 
+/// The plugin's primal pricer and ratio test run inside the built-in primal simplex and reach the
+/// optimum the built-in solve reaches.
+#[test]
+fn the_primal_pricer_and_ratio_test_run_inside_the_builtin_primal_simplex() {
+    use einheit::lp::Driver;
+    let registry = registry();
+    let none = std::collections::BTreeMap::new();
+    // A bare `devex` is einheit's own, so the plugin's is named in full.
+    let pricer = registry
+        .primal_pricer("einheit-example-plugin.devex", &none)
+        .unwrap();
+    let ratio = registry.ratio_test("textbook", &none).unwrap();
+    assert_eq!(pricer.name(), "einheit-example-plugin.devex");
+    assert_eq!(ratio.name(), "einheit-example-plugin.textbook");
+    for name in ["afiro.mps", "adlittle.mps", "25fv47.mps", "degen3.mps"] {
+        let lp = fixture(name);
+        let builtin = einheit::lp::solve(&lp, &Options::default());
+        let options = Options {
+            driver: Driver::Primal,
+            primal_pricer: Some(pricer.clone()),
+            primal_ratio_rule: Some(ratio.clone()),
+            ..Options::default()
+        };
+        let sol = einheit::lp::solve(&lp, &options);
+        assert_eq!(sol.status, Status::Optimal, "{name}");
+        assert!(
+            (sol.objective - builtin.objective).abs() <= 1e-6 * (1.0 + builtin.objective.abs()),
+            "{name}: {} against {}",
+            sol.objective,
+            builtin.objective
+        );
+        assert!(
+            sol.composition.contains("einheit-example-plugin.devex")
+                && sol.composition.contains("einheit-example-plugin.textbook"),
+            "{}",
+            sol.composition
+        );
+    }
+}
+
 /// The plugin's dual pricer on a persistent warm-start handle: a down-branch dive whose every node
 /// reaches the optimum a cold built-in solve of that node reaches. The handle carries the
 /// pricer's weights from node to node through `resume`.

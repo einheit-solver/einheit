@@ -1,0 +1,87 @@
+---
+title: Ratio test
+description: A ratio test chooses the leaving row inside the built-in primal simplex. What einheit passes it, what it may return, how einheit checks the step it implies, and an example in Rust.
+sidebar:
+  order: 4
+---
+
+import { Code } from '@astrojs/starlight/components';
+import rust from '../../../../../../crates/einheit-example-plugin/src/primal.rs?raw';
+import rustOut from '../_output/ratio-test.rust.txt?raw';
+
+A ratio test chooses the leaving row inside the built-in primal simplex, once the
+[primal pricer](/plugins/kinds/primal-pricer/) has chosen the entering variable. The ABI kind
+name is `ratio-test`, and its table is `EhRatioTestTable`.
+
+## When einheit calls it
+
+einheit creates a ratio test for each solve that selects it, and calls it from one thread:
+
+1. `choose` for each entering move.
+2. `on_step()` after each pivot that changed the basis.
+3. `reset()` as a phase starts and after each refactorization of the basis from scratch.
+
+Only `choose` is required.
+
+## What it receives
+
+`choose` receives the entering move: for each basis row, the entering column `B⁻¹a_q`, and the
+value and bounds of the row's basic variable; the direction `dir` (`+1` when the entering variable
+increases, `-1` when it decreases); the step at which the entering variable reaches its own other
+bound (infinite when it has none); and the primal feasibility tolerance. As the entering variable
+moves by `t`, the basic variable of row `i` moves by `-dir · column[i] · t`. A row whose
+`|column[i]|` is at most the tolerance does not block.
+
+## What it may return
+
+`choose` returns one of:
+
+- a basis row: its basic variable leaves, at the bound it moves toward;
+- a flip: the entering variable reaches its own other bound first, and no row leaves;
+- unbounded: nothing bounds the step.
+
+In C, write the row, `EH_RATIO_FLIP` or `EH_RATIO_UNBOUNDED` to `choice`.
+
+## What einheit guarantees
+
+The ratio test chooses; einheit takes the step. For a row, the step is the one at which that row's
+basic variable reaches its bound; for a flip, the step to the entering variable's other bound.
+einheit keeps the choice only when that step leaves no basic variable more than the feasibility
+tolerance past its bound, and only calls a move unbounded when no row blocks and the entering
+variable has no other bound. Any other choice, an index out of range, or an error is replaced by
+the Harris two-pass test's choice. A ratio test changes the path and the conditioning of the
+pivots, never the optimum.
+
+The long-step ratio test of the library's `Options::primal_long_step`, off by default, chooses
+without calling a selected ratio test.
+
+## Select it
+
+| Where | How |
+| --- | --- |
+| Command line | `--set lp.simplex.method.primal.ratio_test.use=<plugin>.<item>` |
+| Settings file | `[lp.simplex.method.primal.ratio_test]` `use = "<plugin>.<item>"` |
+| Rust | `Options::primal_ratio_rule`, from `Registry::ratio_test` |
+
+einheit's own ratio tests are `harris`, the default, and `standard`; these names without a plugin always mean einheit's own. The ratio test is used by
+every primal loop of the run, as the primal pricer is. The item's own settings sit under
+`lp.simplex.method.primal.ratio_test.<plugin>.<item>.<key>`. `--stats` names the ratio test in
+`stats.composition`.
+
+## Example
+
+The Rust example, `textbook`, takes the smallest step at which a basic variable reaches its bound,
+and among rows tied within a relative `1e-9` the one with the largest pivot:
+
+<Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/primal.rs" />
+<Code lang="console" code={`$ einheit lp two-rows.mps --stats \\
+    --set plugins.path=target/debug/libeinheit_example_plugin.so \\
+    --set lp.simplex.method.use=primal \\
+    --set lp.simplex.method.primal.ratio_test.use=einheit-example-plugin.textbook \\
+    | grep -E '^(Model status|Objective value|stats\\.(composition|iters)=)'
+${rustOut}`} />
+
+The third entry of `stats.composition` is the ratio test.
+
+A C or C++ plugin fills the same table: `EhRatioTestTable` in `einheit_plugin.h`, or a class
+derived from `einheit::plugin::RatioTest` added with `Plugin::ratio_test` in `einheit/plugin.hpp`.

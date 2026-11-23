@@ -530,6 +530,8 @@ fn parse_lp(text: &str) -> PyResult<PyLp> {
 /// - `dual_pricer` — the dual simplex's leaving-row rule by name: einheit's own (`"steepest"`,
 ///   `"devex"`, `"dantzig"`) or a plugin's (`"my-plugin.rule"`). It and `edge_weight` choose the
 ///   same thing, so naming both is refused.
+/// - `primal_pricer`, `ratio_test` — the primal loops' entering-variable rule and ratio test by
+///   name: einheit's own (`"devex"`, `"dantzig"`; `"harris"`, `"standard"`) or a plugin's.
 /// - `plugin_settings` — `{item: {key: value}}` by qualified item name, each item's settings for
 ///   this call, starting from its defaults.
 ///
@@ -540,7 +542,7 @@ fn parse_lp(text: &str) -> PyResult<PyLp> {
 /// solve starts. The solve releases the GIL so other Python threads make progress while the CPU-bound
 /// simplex runs.
 #[pyfunction]
-#[pyo3(signature = (lp, *, max_iters=None, time_limit=None, driver=None, presolve=None, edge_weight=None, backend=None, observers=None, controllers=None, plugin_settings=None, dual_pricer=None, relax=false, node_limit=None, mip_gap=None, racers=None, brancher=None, heuristics=None, separators=None, lazy=None))]
+#[pyo3(signature = (lp, *, max_iters=None, time_limit=None, driver=None, presolve=None, edge_weight=None, backend=None, observers=None, controllers=None, plugin_settings=None, dual_pricer=None, primal_pricer=None, ratio_test=None, relax=false, node_limit=None, mip_gap=None, racers=None, brancher=None, heuristics=None, separators=None, lazy=None))]
 // the Python signature IS the argument list: every knob a solve exposes is a keyword, and
 // grouping them behind a struct would hide them from `help()` and from the caller.
 #[allow(clippy::too_many_arguments)]
@@ -557,6 +559,8 @@ fn solve(
     controllers: Option<Vec<String>>,
     plugin_settings: Option<Bound<'_, PyDict>>,
     dual_pricer: Option<&str>,
+    primal_pricer: Option<&str>,
+    ratio_test: Option<&str>,
     relax: bool,
     node_limit: Option<u64>,
     mip_gap: Option<f64>,
@@ -584,6 +588,8 @@ fn solve(
             ("edge_weight", edge_weight.is_some()),
             ("backend", backend.is_some()),
             ("dual_pricer", dual_pricer.is_some()),
+            ("primal_pricer", primal_pricer.is_some()),
+            ("ratio_test", ratio_test.is_some()),
         ];
         if let Some((name, _)) = lp_only.iter().find(|(_, set)| *set) {
             return Err(PyValueError::new_err(format!(
@@ -671,6 +677,8 @@ fn solve(
         || controllers.is_some()
         || plugin_settings.is_some()
         || dual_pricer.is_some()
+        || primal_pricer.is_some()
+        || ratio_test.is_some()
     {
         let registry = plugins::snapshot();
         let configs = plugins::configs(&registry, plugin_settings.as_ref())?;
@@ -687,6 +695,18 @@ fn solve(
                 .dual_pricer(name, &configs)
                 .map_err(|e| PyValueError::new_err(e.to_string()))?;
             opts.dual_pricer = Some(factory);
+        }
+        if let Some(name) = primal_pricer {
+            let factory = registry
+                .primal_pricer(name, &configs)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            opts.primal_pricer = Some(factory);
+        }
+        if let Some(name) = ratio_test {
+            let factory = registry
+                .ratio_test(name, &configs)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            opts.primal_ratio_rule = Some(factory);
         }
         if let Some(name) = backend {
             let qualified = registry

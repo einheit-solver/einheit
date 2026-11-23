@@ -132,7 +132,7 @@ pub enum RatioOutcome {
 /// (read-only on the hot path); the mutation lives in the hooks the driver calls around it.
 pub trait RatioTest {
     /// The component's name, as [`Solution::composition`](crate::lp::Solution::composition) reports it.
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         std::any::type_name::<Self>()
     }
 
@@ -518,6 +518,48 @@ impl RatioTest for Expand {
 
     fn on_step(&mut self) {
         self.step = self.step.saturating_add(1);
+    }
+}
+
+/// A primal ratio test built fresh for every solve: einheit's own rule or a plugin's. Set it on
+/// [`Options::primal_ratio_rule`](crate::lp::simplex::Options::primal_ratio_rule) to run a rule
+/// [`PrimalRatioTest`](crate::lp::simplex::PrimalRatioTest) does not name.
+#[derive(Clone)]
+pub struct RatioTestFactory {
+    name: std::sync::Arc<str>,
+    make: std::sync::Arc<dyn Fn() -> Box<dyn RatioTest + Send> + Send + Sync>,
+}
+
+impl RatioTestFactory {
+    /// A factory named `name` whose ratio tests `make` builds.
+    pub fn new(
+        name: impl Into<std::sync::Arc<str>>,
+        make: impl Fn() -> Box<dyn RatioTest + Send> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            make: std::sync::Arc::new(make),
+        }
+    }
+
+    /// The name the factory was registered under.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// A fresh ratio test for one solve.
+    #[must_use]
+    pub fn make(&self) -> Box<dyn RatioTest + Send> {
+        (self.make)()
+    }
+}
+
+impl std::fmt::Debug for RatioTestFactory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RatioTestFactory")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
     }
 }
 

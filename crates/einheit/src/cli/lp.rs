@@ -1234,8 +1234,11 @@ pub(crate) fn run(
     // and the path is byte-identical. `shape_metrics` are the raw-model signals for `--stats`.
     // A plugin's dual pricer, when `lp.simplex.method.dual.pricing.use` named one: every solve of
     // this run, the dive's warm re-solves included, runs it.
+    // Likewise a plugin's primal pricer and ratio test, for every primal loop of the run.
     let opts = simplex::Options {
         dual_pricer: selection.dual_pricer.clone().or(opts.dual_pricer),
+        primal_pricer: selection.primal_pricer.clone().or(opts.primal_pricer),
+        primal_ratio_rule: selection.ratio_test.clone().or(opts.primal_ratio_rule),
         ..opts
     };
     let node_route = method_by_shape.then(|| simplex::node_shape_route(&lp));
@@ -1368,6 +1371,10 @@ pub(crate) fn run(
         // `eff_opts` already carries the inc2 routing decision (computed on the RAW model
         // above — its network character predicts the crash win even after presolve reshapes it).
         match pricer {
+            // A plugin's primal pricer: `solve_with_basis` prices with `eff_opts.primal_pricer`.
+            _ if eff_opts.primal_pricer.is_some() => {
+                simplex::solve_with_basis(model, &eff_opts, basis)
+            }
             "dantzig" => simplex::solve_with_pricing(model, &eff_opts, basis, Dantzig),
             _ => simplex::solve_with_pricing(model, &eff_opts, basis, Devex::new()),
         }

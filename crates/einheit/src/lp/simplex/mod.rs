@@ -1036,8 +1036,8 @@ fn dual_after_primal_phase1(lp: &Model, opts: &Options, primal: Solution, spent:
         lp,
         &dual_opts,
         Box::new(SparseLu::new(lp.num_rows())),
-        Box::new(Devex::new()),
-        dual_opts.primal_ratio_test.rule(),
+        dual_opts.primal_pricing(),
+        dual_opts.primal_ratio(),
         Box::new(Serial),
         DualCaps::resolve(&dual_opts),
     );
@@ -1230,8 +1230,8 @@ pub fn solve_with_basis<B: Basis + Send + 'static>(
         lp,
         opts,
         Box::new(basis),
-        Box::new(Devex::new()),
-        opts.primal_ratio_test.rule(),
+        opts.primal_pricing(),
+        opts.primal_ratio(),
         Box::new(Serial),
     )
 }
@@ -1253,8 +1253,8 @@ pub fn solve_with_scaler<S: Scaler>(lp: &Model, opts: &Options, scaler: &S) -> S
             scaled,
             opts,
             Box::new(SparseLu::new(basis_rows)),
-            Box::new(Devex::new()),
-            opts.primal_ratio_test.rule(),
+            opts.primal_pricing(),
+            opts.primal_ratio(),
             Box::new(Serial),
         )
     })
@@ -1306,7 +1306,7 @@ pub fn solve_with_pricing<B: Basis + Send + 'static, P: Pricing + Send + 'static
         opts,
         Box::new(basis),
         Box::new(pricing),
-        opts.primal_ratio_test.rule(),
+        opts.primal_ratio(),
         Box::new(Serial),
     )
 }

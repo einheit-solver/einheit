@@ -3,9 +3,11 @@
 //! A plugin is a shared library that exports one function, `einheit_plugin_entry`
 //! ([`EH_ENTRY_SYMBOL`], of type [`EhEntry`]). It returns an [`EhPlugin`] descriptor: the ABI
 //! version the plugin was built for, its name and version, and its items. Each item has a kind
-//! (`"lp-backend"`, `"observer"`, `"controller"`, `"dual-pricer"`), a name, the settings it
-//! declares, and a function table for its kind ([`EhLpBackendTable`], [`EhObserverTable`],
-//! [`EhControllerTable`], [`EhDualPricerTable`]). Einheit's own parts are described by the same tables.
+//! (`"lp-backend"`, `"observer"`, `"controller"`, `"dual-pricer"`, `"primal-pricer"`,
+//! `"ratio-test"`), a name, the settings it declares, and a function table for its kind
+//! ([`EhLpBackendTable`], [`EhObserverTable`], [`EhControllerTable`], [`EhDualPricerTable`],
+//! [`EhPrimalPricerTable`], [`EhRatioTestTable`]). Einheit's own parts are described by the same
+//! tables.
 //!
 //! The rules every table follows:
 //!
@@ -35,7 +37,7 @@ use core::ffi::c_void;
 /// The ABI major version. A plugin built for another major version is refused at load.
 pub const EH_ABI_MAJOR: u32 = 0;
 /// The ABI minor version. While [`EH_ABI_MAJOR`] is 0, a plugin must match it exactly.
-pub const EH_ABI_MINOR: u32 = 5;
+pub const EH_ABI_MINOR: u32 = 6;
 
 /// The name of the function every plugin library exports.
 pub const EH_ENTRY_SYMBOL: &str = "einheit_plugin_entry";
@@ -66,6 +68,10 @@ pub const EH_KIND_OBSERVER: &str = "observer";
 pub const EH_KIND_CONTROLLER: &str = "controller";
 /// The item kind of a dual pricer, whose table is an [`EhDualPricerTable`].
 pub const EH_KIND_DUAL_PRICER: &str = "dual-pricer";
+/// The item kind of a primal pricer, whose table is an [`EhPrimalPricerTable`].
+pub const EH_KIND_PRIMAL_PRICER: &str = "primal-pricer";
+/// The item kind of a ratio test, whose table is an [`EhRatioTestTable`].
+pub const EH_KIND_RATIO_TEST: &str = "ratio-test";
 
 /// A UTF-8 string that is not NUL-terminated. `ptr` may be null when `len` is 0.
 #[repr(C)]
@@ -693,6 +699,163 @@ pub struct EhDualPricerTable {
     pub phase_start: Option<unsafe extern "C" fn(state: *mut c_void, phase: EhPhase)>,
     /// The basis was refactorized from scratch: the same basis, a fresh factorization. Optional.
     pub refactorized: Option<unsafe extern "C" fn(state: *mut c_void)>,
+}
+
+/// A primal pricer's answer when no variable may enter.
+pub const EH_NO_VARIABLE: usize = usize::MAX;
+
+/// The variables a primal pricer chooses the entering variable from.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct EhEnteringView {
+    /// This struct's size in bytes.
+    pub size: usize,
+    /// The number of variables: the model's columns, then one logical per row.
+    pub n_vars: usize,
+    /// Per variable, its reduced cost when moving it would improve the objective, and `0` for a
+    /// variable that may not enter (a basic one, one at the bound its reduced cost points to, one
+    /// whose reduced cost is within the optimality tolerance). A negative entry enters by
+    /// increasing, a positive one by decreasing. `n_vars` entries.
+    pub reduced_cost: *const f64,
+}
+
+/// One primal pivot, as a primal pricer's `update` sees it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct EhPrimalPivot {
+    /// This struct's size in bytes.
+    pub size: usize,
+    /// The number of variables.
+    pub n_vars: usize,
+    /// The variable that entered.
+    pub entering: usize,
+    /// The variable that left the basis, or [`EH_NO_VARIABLE`] when the entering variable moved
+    /// to its other bound and the basis did not change.
+    pub leaving: usize,
+    /// The pivot element, the entering column's entry in the leaving row.
+    pub pivot: f64,
+    /// The pivot row `ρᵀa_j` for every variable `j`, `n_vars` entries, when the pricer requested
+    /// it ([`EH_REQUEST_PIVOT_ROW`]); null otherwise.
+    pub pivot_row: *const f64,
+}
+
+/// What a primal pricer asks the primal simplex to compute at each pivot: a bit set.
+pub type EhPrimalRequests = u32;
+/// The pivot row `ρᵀA` of the leaving row: one extra BTRAN and a row of products per pivot.
+pub const EH_REQUEST_PIVOT_ROW: EhPrimalRequests = 1;
+
+/// The table of an [`EH_KIND_PRIMAL_PRICER`] item: the primal simplex's entering-variable rule.
+/// Einheit creates one per solve and calls it from one thread at a time: `start` once, `choose`
+/// for each entering variable and `update` after each pivot. A pick whose view entry is `0`, or
+/// [`EH_NO_VARIABLE`] while a variable may enter, is replaced by the variable with the largest
+/// reduced cost. The direction follows the reduced cost's sign. After many degenerate pivots the
+/// primal simplex takes the first variable that may enter instead of asking, so it terminates
+/// whatever the pricer picks.
+#[repr(C)]
+#[derive(Debug)]
+pub struct EhPrimalPricerTable {
+    /// This struct's size in bytes.
+    pub size: usize,
+    /// Create a pricer.
+    pub create: Option<
+        unsafe extern "C" fn(
+            data: *const c_void,
+            config: *const EhConfig,
+            state: *mut *mut c_void,
+            error: *mut EhError,
+        ) -> EhStatus,
+    >,
+    /// Free a pricer.
+    pub destroy: Option<unsafe extern "C" fn(state: *mut c_void)>,
+    /// What the pricer needs computed at each pivot ([`EH_REQUEST_PIVOT_ROW`]); absent means
+    /// nothing.
+    pub requests: Option<unsafe extern "C" fn(state: *mut c_void) -> EhPrimalRequests>,
+    /// A solve over `n_vars` variables starts. Optional.
+    pub start: Option<unsafe extern "C" fn(state: *mut c_void, n_vars: usize)>,
+    /// Choose the entering variable: write its index, or [`EH_NO_VARIABLE`], to `variable`.
+    pub choose: Option<
+        unsafe extern "C" fn(
+            state: *mut c_void,
+            view: *const EhEnteringView,
+            variable: *mut usize,
+            error: *mut EhError,
+        ) -> EhStatus,
+    >,
+    /// The pivot has been taken. Optional.
+    pub update: Option<unsafe extern "C" fn(state: *mut c_void, pivot: *const EhPrimalPivot)>,
+}
+
+/// A ratio test's answer when the entering variable reaches its own other bound first: no row
+/// leaves, and the variable moves to that bound.
+pub const EH_RATIO_FLIP: usize = usize::MAX;
+/// A ratio test's answer when nothing bounds the step: the model is unbounded along this edge.
+pub const EH_RATIO_UNBOUNDED: usize = usize::MAX - 1;
+
+/// The entering move a ratio test chooses the leaving row for. For basis row `i`, as the entering
+/// variable moves by `t` in direction `dir`, the basic variable of row `i` moves by
+/// `−dir·column[i]·t`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct EhRatioView {
+    /// This struct's size in bytes.
+    pub size: usize,
+    /// The number of basis rows.
+    pub n_rows: usize,
+    /// The entering column `B⁻¹a_q`, `n_rows` entries.
+    pub column: *const f64,
+    /// The value of each row's basic variable, `n_rows` entries.
+    pub basic_value: *const f64,
+    /// The lower bound of each row's basic variable (`-inf` allowed), `n_rows` entries.
+    pub basic_lower: *const f64,
+    /// The upper bound of each row's basic variable (`+inf` allowed), `n_rows` entries.
+    pub basic_upper: *const f64,
+    /// `+1` when the entering variable increases, `−1` when it decreases.
+    pub dir: f64,
+    /// The step at which the entering variable reaches its own other bound (`+inf` when there is
+    /// none).
+    pub entering_flip: f64,
+    /// The primal feasibility tolerance: a row whose motion `|column[i]|` is at most this does not
+    /// block.
+    pub feas_tol: f64,
+}
+
+/// The table of an [`EH_KIND_RATIO_TEST`] item: the primal simplex's leaving-row rule. Einheit
+/// creates one per solve and calls it from one thread at a time: `choose` for each entering move,
+/// `on_step` after each pivot that changed the basis, and `reset` as a phase starts and after each
+/// refactorization. The ratio test chooses the row; einheit takes the step to that row's bound
+/// (or to the entering variable's other bound for [`EH_RATIO_FLIP`]) and accepts it only when no
+/// basic variable then passes its bound by more than the feasibility tolerance. A choice that
+/// fails this, or is not a row that blocks, is replaced by the Harris two-pass test's.
+#[repr(C)]
+#[derive(Debug)]
+pub struct EhRatioTestTable {
+    /// This struct's size in bytes.
+    pub size: usize,
+    /// Create a ratio test.
+    pub create: Option<
+        unsafe extern "C" fn(
+            data: *const c_void,
+            config: *const EhConfig,
+            state: *mut *mut c_void,
+            error: *mut EhError,
+        ) -> EhStatus,
+    >,
+    /// Free a ratio test.
+    pub destroy: Option<unsafe extern "C" fn(state: *mut c_void)>,
+    /// Choose the leaving row: write its index, [`EH_RATIO_FLIP`] or [`EH_RATIO_UNBOUNDED`] to
+    /// `choice`.
+    pub choose: Option<
+        unsafe extern "C" fn(
+            state: *mut c_void,
+            view: *const EhRatioView,
+            choice: *mut usize,
+            error: *mut EhError,
+        ) -> EhStatus,
+    >,
+    /// A phase starts or the basis was refactorized. Optional.
+    pub reset: Option<unsafe extern "C" fn(state: *mut c_void)>,
+    /// A pivot that changed the basis was taken. Optional.
+    pub on_step: Option<unsafe extern "C" fn(state: *mut c_void)>,
 }
 
 /// The size of `T` in bytes, as the `size` field of a descriptor, item or table states it.

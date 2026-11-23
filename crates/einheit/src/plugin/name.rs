@@ -14,6 +14,11 @@ pub enum Kind {
     Controller,
     /// A [`DualPricer`](crate::lp::DualPricer): the built-in dual simplex's leaving-row rule.
     DualPricer,
+    /// A [`Pricing`](crate::lp::Pricing) rule: the built-in primal simplex's entering-variable
+    /// rule.
+    PrimalPricer,
+    /// A [`RatioTest`](crate::lp::RatioTest): the built-in primal simplex's leaving-row rule.
+    RatioTest,
     /// A plugin setting.
     Setting,
     /// An item of a kind another crate of the program defines and calls, named by the kind's
@@ -28,6 +33,8 @@ impl fmt::Display for Kind {
             Kind::Observer => f.write_str("observer"),
             Kind::Controller => f.write_str("controller"),
             Kind::DualPricer => f.write_str("dual pricer"),
+            Kind::PrimalPricer => f.write_str("primal pricer"),
+            Kind::RatioTest => f.write_str("ratio test"),
             Kind::Setting => f.write_str("setting"),
             Kind::Other(kind) => f.write_str(kind),
         }

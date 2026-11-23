@@ -172,6 +172,19 @@ def test_a_dual_pricer_name_is_checked_before_the_solve() -> None:
         _ = einheit.solve(lp, dual_pricer="dantzig", edge_weight="steepest")
 
 
+def test_the_primal_pricer_and_ratio_test_are_selected_by_name() -> None:
+    """einheit's own primal rules are selectable by name, and an unknown name is refused."""
+    lp = einheit.parse_mps(BOX_MPS)
+    default = einheit.solve(lp, driver="primal")
+    by_name = einheit.solve(lp, driver="primal", primal_pricer="dantzig", ratio_test="standard")
+    assert by_name.status == default.status == "optimal"
+    assert by_name.objective == pytest.approx(default.objective)
+    with pytest.raises(ValueError, match="nope"):
+        _ = einheit.solve(lp, primal_pricer="nope")
+    with pytest.raises(ValueError, match="nope"):
+        _ = einheit.solve(lp, ratio_test="nope")
+
+
 def test_a_solve_takes_no_python_callables() -> None:
     """Python selects plugins by name only: there is no callbacks argument and no Progress."""
     lp = einheit.parse_mps(BOX_MPS)

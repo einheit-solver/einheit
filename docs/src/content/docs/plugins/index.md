@@ -19,6 +19,8 @@ kinds.
 | --- | --- | --- |
 | [LP backend](/plugins/kinds/lp-backend/) | Solves a whole LP in place of the built-in simplex. | `lp-backend` |
 | [Dual pricer](/plugins/kinds/dual-pricer/) | Chooses the leaving row inside the built-in dual simplex. | `dual-pricer` |
+| [Primal pricer](/plugins/kinds/primal-pricer/) | Chooses the entering variable inside the built-in primal simplex. | `primal-pricer` |
+| [Ratio test](/plugins/kinds/ratio-test/) | Chooses the leaving row inside the built-in primal simplex. | `ratio-test` |
 | [Observer](/plugins/kinds/observer/) | Watches a solve's progress. It cannot change the solve. | `observer` |
 | [Controller](/plugins/kinds/controller/) | Watches a solve's progress and can stop it. | `controller` |
 | [Brancher](/plugins/kinds/brancher/) | Chooses the column to branch on at a node of the MILP search. | `mip-brancher` |

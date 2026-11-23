@@ -375,7 +375,8 @@ impl<'a> Solver<'a> {
     // --- Phase 2: optimize the real objective ----------------------------------------------
 
     pub(super) fn phase2(&mut self) -> Status {
-        if self.core.opts.primal_price_maintained {
+        // A rule that owns every choice is asked through `select`, which the maintained path skips.
+        if self.core.opts.primal_price_maintained && !self.primal.pricer.owns_choice() {
             return self.phase2_maintained();
         }
         let status = self.phase2_loop();

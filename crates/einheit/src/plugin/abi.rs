@@ -21,11 +21,13 @@ use crate::plugin::config::{SettingKind, SettingSpec, Value};
 use crate::plugin::name::{RegistryError, check};
 use einheit_plugin_sdk::abi::{
     EH_ABI_MAJOR, EH_ABI_MINOR, EH_CONTINUE, EH_ENTRY_SYMBOL, EH_INVALID, EH_KIND_CONTROLLER,
-    EH_KIND_DUAL_PRICER, EH_KIND_LP_BACKEND, EH_KIND_OBSERVER, EH_NO_ROW, EH_OK, EH_REQUEST_TAU,
-    EH_STOP, EhConfig, EhConfigEntry, EhControllerTable, EhDualPivot, EhDualPricerTable, EhEntry,
-    EhError, EhItem, EhLeavingView, EhLp, EhLpBackendTable, EhNative, EhObserverTable, EhPlugin,
-    EhProgress, EhSearchEvent, EhSettingSpec, EhSolution, EhSolutionSink, EhSolveCtx, EhSolveInfo,
-    EhStr, EhValue, size_of,
+    EH_KIND_DUAL_PRICER, EH_KIND_LP_BACKEND, EH_KIND_OBSERVER, EH_KIND_PRIMAL_PRICER,
+    EH_KIND_RATIO_TEST, EH_NO_ROW, EH_NO_VARIABLE, EH_OK, EH_RATIO_FLIP, EH_RATIO_UNBOUNDED,
+    EH_REQUEST_PIVOT_ROW, EH_REQUEST_TAU, EH_STOP, EhConfig, EhConfigEntry, EhControllerTable,
+    EhDualPivot, EhDualPricerTable, EhEnteringView, EhEntry, EhError, EhItem, EhLeavingView, EhLp,
+    EhLpBackendTable, EhNative, EhObserverTable, EhPlugin, EhPrimalPivot, EhPrimalPricerTable,
+    EhProgress, EhRatioTestTable, EhRatioView, EhSearchEvent, EhSettingSpec, EhSolution,
+    EhSolutionSink, EhSolveCtx, EhSolveInfo, EhStr, EhValue, size_of,
 };
 use std::ffi::c_void;
 use std::path::Path;
@@ -314,6 +316,37 @@ unsafe fn item_of(item: &EhItem) -> Result<RawItem, String> {
             if t.size < size_of::<EhDualPricerTable>() {
                 return Err(format!(
                     "the dual pricer `{name}`'s table is smaller than this ABI's"
+                ));
+            }
+            if t.create.is_none() || t.destroy.is_none() {
+                return Err(what("create"));
+            }
+            if t.choose.is_none() {
+                return Err(what("choose"));
+            }
+        }
+        EH_KIND_PRIMAL_PRICER => {
+            // SAFETY: the table of a primal pricer item is an `EhPrimalPricerTable`, size checked
+            // first.
+            let t = unsafe { &*item.table.cast::<EhPrimalPricerTable>() };
+            if t.size < size_of::<EhPrimalPricerTable>() {
+                return Err(format!(
+                    "the primal pricer `{name}`'s table is smaller than this ABI's"
+                ));
+            }
+            if t.create.is_none() || t.destroy.is_none() {
+                return Err(what("create"));
+            }
+            if t.choose.is_none() {
+                return Err(what("choose"));
+            }
+        }
+        EH_KIND_RATIO_TEST => {
+            // SAFETY: the table of a ratio test item is an `EhRatioTestTable`, size checked first.
+            let t = unsafe { &*item.table.cast::<EhRatioTestTable>() };
+            if t.size < size_of::<EhRatioTestTable>() {
+                return Err(format!(
+                    "the ratio test `{name}`'s table is smaller than this ABI's"
                 ));
             }
             if t.create.is_none() || t.destroy.is_none() {
@@ -1298,6 +1331,274 @@ impl crate::lp::DualPricer for AbiDualPricer {
     }
 }
 
+/// A primal pricer from a plugin, as einheit's [`Pricing`](crate::lp::Pricing): one state per
+/// solve, called from the solve's thread only. The pricer sees the reduced cost of every variable
+/// that may enter, `0` for the rest, and picks one; a pick that may not enter, or none while one
+/// may, is replaced by the variable with the largest reduced cost.
+pub(crate) struct AbiPrimalPricer {
+    table: &'static EhPrimalPricerTable,
+    state: *mut c_void,
+    name: String,
+    pivot_row: bool,
+    /// The view handed to `choose`, one entry per variable, refilled for each choice.
+    view: std::cell::RefCell<Vec<f64>>,
+}
+
+// SAFETY: a pricer's state is used by one thread at a time (the plugin ABI's contract for a
+// pricer), and `AbiPrimalPricer` hands out no reference to it; moving it to another thread between
+// calls is what the contract allows.
+unsafe impl Send for AbiPrimalPricer {}
+
+impl Drop for AbiPrimalPricer {
+    fn drop(&mut self) {
+        let destroy = self.table.destroy.expect("checked at load");
+        // SAFETY: the item's own `destroy` on the state its `create` made, freed once.
+        unsafe { destroy(self.state) };
+    }
+}
+
+/// A primal pricer of the item `item`, created with `config`.
+pub(crate) fn primal_pricer(
+    item: &RawItem,
+    config: &crate::plugin::config::PluginConfig,
+    qualified: &str,
+) -> Result<AbiPrimalPricer, RegistryError> {
+    // SAFETY: a primal pricer item's table is an `EhPrimalPricerTable`, checked at load.
+    let table: &'static EhPrimalPricerTable = unsafe { &*item.table.cast::<EhPrimalPricerTable>() };
+    // SAFETY: the item's own `create` and data.
+    let state = unsafe { create(table.create, item.data, config, qualified) }?;
+    let pivot_row = match table.requests {
+        // SAFETY: the item's own function on its own state.
+        Some(f) => (unsafe { f(state) } & EH_REQUEST_PIVOT_ROW) != 0,
+        None => false,
+    };
+    Ok(AbiPrimalPricer {
+        table,
+        state,
+        name: qualified.to_owned(),
+        pivot_row,
+        view: std::cell::RefCell::new(Vec::new()),
+    })
+}
+
+impl crate::lp::Pricing for AbiPrimalPricer {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn owns_choice(&self) -> bool {
+        true
+    }
+
+    fn reset(&mut self, ntot: usize) {
+        if let Some(f) = self.table.start {
+            // SAFETY: the item's own function on its own state.
+            unsafe { f(self.state, ntot) };
+        }
+    }
+
+    fn select(&self, view: &crate::lp::pricing::PriceView) -> Option<(usize, f64)> {
+        let mut buf = self.view.borrow_mut();
+        buf.clear();
+        buf.resize(view.status.len(), 0.0);
+        // The largest reduced cost, the choice when the pricer's is refused.
+        let mut best: Option<(usize, f64)> = None;
+        let mut best_mag = 0.0;
+        for (k, at) in view.status.iter().enumerate() {
+            let Some(at) = *at else { continue };
+            let d = view.reduced_cost[k];
+            if let Some((dir, mag)) = crate::lp::pricing::improving(at, d, view.tol) {
+                buf[k] = d;
+                if mag > best_mag {
+                    best_mag = mag;
+                    best = Some((k, dir));
+                }
+            }
+        }
+        best?;
+        let choose = self.table.choose.expect("checked at load");
+        let raw = EhEnteringView {
+            size: size_of::<EhEnteringView>(),
+            n_vars: buf.len(),
+            reduced_cost: buf.as_ptr(),
+        };
+        let mut variable = EH_NO_VARIABLE;
+        let mut slot = ErrorSlot(None);
+        let mut error = slot.sink();
+        // SAFETY: the item's own function on its own state; `raw`, `variable` and `error` live
+        // across the call, and `raw` points at `n_vars` values.
+        let status = unsafe { choose(self.state, &raw, &mut variable, &mut error) };
+        match buf.get(variable) {
+            // An entry that may enter: its sign says which way.
+            Some(&d) if status == EH_OK && d != 0.0 => {
+                Some((variable, if d < 0.0 { 1.0 } else { -1.0 }))
+            }
+            _ => best,
+        }
+    }
+
+    fn needs_pivot_row(&self) -> bool {
+        self.pivot_row
+    }
+
+    fn on_pivot(&mut self, info: &crate::lp::pricing::PivotInfo) {
+        let Some(f) = self.table.update else {
+            return;
+        };
+        let raw = EhPrimalPivot {
+            size: size_of::<EhPrimalPivot>(),
+            n_vars: info.pivot_row.len(),
+            entering: info.entering,
+            leaving: info.leaving.unwrap_or(EH_NO_VARIABLE),
+            pivot: info.pivot,
+            pivot_row: if info.pivot_row.is_empty() {
+                std::ptr::null()
+            } else {
+                info.pivot_row.as_ptr()
+            },
+        };
+        // SAFETY: the item's own function on its own state; `raw` and the row it points at live
+        // across the call.
+        unsafe { f(self.state, &raw) };
+    }
+}
+
+/// A ratio test from a plugin, as einheit's [`RatioTest`](crate::lp::RatioTest): one state per
+/// solve, called from the solve's thread only. The plugin chooses the row; the step is taken to
+/// that row's bound, and the choice stands only when no basic variable then passes its bound by
+/// more than the feasibility tolerance. Otherwise the Harris two-pass test chooses.
+pub(crate) struct AbiRatioTest {
+    table: &'static EhRatioTestTable,
+    state: *mut c_void,
+    name: String,
+}
+
+// SAFETY: as for `AbiPrimalPricer`: one thread at a time, no reference handed out.
+unsafe impl Send for AbiRatioTest {}
+
+impl Drop for AbiRatioTest {
+    fn drop(&mut self) {
+        let destroy = self.table.destroy.expect("checked at load");
+        // SAFETY: the item's own `destroy` on the state its `create` made, freed once.
+        unsafe { destroy(self.state) };
+    }
+}
+
+/// A ratio test of the item `item`, created with `config`.
+pub(crate) fn ratio_test(
+    item: &RawItem,
+    config: &crate::plugin::config::PluginConfig,
+    qualified: &str,
+) -> Result<AbiRatioTest, RegistryError> {
+    // SAFETY: a ratio test item's table is an `EhRatioTestTable`, checked at load.
+    let table: &'static EhRatioTestTable = unsafe { &*item.table.cast::<EhRatioTestTable>() };
+    // SAFETY: the item's own `create` and data.
+    let state = unsafe { create(table.create, item.data, config, qualified) }?;
+    Ok(AbiRatioTest {
+        table,
+        state,
+        name: qualified.to_owned(),
+    })
+}
+
+/// The step `choice` names for the move `view`, when it keeps every basic variable within its
+/// bound widened by the feasibility tolerance: a row that blocks, stepped to the bound it moves
+/// toward; the entering variable's own other bound; or no bound at all. `None` for any other
+/// choice.
+pub(crate) fn admit_ratio_choice(
+    view: &crate::lp::ratio_test::RatioView,
+    choice: usize,
+) -> Option<crate::lp::ratio_test::RatioOutcome> {
+    use crate::lp::ratio_test::{LeaveAt, RatioOutcome};
+    let feas = view.feas_tol;
+    // The row's bound the move runs into, and the step to it; `None` for a row that cannot block.
+    let breakpoint = |i: usize, widen: f64| -> Option<(f64, LeaveAt)> {
+        let delta = -view.dir * view.col[i];
+        if delta.abs() <= feas {
+            return None;
+        }
+        let (bound, at) = if delta > 0.0 {
+            (view.basic_upper[i] + widen, LeaveAt::Upper)
+        } else {
+            (view.basic_lower[i] - widen, LeaveAt::Lower)
+        };
+        bound
+            .is_finite()
+            .then(|| (((bound - view.basic_value[i]) / delta).max(0.0), at))
+    };
+    // The largest step every row allows with its bound widened by the tolerance.
+    let mut widest = f64::INFINITY;
+    for i in 0..view.col.len() {
+        if let Some((t, _)) = breakpoint(i, feas) {
+            widest = widest.min(t);
+        }
+    }
+    match choice {
+        EH_RATIO_UNBOUNDED => (widest.is_infinite() && view.entering_flip.is_infinite())
+            .then_some(RatioOutcome::Unbounded),
+        EH_RATIO_FLIP => {
+            let t = view.entering_flip;
+            (t.is_finite() && t <= widest).then_some(RatioOutcome::Step { t, leave: None })
+        }
+        i if i < view.col.len() => {
+            let (t, at) = breakpoint(i, 0.0)?;
+            (t <= widest && t <= view.entering_flip).then_some(RatioOutcome::Step {
+                t,
+                leave: Some((i, view.col[i], at)),
+            })
+        }
+        _ => None,
+    }
+}
+
+impl crate::lp::RatioTest for AbiRatioTest {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn choose(
+        &self,
+        view: &crate::lp::ratio_test::RatioView,
+    ) -> crate::lp::ratio_test::RatioOutcome {
+        let choose = self.table.choose.expect("checked at load");
+        let raw = EhRatioView {
+            size: size_of::<EhRatioView>(),
+            n_rows: view.col.len(),
+            column: view.col.as_ptr(),
+            basic_value: view.basic_value.as_ptr(),
+            basic_lower: view.basic_lower.as_ptr(),
+            basic_upper: view.basic_upper.as_ptr(),
+            dir: view.dir,
+            entering_flip: view.entering_flip,
+            feas_tol: view.feas_tol,
+        };
+        let mut choice = EH_NO_ROW;
+        let mut slot = ErrorSlot(None);
+        let mut error = slot.sink();
+        // SAFETY: the item's own function on its own state; `raw`, `choice` and `error` live
+        // across the call, and each vector `raw` points at holds `n_rows` values.
+        let status = unsafe { choose(self.state, &raw, &mut choice, &mut error) };
+        (status == EH_OK)
+            .then(|| admit_ratio_choice(view, choice))
+            .flatten()
+            .unwrap_or_else(|| crate::lp::ratio_test::Harris.choose(view))
+    }
+
+    fn reset(&mut self) {
+        if let Some(f) = self.table.reset {
+            // SAFETY: the item's own function on its own state.
+            unsafe { f(self.state) };
+        }
+    }
+
+    fn on_step(&mut self) {
+        if let Some(f) = self.table.on_step {
+            // SAFETY: the item's own function on its own state.
+            unsafe { f(self.state) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1772,5 +2073,60 @@ mod tests {
         // SAFETY: as above.
         assert_eq!(unsafe { sink_duals(host, x.as_ptr(), x.len()) }, EH_OK);
         assert_eq!(state.row_duals, [1.0, 2.0]);
+    }
+
+    /// The move `x_B = (1, 5)` within `[0, 2]` and `[0, 6]`, the entering variable increasing,
+    /// `column = (1, -1)`: row 0 falls to 0 at `t = 1`, row 1 rises to 6 at `t = 1`.
+    fn move_view<'a>(column: &'a [f64], flip: f64) -> crate::lp::ratio_test::RatioView<'a> {
+        crate::lp::ratio_test::RatioView {
+            col: column,
+            basic_value: &[1.0, 5.0],
+            basic_lower: &[0.0, 0.0],
+            basic_upper: &[2.0, 6.0],
+            dir: 1.0,
+            entering_flip: flip,
+            feas_tol: 1e-7,
+        }
+    }
+
+    /// A plugin's ratio test choice is kept only when the step to the chosen bound leaves every
+    /// basic variable within its bound and the tolerance.
+    #[test]
+    fn a_ratio_choice_is_admitted_only_when_its_step_keeps_the_point_feasible() {
+        use crate::lp::ratio_test::{LeaveAt, RatioOutcome};
+        let column = [1.0, -1.0];
+        let view = move_view(&column, f64::INFINITY);
+        assert_eq!(
+            admit_ratio_choice(&view, 0),
+            Some(RatioOutcome::Step {
+                t: 1.0,
+                leave: Some((0, 1.0, LeaveAt::Lower))
+            })
+        );
+        // Row 0 now reaches 0 at t = 0.5, so row 1's step of 1 overshoots it; an index out of
+        // range, unbounded, and a flip with no other bound are refused too.
+        let column = [2.0, -1.0];
+        let view = move_view(&column, f64::INFINITY);
+        assert_eq!(admit_ratio_choice(&view, 1), None);
+        assert_eq!(admit_ratio_choice(&view, 7), None);
+        assert_eq!(admit_ratio_choice(&view, EH_RATIO_UNBOUNDED), None);
+        assert_eq!(admit_ratio_choice(&view, EH_RATIO_FLIP), None);
+        // A flip within the rows' steps is kept; one beyond them is refused.
+        let view = move_view(&column, 0.25);
+        assert_eq!(
+            admit_ratio_choice(&view, EH_RATIO_FLIP),
+            Some(RatioOutcome::Step {
+                t: 0.25,
+                leave: None
+            })
+        );
+        assert_eq!(admit_ratio_choice(&view, 0), None);
+        // Nothing blocks and no other bound: unbounded is kept.
+        let column = [0.0, 0.0];
+        let view = move_view(&column, f64::INFINITY);
+        assert_eq!(
+            admit_ratio_choice(&view, EH_RATIO_UNBOUNDED),
+            Some(RatioOutcome::Unbounded)
+        );
     }
 }
