@@ -1,0 +1,4 @@
+infeasible         status=infeasible       lp.stop_reason=concluded
+unbounded          status=unbounded        lp.stop_reason=concluded
+lp, max_iters=1    status=iteration_limit  lp.stop_reason=iteration_cap
+mip, node_limit=3  status=node_limit       objective=25 dual_bound=29.5 gap=0.18

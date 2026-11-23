@@ -30,6 +30,7 @@ How a real problem becomes a model einheit can solve.
 | Guide | What it covers |
 | --- | --- |
 | [Set a time limit or a gap](/guides/solving/limits/) | Stop a MILP search early with a time, gap, node or memory limit, and read what it reports. |
+| [Why did my solve stop?](/guides/solving/why-did-my-solve-stop/) | Tell a proof from a stop, find out which limit or failure ended an LP solve, and what to change. |
 
 ## Logging and monitoring
 

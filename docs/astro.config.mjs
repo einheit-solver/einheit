@@ -91,7 +91,10 @@ const topics = [
               },
               {
                 label: 'Solving',
-                items: [{ label: 'Set a time limit or a gap', slug: 'guides/solving/limits' }],
+                items: [
+                  { label: 'Set a time limit or a gap', slug: 'guides/solving/limits' },
+                  { label: 'Why did my solve stop?', slug: 'guides/solving/why-did-my-solve-stop' },
+                ],
               },
               {
                 label: 'Logging and monitoring',

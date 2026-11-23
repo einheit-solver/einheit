@@ -290,6 +290,9 @@ docs-examples: docs-plugin-examples
         | grep -E '^(status|objective|stats\.(dual_bound|gap|nodes))=' > "$tmp/mip-limits.cli.txt"
     # The stop-a-solve guide's controller.
     cargo run -q -p einheit --example stop_solve > "$tmp/stop-solve.rust.txt"
+    # The why-did-my-solve-stop guide: four models, each ending with a different status. One
+    # racer, so the node-limited search stops at the same point every time.
+    cargo run -q -p einheit --example solve_status > "$tmp/solve-status.rust.txt"
     cd "$root/crates/einheit-py"
     uv run --no-sync python examples/mip_knapsack.py > "$tmp/mip-knapsack.python.txt"
     uv run --no-sync python examples/mip_knapsack_pulp.py > "$tmp/mip-knapsack.pulp.txt"
@@ -304,10 +307,10 @@ docs-examples: docs-plugin-examples
         diff -u "$docs/${t%%/*}/_output/${t#*/}.txt" "$tmp/${t#*/}.txt"
     done
     for t in monitoring/custom-log.rust monitoring/stop-solve.rust solving/mip-limits.rust \
-        solving/mip-limits.cli; do
+        solving/mip-limits.cli solving/solve-status.rust; do
         diff -u "$docs/guides/${t%%/*}/_output/${t#*/}.txt" "$tmp/${t#*/}.txt"
     done
-    echo "milp examples: 10 runs, output matches the published transcripts"
+    echo "milp examples: 11 runs, output matches the published transcripts"
 
     # The einheit.form guide: the Python example, then `einheit form solve` on the model file and
     # the data file it writes. The knapsack's optimum is unique, so both print the same point.

@@ -1,0 +1,95 @@
+---
+title: Why did my solve stop?
+description: Read a solve's status, tell a proof from a stop, find out which limit or failure ended an LP solve, and what to change in each case.
+---
+
+import { Code } from '@astrojs/starlight/components';
+import example from '../../../../../../crates/einheit/examples/solve_status.rs?raw';
+import exampleOut from './_output/solve-status.rust.txt?raw';
+
+Every solve ends with a **status**. Three statuses are proofs about the model: `optimal`,
+`infeasible` and `unbounded`. Every other status says the solve stopped before it proved anything,
+and names why. This guide shows how to read the status, how to find the reason behind an LP stop,
+and what to change for each one.
+
+## Before you start
+
+You need a model and a way to solve it: the command line, a Rust program that calls
+`einheit::solve`, or Python's `einheit.solve`. The example below is a Rust program; the statuses
+are the same tokens in Python.
+
+## Step 1: Check whether the status is a proof
+
+| Status (Rust `as_str()` and Python) | Command line, LP | Command line, MILP | Proof? |
+| --- | --- | --- | --- |
+| `optimal` | `Model status: Optimal` | `status=optimal` | Yes: no point is better. |
+| `infeasible` | `Model status: Infeasible` | `status=infeasible` | Yes: no point satisfies every constraint and bound. |
+| `unbounded` | `Model status: Unbounded` | `status=unbounded` | Yes: the objective improves without limit. |
+| `iteration_limit` | `Model status: Iteration limit (…)` | none | No: the simplex reached its iteration cap. |
+| `time_limit` | `Model status: Iteration limit (time limit reached)` | `status=timelimit` | No. |
+| `node_limit`, `gap_limit`, `memory_limit` | none | `status=nodelimit`, `gaplimit`, `memlimit` | No: the search stopped at that limit. |
+| `stopped` | `Model status: Iteration limit (stopped by a controller)` | `status=stopped` | No: a [controller](/guides/monitoring/stop-a-solve/) ended the solve. |
+| `unknown` | `Model status: Iteration limit (…)` | `status=unknown` | No: the solve ended on a numerical failure or another ending it cannot name. |
+
+A `gap_limit` stop is the one stop with a guarantee: the point is within `mip_gap` of the optimum.
+It is never reported as `optimal`.
+
+## Step 2: For an LP stop, read the stop reason
+
+An LP solve has one status for every stop before a conclusion, `iteration_limit` in the
+simplex's own `Solution`. Its `stop_reason` names which stop it was. `einheit::solve` turns the
+two common ones into their own status (`iteration_limit`, `time_limit`), a controller's stop into
+`stopped`, and every other one into `unknown`.
+
+| Stop reason | What happened | What to change |
+| --- | --- | --- |
+| `iteration_cap` | The solve used `max_iters` simplex iterations. | Raise `max_iters` (`--max-iters`). |
+| `time_limit` | The solve ran for `time_limit` seconds. | Raise the limit, or check why the solve is slow ([LP limits](/lp/limits/)). |
+| `stopped` | A controller asked the solve to stop. | Nothing: your code ended it. |
+| `singular_basis`, `infeasible_point`, `refactor_churn` | A numerical failure: the basis could not be repaired, the returned point failed the final feasibility check, or the factorization was rebuilt on most pivots. | Scale or reformulate the model; try another method (`--set lp.use=ipm`). |
+| `early_abandon` | An internal budget ended one phase so another could run. | Report it: a solve should not end on it. |
+| `unattributed` | No known limit explains the stop. | Report it, with the model. |
+
+On the command line the reason follows the status, as in
+`Model status: Iteration limit (iteration cap reached)`. In Python it is
+`Solution.stop_reason`. In Rust it is `stop_reason` on the simplex's solution, `sol.lp()`.
+
+## Step 3: For a MILP stop, read the bound and the gap
+
+A MILP search that stops still returns the best point it found and a **dual bound**: no integer
+point is better than the bound. The gap between the two says how far from optimal the point can
+be. [Set a time limit or a gap](/guides/solving/limits/) shows the limits and how the gap is
+computed.
+
+## Step 4: Run the example
+
+This program solves four small models, each ending with a different status. An infeasible LP and
+an unbounded LP end with proofs. The knapsack's LP relaxation, capped at one simplex iteration,
+stops on the cap. The knapsack itself, with a node limit of 3, stops on the limit with a point, a
+dual bound and a gap:
+
+<Code code={example} lang="rust" title="crates/einheit/examples/solve_status.rs" />
+
+<Code lang="console" code={`$ cargo run -p einheit --example solve_status
+${exampleOut}`} />
+
+The two proofs report `concluded` as their stop reason. The capped LP reports `iteration_limit`,
+and its stop reason says it was the iteration cap. The node-limited search found the point 25 and
+proved that no point is better than 29.5.
+
+## Check the result
+
+| You see | Cause | Fix |
+| --- | --- | --- |
+| `iteration_limit` on a model you expected to solve | The iteration cap was reached. | Raise `max_iters`, or check the model for scaling problems. |
+| `unknown` on an LP | A numerical failure; the stop reason names it. | Read `stop_reason`, then scale or reformulate the model. |
+| `infeasible` on a model you expected to be feasible | A constraint or bound is wrong. | Remove constraints one at a time to find the conflict. |
+| `unbounded` on a model you expected to be bounded | A variable is missing a bound or a constraint. | Bound the variables the objective rewards. |
+| `timelimit` on a MILP with a large gap | The search needs more time, or the relaxation is weak. | Raise the limit, or accept a gap with `mip_gap`. |
+
+## Related pages
+
+- [What `einheit::solve` returns](/library/solution/) for every field of a solution.
+- [LP limits](/lp/limits/) for the iteration cap and the time limit.
+- [MILP limits](/milp/limits/) for what each MILP status claims.
+- [Stop a solve on your own condition](/guides/monitoring/stop-a-solve/) for controllers.
