@@ -1897,6 +1897,9 @@ fn node_cuts_that_back_off_prove_the_same_optimum_and_run_fewer_loops() {
         closed_root: false,
         local_mip: false,
         feasibility_jump: false,
+        // No conflict analysis: its learned rows change which nodes the cut rule sees, and the
+        // fixture is tuned to read the rule on the tree without them.
+        conflict_analysis: false,
         ..opts(1, 1, backoff)
     };
     let plain = mip::solve(&rolls, &limited(false).with_brancher(plateau()));

@@ -12273,6 +12273,8 @@ mod tests {
             // No sub-MIP between nodes: its early incumbent prunes one child of most branchings,
             // and the test needs pairs of open siblings.
             heuristic_queue_one_racer: false,
+            // No conflict analysis: its learned rows close one sibling of many pairs as well.
+            conflict_analysis: false,
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());

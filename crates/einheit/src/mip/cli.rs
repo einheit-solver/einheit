@@ -348,7 +348,8 @@
 //! - `mip.search.conflict.enabled=true|false`: conflict analysis — a node LP that is infeasible, or
 //!   whose bound reaches the cutoff, leaves a row aggregated from the relaxation's rows that the
 //!   node's box breaks; the rows are shared by the racers and propagated at every node, and an
-//!   idle row ages out. Needs `mip.presolve.propagation`. Default `off`.
+//!   idle row ages out. Needs `mip.presolve.propagation`. Default `on`
+//!   (ADR 0277, conflict analysis beside orbital fixing is on by default).
 //!   `stats.conflict_learned_infeasible` and `stats.conflict_learned_cutoff` count the rows
 //!   learned, `stats.conflict_refused` the node LPs that gave none, `stats.conflict_prunes` the
 //!   nodes the rows proved empty, `stats.conflict_tightenings` the bounds they tightened, and
@@ -360,7 +361,8 @@
 //! - `mip.search.conflict.shorten=true|false`: with conflict analysis, a learned row that is too
 //!   long is shortened to the columns whose bounds its node changed, every other column moved to
 //!   the right-hand side at its global bound, and refused only when still too long
-//!   ([`Options::conflict_shorten`]). Default `off`.
+//!   ([`Options::conflict_shorten`]). Default `on` (ADR 0277, conflict analysis beside orbital
+//!   fixing is on by default).
 //! - `mip.restart.enabled=true|false`: after the root's cut loop and heuristics, with an incumbent, fix columns
 //!   from the root LP's reduced costs and the rows; when the fixings fix at least the restart
 //!   share of the free integer columns, start the search over on that model presolved again,
@@ -526,7 +528,7 @@
 //! - `mip.presolve.symmetry_leaders_with_objective=true|false`: whether that chain is built on a
 //!   model with an objective. Off, it is built only on a model whose objective is zero, and on
 //!   any other model those generators are handled as if they moved binaries only
-//!   ([`Options::symmetry_leaders_with_objective`]). Default `on`.
+//!   ([`Options::symmetry_leaders_with_objective`]). Default `off` (ADR 0277, conflict analysis beside orbital fixing is on by default).
 //! - `mip.presolve.implied_integers=true|false`: find the continuous columns that are implied
 //!   integers ([`crate::mip::implied`]; Achterberg et al. 2020): a column an equation over
 //!   integers defines with integral ratios, or one whose every row and bound would. The prune

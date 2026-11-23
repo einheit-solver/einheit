@@ -128,6 +128,9 @@ fn run(lp: &Model, racers: usize, node_handle: bool, root_cuts: bool) -> mip::So
             // Runs are compared tree for tree: a lone racer's heuristics budget admits node jobs
             // by wall time, which can differ run to run.
             heuristic_budget_share_one_racer: 0.0,
+            // No conflict analysis: its learned rows shrink these trees below the node counts
+            // the reads need.
+            conflict_analysis: false,
             ..mip::Options::default()
         }
         .with_brancher(mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap()),

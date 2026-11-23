@@ -481,6 +481,8 @@ fn a_symmetry_that_moves_continuous_columns_keeps_its_optimum() {
                 // swaps.
                 symmetry_orbitopes: false,
                 symmetry_leaders_not_binary: leaders,
+                // The model has an objective, and the chain over its loads is under test.
+                symmetry_leaders_with_objective: true,
                 ..opts(racers, symmetry)
             }
             .with_brancher(mip::BranchingRule::most_fractional())

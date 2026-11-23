@@ -660,15 +660,14 @@ pub struct Options {
     /// **Conflict analysis** ([`conflict`]): a node LP that is infeasible, or whose bound reaches
     /// the cutoff, leaves a dual proof, a linear row aggregated from the relaxation's rows that the
     /// node's box breaks. The rows are shared by the racers and propagated at every node with
-    /// [`propagation`](Self::propagation), and an idle row ages out. Default **off** until the MILP
-    /// gate decides; `true` (`mip.search.conflict.enabled=true`) runs it.
+    /// [`propagation`](Self::propagation), and an idle row ages out. Default **on** (ADR 0277, conflict analysis beside orbital fixing is on by default);
+    /// `false` (`mip.search.conflict.enabled=false`) skips it.
     pub conflict_analysis: bool,
     /// With [`conflict_analysis`](Self::conflict_analysis), a dual proof longer than conflict
     /// analysis keeps is shortened to the columns whose bounds its node changed, and refused only
     /// when still too long: every other column moves to the right-hand side at its global bound,
     /// which leaves what the row proves at its node as it was. On a model with many columns a
-    /// node never touches, the whole proof is nearly always too long. Default **off**;
-    /// `true` (`mip.search.conflict.shorten=true`) shortens.
+    /// node never touches, the whole proof is nearly always too long. Default **on** (ADR 0277, conflict analysis beside orbital fixing is on by default).
     pub conflict_shorten: bool,
     /// **Root restarts** ([`restart`]): after the root's cut loop and heuristics, with an
     /// incumbent, fix columns from the root LP's reduced costs and the rows, and when at least
@@ -920,8 +919,8 @@ pub struct Options {
     /// model with an objective. Off, the chain over those columns is built only on a model
     /// whose objective is zero, where no pseudocost tells two columns apart and the cuts are
     /// what orders the search; on a model with an objective those generators are handled as if
-    /// they moved binaries only, which leaves them to orbital fixing. Default **on**: the chain
-    /// on every model.
+    /// they moved binaries only, which leaves them to orbital fixing. Default **off** (ADR 0277, conflict analysis beside orbital fixing is on by default):
+    /// on a model with an objective, orbital fixing handles them.
     pub symmetry_leaders_with_objective: bool,
     /// Find the continuous columns that are implied integers ([`implied`]; Achterberg et al.
     /// 2020) and count them as integers in the objective lattice of the prune rule
@@ -1347,8 +1346,8 @@ impl Default for Options {
             strong_branching_parallel_root: false,
             propagation: true,
             reduced_cost_fixing: true,
-            conflict_analysis: false,
-            conflict_shorten: false,
+            conflict_analysis: true,
+            conflict_shorten: true,
             restart: true,
             restart_min_fixed_share: restart::SHARE,
             probing_restart_min_fixed_share: restart::PROBE_SHARE,
@@ -1395,7 +1394,7 @@ impl Default for Options {
             symmetry_lexred: None,
             symmetry_orbital: true,
             symmetry_leaders_not_binary: true,
-            symmetry_leaders_with_objective: true,
+            symmetry_leaders_with_objective: false,
             implied_integers: true,
             coefficient_strengthening: true,
             implied_strengthening: ImpliedStrengthening::Off,
