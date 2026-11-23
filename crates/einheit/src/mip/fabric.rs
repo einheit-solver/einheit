@@ -1082,6 +1082,16 @@ impl<'a> Shared<'a> {
         self
     }
 
+    /// The same state with the objective's floor raised to `key`, when given: a bound every
+    /// point of this search lies at or above, such as the root bound of the search a restart
+    /// came from. An incumbent at the floor is optimal ([`Self::offer`]).
+    pub(crate) fn with_floor(mut self, key: Option<f64>) -> Self {
+        if let Some(key) = key {
+            self.floor_key = self.floor_key.max(key);
+        }
+        self
+    }
+
     /// Whether the chain of restarts on root fixings has ended for this solve.
     pub(crate) fn restart_spent(&self) -> bool {
         self.restart_spent

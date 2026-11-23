@@ -749,6 +749,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     let seeded = seed.is_some();
     let inherited = carried.closed_after_move;
     let was_spent = carried.restart_spent;
+    let floor_in = carried.floor;
     let (mut sol, restart) = race_on(
         lp,
         orig,
@@ -798,6 +799,22 @@ fn race_restarting<Br: Brancher, R: Reporter>(
         x: sol.x.clone(),
         objective: sol.objective,
     });
+    // The root bound this search reached bounds every point the restarted search may find: its
+    // model holds the points better than the incumbent, and they lie in this root's relaxation.
+    // An incumbent the restarted search finds at it is optimal ([`Shared::with_floor`]).
+    let dir = match orig.sense {
+        Sense::Minimize => 1.0,
+        Sense::Maximize => -1.0,
+    };
+    let floor = [
+        floor_in,
+        sol.root_cut_bound
+            .is_finite()
+            .then_some(dir * sol.root_cut_bound),
+    ]
+    .into_iter()
+    .flatten()
+    .reduce(f64::max);
     // The incumbent as a point of the restarted model, when the search carries one.
     let point = point.filter(|_| opts.restart_reference);
     // A restart that removed too few of the free integer columns is the last on root fixings
@@ -836,6 +853,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             reference: point.map(|x| carry_point(&x, Some(&map), &presolved.model)),
             root_time,
             restart_spent,
+            floor,
         };
         race_restarting(
             &presolved.model,
@@ -867,6 +885,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
                 reference: point.map(|x| carry_point(&x, None, &model)),
                 root_time,
                 restart_spent,
+                floor,
             },
             probe_race && opts.restart_probe_again,
             opts,
@@ -941,6 +960,9 @@ struct Carried {
     root_time: Option<Duration>,
     /// Whether the chain of restarts on root fixings has ended ([`Shared::restart_spent`]).
     restart_spent: bool,
+    /// The best root bound of the searches before this one, as a key ([`Shared::with_floor`]):
+    /// an incumbent at it is optimal. `None` in the first search.
+    floor: Option<f64>,
 }
 
 /// The options of a search restarted in the closed shape: clique and zero-half cuts and the
@@ -1324,6 +1346,7 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
         None,
         None,
         false,
+        None,
         false,
         false,
         opts,
@@ -1371,6 +1394,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         reference: carried_reference,
         root_time: carried_root_time,
         restart_spent,
+        floor,
     } = carried;
     // The rounds on probing's two-sided results ([`Options::implied_strengthening`]) run where
     // the model already holds a probe's result: in a restarted search, or when probing before
@@ -1649,6 +1673,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         carried_reference.filter(|x| chained.is_empty() && x.len() == lp.num_cols()),
         carried_root_time,
         restart_spent,
+        floor,
         allow_restart,
         probe_race,
         opts,
@@ -2014,6 +2039,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     reference: Option<Vec<f64>>,
     root_time: Option<Duration>,
     restart_spent: bool,
+    floor: Option<f64>,
     allow_restart: bool,
     probe_race: bool,
     opts: &Options,
@@ -2078,6 +2104,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     .with_reference(reference)
     .with_root_time(root_time)
     .with_restart_spent(restart_spent)
+    .with_floor(floor)
     .with_seed_key(
         seed.as_ref()
             .map_or(f64::INFINITY, |inc| dir * inc.objective),
@@ -9485,6 +9512,7 @@ mod tests {
                     reference: None,
                     root_time: None,
                     restart_spent: false,
+                    floor: None,
                 },
                 false,
                 &opts,
@@ -10635,6 +10663,53 @@ mod tests {
             out.lp_point.is_none(),
             "the answer is the seed, not the LP's 31"
         );
+    }
+
+    /// A restarted search carries the root bound of the search before it as its floor: an
+    /// incumbent it finds at that bound is optimal, and the search halts proven rather than
+    /// searching its own tree for a bound it already has. Before the fix neos-827175 found its
+    /// optimum 112.00152 at 9.5 s in the restarted search, at the first root's bound, and ran to
+    /// the cap. An incumbent above the floor does not halt.
+    #[test]
+    fn an_incumbent_at_the_carried_root_bound_halts_the_search_proven() {
+        let mut b = ModelBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 100.0);
+        b.add_constraint("r", &[(x, 1.0)], 3.0, f64::INFINITY);
+        let lp = b.build().unwrap();
+        let opts = Options::default();
+        let above =
+            Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none()).with_floor(Some(3.0));
+        assert!(above.offer(
+            Incumbent {
+                x: vec![5.0],
+                objective: 5.0
+            },
+            false
+        ));
+        assert_eq!(above.halt_reason(), None, "5 is above the floor of 3");
+        let at = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none()).with_floor(Some(3.0));
+        assert!(at.offer(
+            Incumbent {
+                x: vec![3.0],
+                objective: 3.0
+            },
+            false
+        ));
+        assert_eq!(
+            at.halt_reason(),
+            Some(Halt::Proven),
+            "3 is at the carried floor"
+        );
+        // Without a carried floor the column bounds' floor (0 here) is all there is.
+        let none = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none()).with_floor(None);
+        assert!(none.offer(
+            Incumbent {
+                x: vec![3.0],
+                objective: 3.0
+            },
+            false
+        ));
+        assert_eq!(none.halt_reason(), None);
     }
 
     /// The restarted model with no point at all: the seed is the answer, and the search reports
