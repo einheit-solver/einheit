@@ -1237,6 +1237,8 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.sub_mip_found += first.sub_mip_found;
     later.crossover_runs += first.crossover_runs;
     later.crossover_found += first.crossover_found;
+    later.mutation_runs += first.mutation_runs;
+    later.mutation_found += first.mutation_found;
     later.proximity_runs += first.proximity_runs;
     later.proximity_found += first.proximity_found;
     later.fra_lp_iters += first.fra_lp_iters;
@@ -2623,6 +2625,9 @@ struct RacerStats {
     /// Crossover sub-MIPs run, and those that improved the incumbent ([`Options::crossover`]).
     crossover_runs: u64,
     crossover_found: u64,
+    /// Mutation sub-MIPs run, and those that improved the incumbent ([`Options::mutation`]).
+    mutation_runs: u64,
+    mutation_found: u64,
     /// Proximity sub-MIPs run, and those that improved the incumbent ([`Options::proximity`]).
     proximity_runs: u64,
     proximity_found: u64,
@@ -2985,6 +2990,8 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.sub_mip_carried += h.stats.sub_mip_carried;
         o.stats.crossover_runs += h.stats.crossover_runs;
         o.stats.crossover_found += h.stats.crossover_found;
+        o.stats.mutation_runs += h.stats.mutation_runs;
+        o.stats.mutation_found += h.stats.mutation_found;
         o.stats.proximity_runs += h.stats.proximity_runs;
         o.stats.proximity_found += h.stats.proximity_found;
         o.stats.fra_lp_iters += h.stats.fra_lp_iters;
@@ -3223,6 +3230,8 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         sub_mip_carried: o.stats.sub_mip_carried,
         crossover_runs: o.stats.crossover_runs,
         crossover_found: o.stats.crossover_found,
+        mutation_runs: o.stats.mutation_runs,
+        mutation_found: o.stats.mutation_found,
         proximity_runs: o.stats.proximity_runs,
         proximity_found: o.stats.proximity_found,
         fra_stop: o.stats.fra_stop.as_str(),
@@ -3396,6 +3405,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// Crossover's place in the solution pool ([`Options::crossover`]): the incumbent it is
     /// pairing (the count of installs), and how many pooled points it has crossed it with.
     crossed: (u64, usize),
+    /// Mutation sub-MIPs this racer ran ([`Options::mutation`]): each draws its neighbourhood
+    /// with the next seed.
+    mutations: u64,
     /// The root LP's row duals and point, kept by the lead when the heuristics queue defers the
     /// root heuristics with restarts on: the restart is then decided in the tree, at each better
     /// incumbent.
@@ -3677,6 +3689,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             on_job: false,
             local: None,
             crossed: (0, 0),
+            mutations: 0,
             root_sol: None,
             race_began: Instant::now(),
             tree_began: None,
@@ -5104,6 +5117,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.maybe_sub_mip(&job.x);
         }
         self.maybe_crossover();
+        if self.shared.incumbent_key() >= inc_key {
+            self.maybe_mutation();
+        }
         if !job.root {
             self.shared.node_job_done(
                 self.stats.heur_incumbents > installed || self.sub_mip_taken > taken,
@@ -6675,6 +6691,66 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             && let Offer::Taken { installed: true } = self.offer_incumbent(inc, Found::Crossover)
         {
             self.stats.crossover_found += 1;
+            self.stats.heur_incumbents += 1;
+        }
+    }
+
+    /// Mutation ([`Options::mutation`]) on the heuristics worker: a sub-MIP over the incumbent
+    /// with a random share of its integer columns fixed at their values ([`submip::mutation`]),
+    /// asking for a better objective. Each run draws its columns with the next seed, so a
+    /// neighbourhood that held nothing is not drawn again.
+    fn maybe_mutation(&mut self) {
+        if !self.opts.mutation || !self.on_job || self.shared.halted() {
+            return;
+        }
+        let Some(centre) = self.rins_centre() else {
+            return;
+        };
+        let budget = submip::time_budget(self.remaining(), self.opts.sub_mip_time_share);
+        if budget < submip::MIN_TIME {
+            return;
+        }
+        let model = self.heur_relax();
+        let int_tol = self.opts.int_tol;
+        let improve = submip::improvement(model, &centre, int_tol);
+        self.mutations += 1;
+        let seed = self.mutations ^ ((self.me as u64) << 32);
+        let nb = submip::mutation(model, &centre, submip::MAX_FIXED_SHARE, seed, improve);
+        let sub_opts = Options {
+            time_limit: Some(budget),
+            node_limit: Some(submip::NODE_BUDGET),
+            sub_mip: false,
+            // A sub-search looks for no symmetry: it is a neighbourhood of a model whose symmetry the
+            // parent handled, and it would pay the whole detection budget per sub-MIP (decomp2's
+            // sub-MIP ran 1,465 refinement rounds for no generator).
+            symmetry: false,
+            closed_root_ladder: false,
+            probing_cutoff: false,
+            heuristic_queue: false,
+            presolve: true,
+            heuristics: Vec::new(),
+            separators: Vec::new(),
+            lazy: Vec::new(),
+            level2: None,
+            callbacks: crate::lp::Callbacks::new(),
+            ..self.opts.clone()
+        };
+        let sol = solve_within(
+            &nb.sub,
+            &sub_opts,
+            Pseudocost::default(),
+            &self.shared.as_outer(),
+            1,
+        );
+        self.stats.mutation_runs += 1;
+        if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
+            return;
+        }
+        if let Some(x) = self.polished(&sol.x)
+            && let Some(inc) = incumbent::verify(self.lp, &x, int_tol, self.opts.feas_tol)
+            && let Offer::Taken { installed: true } = self.offer_incumbent(inc, Found::Mutation)
+        {
+            self.stats.mutation_found += 1;
             self.stats.heur_incumbents += 1;
         }
     }
@@ -9828,6 +9904,61 @@ mod tests {
             racer.stats.local_mip_runs, 1,
             "the new incumbent's search ran before the queue was read"
         );
+    }
+
+    /// Mutation on the worker searches the incumbent's neighbourhood with most integer columns
+    /// fixed at its values and installs the better point it finds: from the empty knapsack of
+    /// ten items, the two columns left free can always take an item.
+    #[test]
+    fn mutation_on_the_worker_improves_the_incumbent() {
+        let mut b = ModelBuilder::new();
+        b.sense(Sense::Maximize);
+        let v: Vec<_> = (0..10)
+            .map(|j| b.add_var(format!("x{j}"), 1.0 + j as f64, 0.0, 1.0))
+            .collect();
+        let row: Vec<_> = v.iter().map(|&x| (x, 1.0)).collect();
+        b.add_constraint("cap", &row, f64::NEG_INFINITY, 4.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 10];
+        let opts = Options {
+            racers: 2,
+            mutation: true,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Thread);
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 1, MostFractional, &mut quiet);
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![0.0; 10],
+                objective: 0.0,
+            },
+            false
+        ));
+        shared.set_search_point(vec![0.0; 10]);
+        racer.on_job = true;
+        racer.maybe_mutation();
+        assert_eq!(racer.stats.mutation_runs, 1);
+        assert_eq!(
+            racer.stats.mutation_found, 1,
+            "a better point from the free columns"
+        );
+        assert!(
+            shared.incumbent_key() < 0.0,
+            "installed: {}",
+            shared.incumbent_key()
+        );
+        // Off, nothing runs.
+        let off = Options {
+            mutation: false,
+            ..opts.clone()
+        };
+        let mut quiet_too = Silent;
+        let mut idle = Racer::new(&lp, &off, &shared, 1, MostFractional, &mut quiet_too);
+        idle.on_job = true;
+        idle.maybe_mutation();
+        assert_eq!(idle.stats.mutation_runs, 0);
     }
 
     /// The workers are a count, or below 1 a share of the racers, and never every racer.

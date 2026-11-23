@@ -835,6 +835,12 @@ pub struct Options {
     /// columns on which the incumbent and one pooled point agree. Default **on** (ADR 0198,
     /// crossover from a pool of replaced incumbents runs on the heuristics worker).
     pub crossover: bool,
+    /// **Mutation** (Rothberg 2007): on the heuristics worker, after a job whose sub-MIP and
+    /// crossover found no better point, a sub-MIP over a random share of the integer columns
+    /// fixed at the incumbent's values ([`submip::mutation`]), the share crossover fixes at most
+    /// ([`submip::MAX_FIXED_SHARE`]). Each run draws another neighbourhood. Default **off** until
+    /// the MILP gate decides.
+    pub mutation: bool,
     /// **Proximity search** ([`submip::proximity`]): when a sub-MIP on the heuristics worker finds
     /// no point and an incumbent exists, the worker searches the whole model for a better point
     /// nearest the incumbent, and again from each point it finds, within one sub-MIP time budget.
@@ -1355,6 +1361,7 @@ impl Default for Options {
             tempering: false,
             tempering_params: tempering::TemperingParams::default(),
             crossover: true,
+            mutation: false,
             proximity: false,
             feasible_rounding: false,
             feasible_rounding_equalities: false,
@@ -1759,6 +1766,9 @@ pub struct Solution {
     /// Crossover sub-MIPs run ([`Options::crossover`]), and those that improved the incumbent.
     pub crossover_runs: u64,
     pub crossover_found: u64,
+    /// Mutation sub-MIPs run ([`Options::mutation`]), and those that improved the incumbent.
+    pub mutation_runs: u64,
+    pub mutation_found: u64,
     /// Proximity sub-MIPs run ([`Options::proximity`]), and those that improved the incumbent.
     pub proximity_runs: u64,
     pub proximity_found: u64,

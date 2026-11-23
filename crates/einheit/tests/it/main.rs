@@ -146,6 +146,7 @@ mod movability_screen_fuzz;
 mod movability_screen_gate;
 mod mps_format_cli;
 mod mps_parser;
+mod mutation_lever;
 mod node_cleanup_ratio;
 mod node_dse_routing_gate;
 mod node_handle;

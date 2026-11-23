@@ -279,6 +279,8 @@ pub(crate) enum Found {
     Proximity,
     /// Crossover of incumbents.
     Crossover,
+    /// A mutation of the incumbent.
+    Mutation,
     /// Feasibility jump.
     FeasibilityJump,
     /// The local MIP search around the incumbent.
@@ -307,6 +309,7 @@ impl Found {
             Found::ClosedRens => "closed-rens",
             Found::Proximity => "proximity",
             Found::Crossover => "crossover",
+            Found::Mutation => "mutation",
             Found::FeasibilityJump => "feasibility-jump",
             Found::LocalMip => "local-mip",
             Found::Tempering => "tempering",

@@ -445,6 +445,59 @@ fn with_objective_row(model: &Model, sub: &Model, z: f64, improve: f64) -> Model
     )
 }
 
+/// The **mutation** neighbourhood of the incumbent `incumbent` (Rothberg 2007, *An evolutionary
+/// algorithm for polishing mixed integer programming solutions*): a share `share` of the integer
+/// columns, drawn at random by `seed`, is fixed at the incumbent's values, and one row requires
+/// the objective to beat the incumbent's by `improve`. Unlike RINS it needs no LP point that
+/// agrees with the incumbent, so it still has columns to fix where the LP point sits far from
+/// every integer point, as on a model whose bound is at the optimum from the root and whose
+/// incumbent is not; each seed draws a different neighbourhood of the same incumbent.
+#[must_use]
+pub fn mutation(
+    model: &Model,
+    incumbent: &[f64],
+    share: f64,
+    seed: u64,
+    improve: f64,
+) -> Neighbourhood {
+    let mut free: Vec<usize> = (0..model.num_cols())
+        .filter(|&j| model.is_integer(j) && model.col_lower[j] < model.col_upper[j])
+        .collect();
+    let integers = (0..model.num_cols())
+        .filter(|&j| model.is_integer(j))
+        .count();
+    // Fixed at the model's own bounds already, an integer column counts as fixed.
+    let pinned = integers - free.len();
+    let want = ((share * integers as f64).round() as usize)
+        .saturating_sub(pinned)
+        .min(free.len());
+    // A partial Fisher–Yates shuffle: the first `want` entries are a uniform draw.
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    for k in 0..want {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let pick = k + (state % (free.len() - k) as u64) as usize;
+        free.swap(k, pick);
+    }
+    let mut sub = model.clone();
+    for &j in &free[..want] {
+        let v = incumbent[j]
+            .round()
+            .clamp(model.col_lower[j], model.col_upper[j]);
+        sub.col_lower[j] = v;
+        sub.col_upper[j] = v;
+    }
+    let fixed = pinned + want;
+    let sub = with_objective_row(model, &sub, objective_of(model, incumbent), improve);
+    Neighbourhood {
+        sub,
+        fixed,
+        agreed: fixed,
+        integers,
+    }
+}
+
 /// The **proximity** sub-model around the incumbent `incumbent` (Fischetti & Monaci 2014,
 /// *Proximity search for 0-1 mixed-integer convex programming*): every row and bound of `model`,
 /// the improvement row RINS appends (the objective must beat the incumbent's by `improve`), and
@@ -512,6 +565,45 @@ mod tests {
     use super::*;
     use crate::lp::VarType;
     use crate::model::ModelBuilder;
+
+    /// Mutation over ten binaries and one continuous column: the share fixes five integer
+    /// columns, each at the incumbent's value, the continuous one stays free, the improvement row
+    /// is appended, and two seeds draw two different neighbourhoods.
+    #[test]
+    fn mutation_fixes_a_random_share_at_the_incumbent() {
+        let mut b = ModelBuilder::new();
+        let v: Vec<_> = (0..10)
+            .map(|j| b.add_var(format!("x{j}"), 1.0 + j as f64, 0.0, 1.0))
+            .collect();
+        let y = b.add_var("y", 1.0, 0.0, 5.0);
+        let mut row: Vec<_> = v.iter().map(|&x| (x, 1.0)).collect();
+        row.push((y, 1.0));
+        b.add_constraint("cover", &row, 3.0, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 10];
+        lp.col_type.push(VarType::Continuous);
+        let incumbent: Vec<f64> = (0..10)
+            .map(|j| f64::from(u8::from(j % 3 == 0)))
+            .chain([0.0])
+            .collect();
+        let fixed_at = |nb: &Neighbourhood| -> Vec<usize> {
+            (0..10)
+                .filter(|&j| nb.sub.col_lower[j] == nb.sub.col_upper[j])
+                .collect()
+        };
+        let one = mutation(&lp, &incumbent, 0.5, 1, 0.5);
+        assert_eq!(one.fixed, 5);
+        assert_eq!(one.integers, 10);
+        assert_eq!(one.sub.num_rows(), lp.num_rows() + 1, "the improvement row");
+        let cols = fixed_at(&one);
+        assert_eq!(cols.len(), 5);
+        for &j in &cols {
+            assert_eq!(one.sub.col_lower[j], incumbent[j], "x{j} at the incumbent");
+        }
+        assert_eq!((one.sub.col_lower[10], one.sub.col_upper[10]), (0.0, 5.0));
+        let other = mutation(&lp, &incumbent, 0.5, 2, 0.5);
+        assert_ne!(fixed_at(&other), cols, "another seed, another draw");
+    }
 
     /// A spent solve leaves the sub-MIP no time, never a negative budget.
     #[test]

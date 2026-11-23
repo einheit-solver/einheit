@@ -897,6 +897,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.sub_mip_found={}", sol.sub_mip_found);
         println!("stats.crossover_runs={}", sol.crossover_runs);
         println!("stats.crossover_found={}", sol.crossover_found);
+        println!("stats.mutation_runs={}", sol.mutation_runs);
+        println!("stats.mutation_found={}", sol.mutation_found);
         println!("stats.proximity_runs={}", sol.proximity_runs);
         println!("stats.proximity_found={}", sol.proximity_found);
         println!("stats.fra_stop={}", sol.fra_stop);

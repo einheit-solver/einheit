@@ -2338,6 +2338,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "On the heuristics worker, after a job that found no better point, search the \
+               incumbent's neighbourhood with a random share of its integer columns fixed.",
+        default: Some(|o| on_off(o.mutation)),
+        key: Some("mip.heuristics.mutation.enabled"),
+        fields: &[field!(mutation)],
+        apply: |p, v| {
+            p.opts.mutation = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--proximity",
         value: ON_OFF,
         group: Group::Heuristics,
