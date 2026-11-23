@@ -881,6 +881,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     later.restarts += 1;
     later.restart_fixed += fixed as u64;
     carry_first_race(&mut later, &sol);
+    keep_the_first_bound(&mut later, &sol);
     later.symmetry.orbitopes_dropped += dropped;
     later
 }
@@ -1276,6 +1277,22 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
             later.trusted.push(name.clone());
         }
     }
+}
+
+/// A restarted search that stopped before it had a bound of its own (a limit during its root)
+/// reports the bound of the search before it. The restarted model holds every point better
+/// than the incumbent, so the first search's bound still bounds the original model, and the
+/// result keeps a finite gap where it had one.
+fn keep_the_first_bound(later: &mut Solution, first: &Solution) {
+    if matches!(later.status, Status::Optimal | Status::Infeasible)
+        || later.gap.is_finite()
+        || !first.gap.is_finite()
+        || later.objective.is_nan()
+    {
+        return;
+    }
+    later.dual_bound = first.dual_bound;
+    later.gap = (later.objective - first.dual_bound).abs() / later.objective.abs().max(1.0);
 }
 
 /// A search of `orig` with indicators `sides`, whose racers search `searched`: `orig` with the
@@ -10981,6 +10998,42 @@ mod tests {
                 ..first.symmetry
             }
         );
+    }
+
+    /// A restarted search stopped by a limit before its root gave a bound reports the first
+    /// search's bound and a finite gap, not the incumbent as its bound with an infinite gap.
+    /// Before the fix, a memory limit read during a restarted root reported no gap
+    /// (`full_memory_stops_the_search_with_memlimit_and_a_sound_bound`, four racers).
+    #[test]
+    fn a_restarted_search_stopped_without_a_bound_keeps_the_first_bound() {
+        let lp = binary_knapsack();
+        let solution = || {
+            finish(
+                Shared::new(&lp, None, &Options::default(), -1.0, 1, MemoryWatch::none()),
+                Outcome::at_root(Status::Unknown, f64::NAN),
+            )
+        };
+        let mut first = solution();
+        first.status = Status::MemLimit;
+        first.objective = 10.0;
+        first.dual_bound = 12.0;
+        first.gap = 2.0 / 10.0;
+        let mut later = solution();
+        later.status = Status::MemLimit;
+        later.objective = 11.0;
+        later.dual_bound = 11.0;
+        later.gap = f64::INFINITY;
+        keep_the_first_bound(&mut later, &first);
+        assert_eq!(later.dual_bound, 12.0);
+        assert!((later.gap - 1.0 / 11.0).abs() < 1e-12, "{}", later.gap);
+        // A restarted search with a bound of its own keeps it.
+        let mut own = solution();
+        own.status = Status::TimeLimit;
+        own.objective = 11.0;
+        own.dual_bound = 11.5;
+        own.gap = 0.5 / 11.0;
+        keep_the_first_bound(&mut own, &first);
+        assert_eq!(own.dual_bound, 11.5);
     }
 
     /// The first search's heuristics, level-2 imports and plugin contributors are the solve's
