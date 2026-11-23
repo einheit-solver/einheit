@@ -9,9 +9,16 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Model, Sense, VarType};
+use std::sync::{Arc, Mutex};
+
+use einheit::lp::{Model, Observer, SearchEvent, Sense, VarType};
 use einheit::mip;
 use einheit::model::ModelBuilder;
+
+/// The most nodes two racers solve after the first incumbent before they stop on a gap it closed:
+/// each finishes the node in hand and reads the gap at its next loop top, with room for a racer
+/// that a slow runner leaves mid-node.
+const AFTER_THE_FIRST_INCUMBENT: u64 = 8;
 
 /// A correlated multi-dimensional 0-1 knapsack from a fixed-seed LCG: `n` binaries, `m` capacity
 /// rows at half the row weight, each profit the first row's weight plus 10. Correlation makes the
@@ -253,35 +260,72 @@ fn a_gap_stop_under_racing_is_within_the_gap() {
     }
 }
 
+/// The node count when the first incumbent landed, as the search's observer hook reports it.
+#[derive(Default)]
+struct FirstIncumbent(Mutex<Option<u64>>);
+
+impl Observer for FirstIncumbent {
+    fn on_incumbent(&self, e: &SearchEvent) {
+        self.0.lock().unwrap().get_or_insert(e.nodes);
+    }
+}
+
 #[test]
 fn a_racing_gap_stop_reads_the_gap_when_the_incumbent_moves() {
     // A gap limit wide enough that the first incumbent closes it, and no heuristic to find one
     // before the tree: the stop must fire at the first loop top after the tree's first incumbent.
     // Reading the gap only every 64 of a racer's own nodes, it waited until one racer had solved
     // 64, however early the incumbent arrived; on a model whose nodes are slow that is never.
+    //
+    // What is pinned is the nodes the race solves after that incumbent, not its total: how many
+    // nodes the two racers solve before a dive reaches the first leaf depends on how the threads
+    // are scheduled, and on a slow runner both can dive side by side past 64 together. After the
+    // incumbent each racer finishes at most the node in hand before it reads the gap.
     let lp = knapsack(35, 1, 1);
     for run in 0..5 {
+        let first = Arc::new(FirstIncumbent::default());
+        let mut opts = mip::Options {
+            mip_gap: 0.5,
+            // No point before the tree: the first incumbent is a leaf the racers reach.
+            fix_propagate: false,
+            // The pump off too: on by default, it would supply a root point.
+            pumps: vec![],
+            // And every other root heuristic: without the queue they run before the tree, and
+            // the root point they find ends the search before a racer branches. Feasibility
+            // jump's point depends on how long it may run, so on a slow runner the tree found the
+            // first point instead, and the test read a different search.
+            feasibility_jump: false,
+            tempering: false,
+            dive: false,
+            feasible_rounding: false,
+            sub_mip: false,
+            closed_root: false,
+            heuristic_queue: false,
+            root_cuts: false,
+            ..opts(2)
+        };
+        opts.callbacks.add_observer(first.clone());
         let sol = mip::solve(
             &lp,
-            &mip::Options {
-                mip_gap: 0.5,
-                // No point before the tree: the first incumbent is a leaf the racers reach.
-                fix_propagate: false,
-                // The pump off too: on by default, it would supply a root point.
-                pumps: vec![],
-                heuristic_queue: false,
-                root_cuts: false,
-                ..opts(2)
-            }
-            .with_brancher(mip::BranchingRule::most_fractional()),
+            &opts.with_brancher(mip::BranchingRule::most_fractional()),
         );
         assert_eq!(sol.status, mip::Status::GapLimit, "run {run}");
         assert!(sol.gap <= 0.5 + 1e-12);
         assert_verifies(&lp, &sol.x, sol.objective);
-        assert!(
-            sol.nodes < 64,
-            "run {run}: the gap closed with the first incumbent but the race solved {} nodes",
+        let at = first
+            .0
+            .lock()
+            .unwrap()
+            .expect("the tree found an incumbent");
+        let after = sol.nodes - at;
+        eprintln!(
+            "run {run}: first incumbent at node {at}, {} nodes in all",
             sol.nodes
+        );
+        assert!(
+            after <= AFTER_THE_FIRST_INCUMBENT,
+            "run {run}: the gap closed with the first incumbent at node {at} but the race solved \
+             {after} more"
         );
     }
 }
