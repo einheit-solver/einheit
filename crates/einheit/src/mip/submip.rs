@@ -460,6 +460,22 @@ pub fn mutation(
     seed: u64,
     improve: f64,
 ) -> Neighbourhood {
+    mutation_about(model, incumbent, share, seed, improve, None)
+}
+
+/// [`mutation`] around `incumbent`, a point that need not be the incumbent itself, with the row
+/// asking the objective to beat `z` (the incumbent's objective without `model`'s constant) when
+/// given, as [`rins_about`] does: a restarted search mutates the incumbent it carries, which its
+/// own fixings may exclude. `None` reads `z` off `incumbent`.
+#[must_use]
+pub fn mutation_about(
+    model: &Model,
+    incumbent: &[f64],
+    share: f64,
+    seed: u64,
+    improve: f64,
+    z: Option<f64>,
+) -> Neighbourhood {
     let mut free: Vec<usize> = (0..model.num_cols())
         .filter(|&j| model.is_integer(j) && model.col_lower[j] < model.col_upper[j])
         .collect();
@@ -489,7 +505,12 @@ pub fn mutation(
         sub.col_upper[j] = v;
     }
     let fixed = pinned + want;
-    let sub = with_objective_row(model, &sub, objective_of(model, incumbent), improve);
+    let sub = with_objective_row(
+        model,
+        &sub,
+        z.unwrap_or_else(|| objective_of(model, incumbent)),
+        improve,
+    );
     Neighbourhood {
         sub,
         fixed,

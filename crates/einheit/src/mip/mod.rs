@@ -849,6 +849,11 @@ pub struct Options {
     /// (ADR 0276, the mutation neighbourhood is on by default: it narrows the primal gap on the
     /// seats the search caps on).
     pub mutation: bool,
+    /// With [`mutation`](Self::mutation), a restarted search that has installed no incumbent of
+    /// its own mutates the one it carries ([`restart_reference`](Self::restart_reference)), as
+    /// its RINS centres on it. Off, the mutation waits for the restarted search's first
+    /// incumbent. Default **off** until the MILP gate decides.
+    pub mutation_carried: bool,
     /// **The neighbourhood rotation** of the heuristics worker's node jobs: each job searches one
     /// neighbourhood, chosen by the worker's record of each neighbourhood's success — every other job
     /// RINS while RINS succeeds about as often as the others, and otherwise the best upper
@@ -1384,6 +1389,7 @@ impl Default for Options {
             tempering_params: tempering::TemperingParams::default(),
             crossover: true,
             mutation: true,
+            mutation_carried: false,
             lns_rotate: false,
             proximity: false,
             feasible_rounding: false,

@@ -2383,6 +2383,20 @@ pub static FLAGS: &[Flag] = &[
         name: "",
         value: ON_OFF,
         group: Group::Heuristics,
+        help: "A restarted search that has no incumbent of its own yet mutates the incumbent it \
+               carries.",
+        default: Some(|o| on_off(o.mutation_carried)),
+        key: Some("mip.heuristics.mutation.carried"),
+        fields: &[field!(mutation_carried)],
+        apply: |p, v| {
+            p.opts.mutation_carried = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
         help: "Each node job of the heuristics worker searches one neighbourhood, chosen by its \
                success so far: RINS on every other job while it succeeds, else the best of RINS, \
                the mutation of the incumbent and crossover.",

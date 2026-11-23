@@ -6817,19 +6817,29 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if !self.on_job || self.shared.halted() {
             return;
         }
-        let Some(centre) = self.rins_centre() else {
-            return;
-        };
         let budget = submip::time_budget(self.remaining(), self.opts.sub_mip_time_share);
         if budget < submip::MIN_TIME {
             return;
         }
         let model = self.heur_relax();
         let int_tol = self.opts.int_tol;
-        let improve = submip::improvement(model, &centre, int_tol);
+        // Around the search's own incumbent; in a restarted search that has installed none yet,
+        // around the incumbent it carries ([`Options::mutation_carried`]).
+        let (centre, z) = match self.rins_centre() {
+            Some(centre) => (centre, None),
+            None if self.opts.mutation_carried => match self.carried_centre(model) {
+                Some((centre, z)) => (centre, Some(z)),
+                None => return,
+            },
+            None => return,
+        };
+        let improve = match z {
+            Some(z) => submip::improvement_over(model, &centre, z, int_tol),
+            None => submip::improvement(model, &centre, int_tol),
+        };
         self.mutations += 1;
         let seed = self.mutations ^ ((self.me as u64) << 32);
-        let nb = submip::mutation(model, &centre, submip::MAX_FIXED_SHARE, seed, improve);
+        let nb = submip::mutation_about(model, &centre, submip::MAX_FIXED_SHARE, seed, improve, z);
         let sub_opts = Options {
             time_limit: Some(budget),
             node_limit: Some(submip::NODE_BUDGET),
@@ -10049,6 +10059,55 @@ mod tests {
             racer.stats.local_mip_runs, 1,
             "the new incumbent's search ran before the queue was read"
         );
+    }
+
+    /// A restarted search that has installed no incumbent of its own mutates the one it carries
+    /// with [`Options::mutation_carried`], and not without it: from the empty knapsack carried as
+    /// the reference, the free columns take an item.
+    #[test]
+    fn a_restarted_search_mutates_the_incumbent_it_carries() {
+        let mut b = ModelBuilder::new();
+        b.sense(Sense::Maximize);
+        let v: Vec<_> = (0..10)
+            .map(|j| b.add_var(format!("x{j}"), 1.0 + j as f64, 0.0, 1.0))
+            .collect();
+        let row: Vec<_> = v.iter().map(|&x| (x, 1.0)).collect();
+        b.add_constraint("cap", &row, f64::NEG_INFINITY, 4.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 10];
+        for carried in [false, true] {
+            let opts = Options {
+                racers: 2,
+                mutation: true,
+                mutation_carried: carried,
+                ..Options::default()
+            };
+            let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none())
+                .with_heur_queue(true, HeurTime::Thread)
+                .with_reference(Some(vec![0.0; 10]));
+            let mut quiet = Silent;
+            let mut racer = Racer::new(&lp, &opts, &shared, 1, MostFractional, &mut quiet);
+            // The incumbent carried from the search before the restart: no search point yet.
+            assert!(shared.offer(
+                Incumbent {
+                    x: vec![0.0; 10],
+                    objective: 0.0,
+                },
+                false
+            ));
+            racer.on_job = true;
+            racer.maybe_mutation();
+            assert_eq!(
+                racer.stats.mutation_runs,
+                u64::from(carried),
+                "carried {carried}"
+            );
+            assert_eq!(
+                racer.stats.mutation_found,
+                u64::from(carried),
+                "carried {carried}"
+            );
+        }
     }
 
     /// Mutation on the worker searches the incumbent's neighbourhood with most integer columns
