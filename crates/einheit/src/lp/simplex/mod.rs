@@ -2192,6 +2192,7 @@ impl<'a> Solver<'a> {
                 lu_work_base,
                 work_cap: u64::MAX,
                 round_iter_cap: u64::MAX,
+                pricing_tol_factor: 1.0,
                 stall_since_commit: 0,
                 max_stall_since_commit: 0,
                 deadline: opts
@@ -2542,6 +2543,7 @@ impl<'a> Solver<'a> {
                 recompute_perturbations: 0,
                 strip_rounds: 0,
                 strip_flips: 0,
+                exact_cleanup_pivots: 0,
                 stale_after_repair: 0,
                 strip_reshifts: 0,
                 d_predates_strip: false,

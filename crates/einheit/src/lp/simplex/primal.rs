@@ -646,7 +646,8 @@ impl<'a> Solver<'a> {
                 }
                 // judged at the per-variable tolerance (`dual_tol`), expressed by scaling
                 // the reduced cost up by `tol / dual_tol[k]` — the same read the final check takes.
-                let d = self.reduced_cost(k, cost, y) * (tol / self.core.dual_tol[k]);
+                let d = self.reduced_cost(k, cost, y)
+                    * (tol / (self.core.dual_tol[k] * self.core.pricing_tol_factor));
                 let dir = match at {
                     NonbasicAt::Lower if d < -tol => 1.0,
                     NonbasicAt::Upper if d > tol => -1.0,
@@ -677,8 +678,8 @@ impl<'a> Solver<'a> {
                     self.primal.status_view[k] = None;
                 }
                 VarStatus::Nonbasic(at) => {
-                    self.primal.reduced_buf[k] =
-                        self.reduced_cost(k, cost, y) * (tol / self.core.dual_tol[k]);
+                    self.primal.reduced_buf[k] = self.reduced_cost(k, cost, y)
+                        * (tol / (self.core.dual_tol[k] * self.core.pricing_tol_factor));
                     self.primal.status_view[k] = Some(at.into());
                 }
                 VarStatus::Basic => self.primal.status_view[k] = None,

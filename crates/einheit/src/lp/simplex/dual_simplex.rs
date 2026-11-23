@@ -587,6 +587,9 @@ pub(super) struct DualSimplex {
     pub(super) strip_rounds: u64,
     pub(super) strip_flips: u64,
     pub(super) strip_reshifts: u64,
+    /// Pivots the exact final cleanup of the cost-shift path took
+    /// (`Solution::exact_cleanup_pivots`).
+    pub(super) exact_cleanup_pivots: u64,
     /// Pivot choices the loop dropped because the cross-check's rebuild repaired the basis under
     /// them (`Solution::dual_choices_dropped_after_repair`).
     pub(super) stale_after_repair: u64,

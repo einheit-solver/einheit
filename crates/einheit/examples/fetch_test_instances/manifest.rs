@@ -179,6 +179,24 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         transform: Transform::GunzipEmps,
         used_by: "dual_infeasibility_repair_gate.rs, optimal_point_audit_gate.rs",
     },
+    // Wrong signs below the tolerance on many boxed columns: the dual's optimum read 4.4e-6 above
+    // the true one on delf000 until the exact final cleanup priced them out.
+    InstanceSpec {
+        name: "delf000",
+        dest: "meszaros/misc/delf000.mps",
+        url: "https://old.sztaki.hu/~meszaros/public_ftp/lptestset/misc/delf000.gz",
+        sha256: "7c5834da88dadf39c621873a63ca5940decda5cf0bd72ce14b5a65eaa16d711e",
+        transform: Transform::GunzipEmps,
+        used_by: "exact_cleanup_gate.rs (the_delf_models_reach_their_optimum_on_both_phase_1_paths)",
+    },
+    InstanceSpec {
+        name: "delf002",
+        dest: "meszaros/misc/delf002.mps",
+        url: "https://old.sztaki.hu/~meszaros/public_ftp/lptestset/misc/delf002.gz",
+        sha256: "07b4fcd916cc8bcb9f6ae2311cb8a33b07145301d280c6739a35d4a4fef53536",
+        transform: Transform::GunzipEmps,
+        used_by: "exact_cleanup_gate.rs (the_delf_models_reach_their_optimum_on_both_phase_1_paths)",
+    },
     // The infeasible 3000-doubleton chain whose exact decimal cancellation presolve once read
     // as a coefficient (a false Optimal). Small and deterministic: a sub-second solve.
     InstanceSpec {

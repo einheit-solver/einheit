@@ -13,6 +13,17 @@
 use super::*;
 use crate::lp::unchecked::IndexUnchecked;
 
+/// The objective share the exact final cleanup is owed at: a relative 1e-9, a thousand times
+/// below the 1e-6 at which two runs' optima are told apart.
+const EXACT_CLEANUP_GAIN: f64 = 1e-9;
+
+/// The exact final cleanup prices at this share of each column's tolerance: a millionth, so a
+/// reduced cost of `1e-13` on a unit column still enters, and round-off below it does not.
+pub(super) const EXACT_CLEANUP_TOL_FACTOR: f64 = 1e-6;
+
+/// The most pivots the exact final cleanup may take before the ordinary cleanup re-reads the point.
+const EXACT_CLEANUP_PIVOTS: u64 = 1_000;
+
 impl<'a> Solver<'a> {
     /// Drive the solve and package the result in the model's original sense.
     pub(super) fn run(mut self) -> Solution {
@@ -154,7 +165,15 @@ impl<'a> Solver<'a> {
                     // `phase1_bound_flip` may conclude on the synthetic subproblem (unbounded ⇒ a free
                     // var stays dual-infeasible at true costs ⇒ primal unbounded; iteration limit; or a
                     // singular mid-solve). A conclusive status stands; on a dual-feasible handoff it runs
-                    // the true-bounds phase-2 spine itself and returns its status.
+                    // the true-bounds phase-2 spine itself and returns its status. Its optimum is
+                    // read once more for the objective error the tolerance lets through, as the
+                    // cost-shift path's cleanup is (`exact_cleanup`).
+                    let status =
+                        if status == Status::Optimal && self.cleanup_leaves_objective_error() {
+                            self.exact_cleanup()
+                        } else {
+                            status
+                        };
                     return self.finish(status);
                 }
             }
@@ -225,7 +244,10 @@ impl<'a> Solver<'a> {
                 }
                 self.progress_phase(Some(ProgressPhase::Cleanup));
                 let snap = self.phase_snap();
-                let status = self.phase2();
+                let mut status = self.phase2();
+                if status == Status::Optimal && self.cleanup_leaves_objective_error() {
+                    status = self.exact_cleanup();
+                }
                 self.core.phases.primal2 = self.phase_delta(snap);
                 #[cfg(feature = "iter-profile")]
                 if std::env::var_os("EINHEIT_ITER_TRACE").is_some() {
@@ -388,6 +410,7 @@ impl<'a> Solver<'a> {
             dense_solve_seeded_solves: 0,
             dual_strip_rounds: 0,
             dual_strip_flips: 0,
+            exact_cleanup_pivots: 0,
             dual_choices_dropped_after_repair: 0,
             dual_strip_reshifts: 0,
             dual_phase1_stale_entries: 0,
@@ -596,6 +619,7 @@ impl<'a> Solver<'a> {
             dense_solve_seeded_solves: self.core.basis_fact.dense_solve_seeded_solves(),
             dual_strip_rounds: self.dual.strip_rounds,
             dual_strip_flips: self.dual.strip_flips,
+            exact_cleanup_pivots: self.dual.exact_cleanup_pivots,
             dual_choices_dropped_after_repair: self.dual.stale_after_repair,
             dual_strip_reshifts: self.dual.strip_reshifts,
             dual_phase1_stale_entries: self.dual.phase1_stale_entries,
@@ -1623,6 +1647,62 @@ impl<'a> Solver<'a> {
     }
 
     /// Package the structural solution and objective in the model's original sense.
+    /// Whether the primal cleanup left an objective error worth an exact pass: the wrong-signed
+    /// reduced costs below the tolerance on columns with a finite range, each times that range,
+    /// add up to more than [`EXACT_CLEANUP_GAIN`] of the objective. The tolerance bounds each
+    /// reduced cost, not their sum: Mészáros `delf002` ended the cost-shift path with seven such
+    /// columns, the largest 8.4e-8, worth 1.8e-5 of objective, 1.4e-6 relative above its optimum.
+    pub(super) fn cleanup_leaves_objective_error(&self) -> bool {
+        let y = self.core.btran(&self.core.cost.clone());
+        let mut gain = 0.0f64;
+        for k in 0..self.core.ntot {
+            let VarStatus::Nonbasic(at) = self.core.status[k] else {
+                continue;
+            };
+            let (lo, hi) = (self.core.lo[k], self.core.hi[k]);
+            if lo == hi || !lo.is_finite() || !hi.is_finite() {
+                continue;
+            }
+            let d = self.reduced_cost(k, &self.core.cost, &y);
+            let wrong = match at {
+                NonbasicAt::Lower => -d,
+                NonbasicAt::Upper => d,
+                NonbasicAt::Zero => d.abs(),
+            };
+            if wrong > 0.0 {
+                gain += wrong * (hi - lo);
+            }
+        }
+        let objective: f64 = self
+            .core
+            .cost
+            .iter()
+            .zip(&self.core.x)
+            .map(|(c, x)| c * x)
+            .sum();
+        gain > EXACT_CLEANUP_GAIN * objective.abs().max(1.0)
+    }
+
+    /// The exact final cleanup: the primal phase 2 once more, pricing at
+    /// [`EXACT_CLEANUP_TOL_FACTOR`] of each column's tolerance, within [`EXACT_CLEANUP_PIVOTS`]
+    /// pivots, then the ordinary cleanup to re-read the result at the tolerance. Primal pivots keep
+    /// the point feasible and never raise the objective, so a pass the cap cuts short still leaves
+    /// a point at least as good; only a caller's limit spent meanwhile ends the solve on it.
+    fn exact_cleanup(&mut self) -> Status {
+        let started = self.core.iters;
+        let saved_cap = self.core.round_iter_cap;
+        self.core.round_iter_cap = self.core.iters.saturating_add(EXACT_CLEANUP_PIVOTS);
+        self.core.pricing_tol_factor = EXACT_CLEANUP_TOL_FACTOR;
+        let exact = self.phase2();
+        self.core.pricing_tol_factor = 1.0;
+        self.core.round_iter_cap = saved_cap;
+        self.dual.exact_cleanup_pivots += self.core.iters - started;
+        match exact {
+            Status::Optimal | Status::IterationLimit if !self.hit_resource_limit() => self.phase2(),
+            other => other,
+        }
+    }
+
     pub(super) fn finish(mut self, status: Status) -> Solution {
         self.finish_solution(status)
     }
@@ -2133,6 +2213,7 @@ impl<'a> Solver<'a> {
                     dense_solve_seeded_solves: self.core.basis_fact.dense_solve_seeded_solves(),
                     dual_strip_rounds: self.dual.strip_rounds,
                     dual_strip_flips: self.dual.strip_flips,
+                    exact_cleanup_pivots: self.dual.exact_cleanup_pivots,
                     dual_choices_dropped_after_repair: self.dual.stale_after_repair,
                     dual_strip_reshifts: self.dual.strip_reshifts,
                     dual_phase1_stale_entries: self.dual.phase1_stale_entries,
@@ -2345,6 +2426,7 @@ impl<'a> Solver<'a> {
                     dense_solve_seeded_solves: self.core.basis_fact.dense_solve_seeded_solves(),
                     dual_strip_rounds: self.dual.strip_rounds,
                     dual_strip_flips: self.dual.strip_flips,
+                    exact_cleanup_pivots: self.dual.exact_cleanup_pivots,
                     dual_choices_dropped_after_repair: self.dual.stale_after_repair,
                     dual_strip_reshifts: self.dual.strip_reshifts,
                     dual_phase1_stale_entries: self.dual.phase1_stale_entries,

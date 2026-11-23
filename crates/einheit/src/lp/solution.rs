@@ -784,6 +784,11 @@ pub struct Solution {
     pub dual_strip_rounds: u64,
     pub dual_strip_flips: u64,
     pub dual_strip_reshifts: u64,
+    /// **Pivots of the exact final cleanup** on the cost-shift path: after the primal cleanup,
+    /// wrong-signed reduced costs below the tolerance on columns with a finite range still added up
+    /// to more than a relative 1e-9 of the objective, so the cleanup ran once more pricing at a
+    /// millionth of the tolerance. Zero when the pass did not run. Diagnostics only.
+    pub exact_cleanup_pivots: u64,
     /// **Dual pivot choices dropped after a repair**: the alpha cross-check rebuilt the
     /// factorization, the rebuild was singular and repaired, and the loop chose its leaving row
     /// and entering column again on the repaired basis instead of pivoting on the old choice.
@@ -1499,6 +1504,7 @@ impl Solution {
             dense_solve_seeded_solves: 0,
             dual_strip_rounds: 0,
             dual_strip_flips: 0,
+            exact_cleanup_pivots: 0,
             dual_choices_dropped_after_repair: 0,
             dual_strip_reshifts: 0,
             dual_phase1_stale_entries: 0,

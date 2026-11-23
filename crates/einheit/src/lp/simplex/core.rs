@@ -318,6 +318,10 @@ pub(super) struct SimplexCore<'a> {
     /// work. `u64::MAX` on every other solve. Unlike `max_iters` it is the race's own cut: a
     /// solve paused here resumes in place.
     pub(super) round_iter_cap: u64,
+    /// The primal pricing's tolerance as a share of each column's own (`dual_tol`): `1.0` but in
+    /// the exact final cleanup of the cost-shift path, which prices at
+    /// [`EXACT_CLEANUP_TOL_FACTOR`](super::driver::EXACT_CLEANUP_TOL_FACTOR) of it.
+    pub(super) pricing_tol_factor: f64,
     /// **stall budget.** Consecutive dual pivot ATTEMPTS that committed nothing — incremented
     /// once per attempt, reset to 0 on every commit. A healthy loop resets it constantly; a stalling
     /// one grows it monotonically, which is the discriminator every commit-keyed sensor misses.

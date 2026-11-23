@@ -93,6 +93,7 @@ mod dualize_route_gate;
 mod eta_budget_override_gate;
 mod eta_drift_rebuild_gate;
 mod eta_work_clock_gate;
+mod exact_cleanup_gate;
 mod expand_ratio_test_gate;
 mod factorize_documented_defaults_pin;
 mod farkas_certificate_gate;

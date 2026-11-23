@@ -1928,6 +1928,7 @@ pub(crate) fn run(
         // strip applied. Zero on the bound-flip carry and under lp.simplex.method.dual.phase1.costshift.strip = false.
         println!("stats.dual_strip_rounds={}", sol.dual_strip_rounds);
         println!("stats.dual_strip_flips={}", sol.dual_strip_flips);
+        println!("stats.exact_cleanup_pivots={}", sol.exact_cleanup_pivots);
         println!(
             "stats.dual_choices_dropped_after_repair={}",
             sol.dual_choices_dropped_after_repair
