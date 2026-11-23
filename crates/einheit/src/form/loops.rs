@@ -43,6 +43,7 @@ use crate::form::problem::{Problem, ProblemError, bound_or_gap as bind_or_report
 use crate::form::select::{Pick, Selection, ref_spec};
 
 use super::engine::{Engine, Outcome, Point, Relaxation, Stopped, with_rows};
+use super::in_tree::{self, Check, Tally};
 use super::runnable_specs;
 use crate::Status;
 
@@ -163,7 +164,7 @@ impl Solution {
 pub(crate) struct Settings {
     /// Whether strengthening cuts run (lazy cuts always do: they complete a formulation).
     pub(crate) cuts: bool,
-    /// Rounds each cut loop may take.
+    /// Rounds the root cut loop and the column loop may take; the lazy cuts run inside the search.
     pub(crate) rounds: usize,
     /// Seconds each einheit solve may take.
     pub(crate) time_limit: Option<f64>,
@@ -445,20 +446,52 @@ impl CutLoop {
                 rows.extend(found);
             }
         }
-        let mut result = engine.solve(&with_rows(flat, &rows), fix)?;
-        let lazy: Vec<&(String, Arc<dyn Separator>)> = self.lazy.iter().collect();
-        for _ in 0..rounds {
-            if result.outcome != Outcome::Optimal || lazy.is_empty() {
-                break;
-            }
-            let found = self.cuts(&lazy, model, bound, flat, &result, rows.len(), notes)?;
-            if found.is_empty() {
-                break;
-            }
-            rows.extend(found);
-            result = engine.solve(&with_rows(flat, &rows), fix)?;
+        // The lazy separators run inside the search, as its lazy-constraint checks: every point
+        // it would install is checked, and the rows they write join the search, so one search
+        // proves the optimum of the completed formulation.
+        let tally = Arc::new(Tally::default());
+        let checks = self.lazy_checks(model, bound, flat, &tally)?;
+        let lazy = in_tree::lazy_checks(checks).map_err(SolveError::Algorithm)?;
+        let result = engine.solve_with(&with_rows(flat, &rows), fix, lazy);
+        if let Some(failure) = tally.failure() {
+            return Err(SolveError::Algorithm(failure));
         }
-        Ok((result, rows.len()))
+        Ok((result?, rows.len() + tally.added()))
+    }
+
+    /// The search's lazy-constraint checks for this loop's lazy separators, over `flat`'s
+    /// columns, counting into `tally`.
+    ///
+    /// # Errors
+    /// When a lazy separator's port is given an expression, which has no column to check.
+    fn lazy_checks(
+        &self,
+        model: &Model,
+        bound: &Bound,
+        flat: &FlatModel,
+        tally: &Arc<Tally>,
+    ) -> Result<Vec<Check>, SolveError> {
+        let mut checks = Vec::new();
+        for (instance, separator) in &self.lazy {
+            let Some(attach) = attach_of(bound, instance) else {
+                continue;
+            };
+            let columns = port_columns(model, attach, flat).map_err(|port| {
+                SolveError::Bind(BindError::TypeMismatch(format!(
+                    "{instance}: the lazy cuts of {} read port {port}, which is given an \
+                     expression; give it a variable instead",
+                    separator.id()
+                )))
+            })?;
+            checks.push(Check::new(
+                model.node(attach).text("struct").unwrap_or("").to_owned(),
+                inputs_of(bound, instance),
+                columns,
+                Arc::clone(separator),
+                Arc::clone(tally),
+            ));
+        }
+        Ok(checks)
     }
 
     /// The violated cuts at `result`, their rows numbered on from `start`.

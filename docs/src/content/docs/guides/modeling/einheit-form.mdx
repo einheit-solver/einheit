@@ -57,7 +57,7 @@ sol = einheit.solve(p, time_limit=60)
 
 | Solver | Solves | Settings |
 | --- | --- | --- |
-| `einheit.mip` (the default) | the model by branch and bound, with the cut loops, or the column loop when a formulation generates its columns | `cuts` (default `True`), `rounds` (default 50), `time_limit` |
+| `einheit.mip` (the default) | the model by branch and bound, with the cut loops, or the column loop when a formulation generates its columns | `cuts` (default `True`), `rounds` (rounds of the root cut loop and of the column loop, default 50), `time_limit` |
 | `einheit.lp` | the linear relaxation: integrality is dropped, and no formulation that states an indicator is picked | `time_limit` |
 
 - A setting the solver does not read raises `TypeMismatchError` when you bind.

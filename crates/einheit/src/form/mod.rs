@@ -40,6 +40,7 @@
 //! ```
 
 mod engine;
+mod in_tree;
 mod loops;
 mod modeling;
 mod verify;

@@ -8,7 +8,10 @@ use std::path::Path;
 use einheit::Status;
 use einheit::form::algorithms::Registry;
 use einheit::form::bind::{Input, ParamData, SetData};
-use einheit::form::{self, Binding, Data, Elem, Entry, Model, StructureOptions, solve_structure};
+use einheit::form::{
+    self, Binding, Data, Elem, Entry, Model, SolverRequest, StructureOptions, Value,
+    solve_structure,
+};
 use einheit_plugin_sdk::form::{FormItems, Oracle, OracleRequest, OracleResponse, OracleStatus};
 use einheit_plugin_sdk::{Error, Plugin};
 
@@ -173,6 +176,33 @@ fn a_dfj_tour_solves_with_its_lazy_cuts() {
         solution.cuts > 0,
         "the degree rows alone end in two 2-cycles"
     );
+}
+
+/// The lazy cuts run inside the search, so they complete the formulation however few rounds the
+/// root cut loop may take. With the lazy cuts in an outer loop bounded by `rounds`, `rounds = 0`
+/// ran none of them and returned the degree rows' optimum, two 2-cycles, as the tour.
+#[test]
+fn lazy_cuts_complete_a_tour_whatever_the_rounds() {
+    for rounds in [0, 1, 50] {
+        let (model, input) = fixture("circuit-subtours");
+        let binding = Binding {
+            select: HashMap::from([("tour".to_owned(), "dfj".to_owned())]),
+            solver: SolverRequest::new("einheit.mip").set("rounds", Value::Int(rounds)),
+            ..Binding::default()
+        };
+        let problem = form::bind(model, input, binding).expect("binds");
+        let solution = form::solve(&problem, &einheit::Options::default()).expect("solves");
+        assert_eq!(solution.status, Status::Optimal, "rounds {rounds}");
+        assert!(
+            (solution.objective.expect("a point") - 22.0).abs() < 1e-9,
+            "rounds {rounds}: {:?}",
+            solution.objective
+        );
+        assert!(
+            solution.cuts > 0,
+            "rounds {rounds}: the search's checks added the subtour rows"
+        );
+    }
 }
 
 #[test]

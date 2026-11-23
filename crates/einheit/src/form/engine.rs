@@ -175,10 +175,29 @@ impl Engine {
     /// # Errors
     /// [`Stopped`] when einheit stops short of a proof, or the model does not build.
     pub fn solve(&self, flat: &FlatModel, fix: &[(u32, f64)]) -> Result<Point, Stopped> {
+        self.solve_with(flat, fix, Vec::new())
+    }
+
+    /// Solve `flat` to integrality with the columns `fix` names pinned, every point the search
+    /// would install checked by `lazy` first: the rows they write join the search, so its optimum
+    /// is the optimum of the model the checks complete.
+    ///
+    /// # Errors
+    /// [`Stopped`] when einheit stops short of a proof, or the model does not build.
+    pub(crate) fn solve_with(
+        &self,
+        flat: &FlatModel,
+        fix: &[(u32, f64)],
+        lazy: Vec<mip::Lazy>,
+    ) -> Result<Point, Stopped> {
         let model = pinned(flat, fix)
             .to_model("model")
             .map_err(|e| Stopped::unknown(e.to_string()))?;
-        let solution = mip::solve_model(&model, &mip_options(self.time_limit));
+        let options = mip::Options {
+            lazy,
+            ..mip_options(self.time_limit)
+        };
+        let solution = mip::solve_model(&model, &options);
         Ok(match solution.status {
             mip::Status::Optimal => Point {
                 outcome: Outcome::Optimal,

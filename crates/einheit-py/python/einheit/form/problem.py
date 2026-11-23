@@ -16,8 +16,8 @@ only where einheit runs that algorithm in a loop. The solvers are einheit's own:
 
 * ``einheit.mip`` (the default) runs branch and bound with the cut loops, or the column loop when a
   pick generates its columns. Settings: ``cuts`` (strengthening cuts, default ``True``; lazy cuts
-  always run, since they complete a formulation), ``rounds`` (per loop, default 50) and
-  ``time_limit`` (seconds per einheit solve).
+  always run, inside the search, since they complete a formulation), ``rounds`` (rounds of the
+  root cut loop and of the column loop, default 50) and ``time_limit`` (seconds per einheit solve).
 * ``einheit.lp`` solves the flat model's linear relaxation, with no indicator formulation
   eligible. Setting: ``time_limit``.
 
