@@ -213,6 +213,9 @@ default rule.
 | `restart_late` | `mip.restart.late=always\|flat\|never` | <B k="carry">Always</B> | When the restart may fire once the tree has run longer than its root took. |
 | `restart_min_reduction` | `mip.restart.min_reduction=F` | <B k="carry">0</B> | The share of free integer columns a restart must remove for the search to restart again. |
 | `restart_reference` | `mip.restart.reference=true\|false` | <B k="carry">true</B> | A restarted search keeps the incumbent as a point of its own model, for its neighbourhood heuristics. |
+| `restart_rcf_until_stable` | `mip.restart.rcf_until_stable=true\|false` | <B k="off">false</B> | Repeat the restart's reduced-cost fixing until it fixes nothing new, solving the root LP again over each round's bounds. |
+| `restart_point_missing` | `mip.restart.point_missing=true\|false` | <B k="carry">true</B> | Restart where the bound leaves only the objective value next below the incumbent, so that only a point at that value is missing. |
+| `restart_same_incumbent` | `mip.restart.same_incumbent=true\|false` | <B k="carry">true</B> | A restarted search may restart again before it finds a better incumbent than the one it started from. |
 | `max_restarts` | — | <B k="carry">8</B> | Restarts per search at most. |
 | `node_handle` | `mip.lp.node.handle=true\|false` | <B k="carry">true</B> | Solve node LPs on one persistent warm-start handle per racer. |
 | `lp` | `mip.lp.node.dse_per_row_below=M` sets `lp.dse_reopt_per_row_below`; `mip.lp.node.primal_ratio_test=standard\|harris` sets `lp.primal_ratio_test` | <B k="carry">dual simplex, presolve off</B> | The node LPs' options. The search forces the dual simplex and no presolve. |

@@ -554,6 +554,9 @@ pub(crate) struct Shared<'a> {
     /// are still read at every better incumbent, for the proof they give when they leave no
     /// point.
     restart_spent: bool,
+    /// The key of the incumbent this search started from, when a restart started it; `inf`
+    /// otherwise ([`Options::restart_same_incumbent`]).
+    seed_key: f64,
     /// The incumbents the search point replaced, newest last, at most [`POOL`]: the solution pool
     /// crossover draws from ([`Self::solutions`]). Written only when the incumbent improves.
     solutions: Mutex<Vec<Arc<Vec<f64>>>>,
@@ -780,6 +783,7 @@ impl<'a> Shared<'a> {
             reference: None,
             root_time: OnceLock::new(),
             restart_spent: false,
+            seed_key: f64::INFINITY,
             solutions: Mutex::new(Vec::new()),
             search_installs: AtomicU64::new(0),
             live: LiveRows::default(),
@@ -1081,6 +1085,19 @@ impl<'a> Shared<'a> {
     /// Whether the chain of restarts on root fixings has ended for this solve.
     pub(crate) fn restart_spent(&self) -> bool {
         self.restart_spent
+    }
+
+    /// The same state for a search a restart started from an incumbent of key `key`
+    /// ([`Self::found_since_restart`]).
+    pub(crate) fn with_seed_key(mut self, key: f64) -> Self {
+        self.seed_key = key;
+        self
+    }
+
+    /// Whether this search holds an incumbent better than the one a restart started it from;
+    /// `true` for a search no restart started.
+    pub(crate) fn found_since_restart(&self) -> bool {
+        self.incumbent_key() < self.seed_key
     }
 
     /// Record what this search's root took, unless the search carries the first root's.

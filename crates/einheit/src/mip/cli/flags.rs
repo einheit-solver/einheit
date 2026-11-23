@@ -1969,6 +1969,34 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Search,
+        help: "Restart where the bound leaves only the lattice value next below the incumbent, \
+               so that only a point at that value is missing.",
+        default: Some(|o| on_off(o.restart_point_missing)),
+        key: Some("mip.restart.point_missing"),
+        fields: &[field!(restart_point_missing)],
+        apply: |p, v| {
+            p.opts.restart_point_missing = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Search,
+        help: "A restarted search may restart again before it finds an incumbent better than the \
+               one it started from.",
+        default: Some(|o| on_off(o.restart_same_incumbent)),
+        key: Some("mip.restart.same_incumbent"),
+        fields: &[field!(restart_same_incumbent)],
+        apply: |p, v| {
+            p.opts.restart_same_incumbent = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--heur-queue",
         value: Value::Choice(&["beside", "before"]),
         group: Group::Heuristics,

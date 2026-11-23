@@ -702,6 +702,14 @@ pub struct Options {
     /// A degenerate root LP certifies only one of its dual solutions' fixings; the re-solve's
     /// solution certifies others ([`redcost`]). Default **off** until the MILP gate decides.
     pub restart_rcf_until_stable: bool,
+    /// Whether the root restart may fire where the search's bound leaves no lattice value
+    /// better than the incumbent but the one next below it, so that only a point at that value
+    /// is missing. Off, the search keeps its tree there. Read only on an objective with a
+    /// lattice. Default **on** until the MILP gate decides.
+    pub restart_point_missing: bool,
+    /// Whether a restarted search may restart again before it finds an incumbent better than
+    /// the one it started from. Default **on** until the MILP gate decides.
+    pub restart_same_incumbent: bool,
     /// Restarts per search at most ([`restart::MAX_RESTARTS`] by default).
     pub max_restarts: u32,
     /// Node-LP options. `driver` is forced to [`Driver::Dual`] and `presolve` to
@@ -1335,6 +1343,8 @@ impl Default for Options {
             restart_min_reduction: 0.0,
             restart_reference: true,
             restart_rcf_until_stable: false,
+            restart_point_missing: true,
+            restart_same_incumbent: true,
             max_restarts: restart::MAX_RESTARTS,
             lp: LpOptions {
                 driver: Driver::Dual,
@@ -1499,6 +1509,8 @@ impl std::fmt::Debug for Options {
             .field("restart_min_reduction", &self.restart_min_reduction)
             .field("restart_reference", &self.restart_reference)
             .field("restart_rcf_until_stable", &self.restart_rcf_until_stable)
+            .field("restart_point_missing", &self.restart_point_missing)
+            .field("restart_same_incumbent", &self.restart_same_incumbent)
             .field("max_restarts", &self.max_restarts)
             .field("lp", &self.lp)
             .field("callbacks", &self.callbacks)

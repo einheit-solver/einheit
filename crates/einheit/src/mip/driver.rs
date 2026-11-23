@@ -2078,6 +2078,10 @@ fn race_shared<Br: Brancher, R: Reporter>(
     .with_reference(reference)
     .with_root_time(root_time)
     .with_restart_spent(restart_spent)
+    .with_seed_key(
+        seed.as_ref()
+            .map_or(f64::INFINITY, |inc| dir * inc.objective),
+    )
     .with_heur_queue(queue, opts.heuristic_queue_time)
     .with_conflicts(conflicts)
     .within(outer);
@@ -6008,6 +6012,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if !self.cutoff_key.is_finite() {
             return None;
         }
+        // A restarted search restarts again only on a better incumbent than the one it started
+        // from ([`Options::restart_same_incumbent`]).
+        if !self.opts.restart_same_incumbent && !self.shared.found_since_restart() {
+            return None;
+        }
+        // Where the bound leaves only the lattice value next below the incumbent, the proof is
+        // done but for a point at that value, and a restart throws away the tree that is
+        // looking for it ([`Options::restart_point_missing`]).
+        if !self.opts.restart_point_missing && self.only_the_point_is_missing() {
+            return None;
+        }
         let relax = self.relax();
         let tol = self.tolerances();
         let mut cert = Certificate::new();
@@ -6063,6 +6078,27 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             model.col_upper[j] = hi;
         }
         Some(Restart::On(Box::new(model), fixed, false))
+    }
+
+    /// Whether the search's bound leaves no lattice value better than the incumbent but the one
+    /// next below it: the objective has a lattice ([`PruneRule::granularity`]), and the best of
+    /// the root's bound and the open nodes' lies above the value below that one. `false` without
+    /// a lattice.
+    fn only_the_point_is_missing(&self) -> bool {
+        let step = self.rule.granularity;
+        if step <= 0.0 {
+            return false;
+        }
+        let root = self.key(self.root.cut_bound);
+        let open = self.shared.open_bound(self.me, self.open_bound_key());
+        let bound = match (root.is_nan(), open.is_nan()) {
+            (false, false) => root.max(open),
+            (false, true) => root,
+            (true, false) => open,
+            (true, true) => return false,
+        };
+        let tol = 1e-6 * self.cutoff_key.abs().max(1.0);
+        bound.is_finite() && bound > self.cutoff_key - step + tol
     }
 
     /// Whether a restart on root fixings may fire now ([`restart::due`],

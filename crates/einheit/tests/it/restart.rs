@@ -1243,3 +1243,72 @@ fn a_restart_whose_fixing_repeats_until_stable_proves_the_enumerated_optimum() {
         "the repeated fixing never re-solved a knapsack's root"
     );
 }
+
+/// The two rules that keep a restart from firing ([`mip::Options::restart_point_missing`],
+/// [`mip::Options::restart_same_incumbent`]), both off: the search proves the enumerated
+/// optimum on 120 random pure-integer models at one racer and at three, and on twenty
+/// 40-item knapsacks keeps the optimum of the search without restarts while holding some of
+/// its restarts.
+#[test]
+fn the_restart_rules_keep_the_enumerated_optimum() {
+    let held = |lp: &Model, racers: usize| {
+        mip::solve(
+            lp,
+            &mip::Options {
+                racers,
+                restart_min_fixed_share: 1e-9,
+                restart_point_missing: false,
+                restart_same_incumbent: false,
+                node_limit: Some(50_000),
+                ..mip::Options::default()
+            }
+            .with_brancher(
+                mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+            ),
+        )
+    };
+    let mut rng = Lcg(3759);
+    for model in 0..120 {
+        let n = rng.int(3, 7) as usize;
+        let m = rng.int(2, 5) as usize;
+        let lp = integer_mip(&mut rng, n, m);
+        let want = enumerated_optimum(&lp);
+        for racers in [1, 3] {
+            let got = held(&lp, racers);
+            let what = format!("model {model}, {racers} racers");
+            match want {
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
+                Some(z) => {
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
+                    assert!(
+                        (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
+                        "{what}: {} against the enumerated {z}",
+                        got.objective
+                    );
+                }
+            }
+        }
+    }
+    let (mut on_restarts, mut off_restarts) = (0, 0);
+    for model in 0..20 {
+        let lp = knapsack(&mut rng, 40);
+        let base = run(&lp, 1, true, false);
+        let on = run(&lp, 1, true, true);
+        let off = held(&lp, 1);
+        assert_eq!(off.status, mip::Status::Optimal, "model {model}");
+        assert!(
+            (off.objective - base.objective).abs() <= 1e-6 * base.objective.abs().max(1.0),
+            "model {model}: {} with the rules, {} without restarts",
+            off.objective,
+            base.objective
+        );
+        on_restarts += on.restarts;
+        off_restarts += off.restarts;
+    }
+    // Non-vacuity: at one racer the rules hold some of the restarts the shipped trigger fires
+    // (14 without them, 9 with them when written).
+    assert!(
+        off_restarts < on_restarts,
+        "the rules held no restart: {off_restarts} with them, {on_restarts} without"
+    );
+}
