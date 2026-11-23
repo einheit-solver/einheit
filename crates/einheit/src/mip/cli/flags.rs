@@ -1738,6 +1738,21 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "After presolve, write in as rows the cliques of pairs of rows whose parts over the \
+               columns that are not binaries cancel: two big-M rows that order two continuous \
+               columns opposite ways give the row that lets at most one of their binaries be 1.",
+        default: Some(|o| on_off(o.clique_paired_rows)),
+        key: Some("mip.presolve.paired_cliques"),
+        fields: &[field!(clique_paired_rows)],
+        apply: |p, v| {
+            p.opts.clique_paired_rows = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--zero-half-cuts",
         value: ON_OFF,
         group: Group::Cuts,

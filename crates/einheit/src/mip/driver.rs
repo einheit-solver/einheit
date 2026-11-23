@@ -23,7 +23,7 @@ use crate::mip::brancher::{
     BranchDir, BranchHistory, Brancher, Branching, MostFractional, NodeView, ProbeHelpers,
     ProbeLedger, ProbeOutcome, Pseudocost,
 };
-use crate::mip::clique::CliqueTable;
+use crate::mip::clique::{self, CliqueTable};
 use crate::mip::conflict::{self, Analyzer, ConflictReport, Explainer, ModelRows, Proof};
 use crate::mip::cuts::root::{Round, Separation};
 use crate::mip::cuts::{self, RootCutParams, RootCutStops};
@@ -591,8 +591,22 @@ fn race_model<Br: Brancher, R: Reporter>(
     } else {
         Vec::new()
     };
-    let second = (!pairs.is_empty())
-        .then(|| presolve(&dual_agg::with_equations(&first.model, &pairs)))
+    // Cliques of pairs of rows whose parts over the other columns cancel, written in as rows
+    // ([`clique::paired_cliques`]): every node's relaxation then has them.
+    let cliques = if opts.clique_paired_rows && first.status != PresolveStatus::Infeasible {
+        clique::paired_cliques(&first.model)
+    } else {
+        Vec::new()
+    };
+    let second = (!pairs.is_empty() || !cliques.is_empty())
+        .then(|| {
+            let with_pairs = if pairs.is_empty() {
+                Cow::Borrowed(&first.model)
+            } else {
+                Cow::Owned(dual_agg::with_equations(&first.model, &pairs))
+            };
+            presolve(&clique::with_clique_rows(&with_pairs, &cliques))
+        })
         .filter(|p| p.status != PresolveStatus::Infeasible);
     let presolved = second.as_ref().unwrap_or(&first);
     let sizes = (
@@ -631,6 +645,7 @@ fn race_model<Br: Brancher, R: Reporter>(
         if !as_given {
             sol.presolved = Some(sizes);
             sol.dual_aggregated = if second.is_some() { pairs.len() } else { 0 };
+            sol.paired_clique_rows = if second.is_some() { cliques.len() } else { 0 };
         }
         return sol;
     };
@@ -3203,6 +3218,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         },
         strengthened: strengthen::Strengthened::default(),
         dual_aggregated: 0,
+        paired_clique_rows: 0,
         indicator_rejects: shared.indicator_rejects(),
         indicator_couplings: 0,
         contributors: credits.contributors.into_iter().collect(),

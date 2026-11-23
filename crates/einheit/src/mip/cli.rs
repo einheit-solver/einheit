@@ -463,6 +463,9 @@
 //! - `mip.presolve.dual_aggregation=true|false`: after presolve, set binaries that a dual argument lets follow a
 //!   switch equal to it, and presolve the equations away ([`Options::dual_aggregation`]). Default
 //!   `on`. `stats.dual_aggregated` counts them.
+//! - `mip.presolve.paired_cliques=true|false`: after presolve, write in as rows the cliques of pairs
+//!   of rows whose parts over the other columns cancel, and presolve again
+//!   ([`Options::clique_paired_rows`]). Default `off`. `stats.paired_clique_rows` counts them.
 //! - `mip.presolve.coefficient_strengthening=true|false`: before the search, shrink integer columns' coefficients
 //!   in one-sided rows to the row's excess ([`Options::coefficient_strengthening`]). Default `on`.
 //!   `stats.strengthened_coefficients` and `stats.strengthened_rows` report the pass.
@@ -1192,6 +1195,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.implied_aggregated={}", sol.implied_aggregated);
         println!("stats.implied_lifted={}", sol.implied_lifted);
         println!("stats.dual_aggregated={}", sol.dual_aggregated);
+        println!("stats.paired_clique_rows={}", sol.paired_clique_rows);
         // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP
         // binary (`fp.obj_bits`); the gate decodes base-10 first and only refines when it agrees.
         println!("fp.obj_bits={}", sol.objective.to_bits());

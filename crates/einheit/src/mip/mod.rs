@@ -1055,6 +1055,12 @@ pub struct Options {
     // protocol). [`Solution::root_cuts_clique`] counts the cuts, [`Solution::clique_table`]
     // describes the table.
     pub clique_cuts: bool,
+    /// After presolve, write in as rows the cliques of pairs of rows whose parts over the columns
+    /// that are not binaries cancel ([`clique::paired_cliques`]), and presolve again: a pair of
+    /// big-M rows that order two continuous columns opposite ways gives the row that lets at most
+    /// one of their two binaries be 1. Default **off** until the MILP gate decides.
+    /// [`Solution::paired_clique_rows`] counts the rows.
+    pub clique_paired_rows: bool,
     /// With [`root_cuts`](Self::root_cuts), also separate **zero-half cuts** from combinations of
     /// the relaxation's rows ([`cuts::zerohalf`]; Caprara & Fischetti 1996). Default **off**.
     /// [`Solution::root_cuts_zerohalf`] counts them.
@@ -1379,6 +1385,7 @@ impl Default for Options {
             indicator_big_m_rows: false,
             indicator_cuts: false,
             clique_cuts: false,
+            clique_paired_rows: false,
             zero_half_cuts: false,
             racers: cores::physical_cores(),
         }
@@ -1497,6 +1504,7 @@ impl std::fmt::Debug for Options {
             .field("heuristic_queue", &self.heuristic_queue)
             .field("heuristic_queue_time", &self.heuristic_queue_time)
             .field("clique_cuts", &self.clique_cuts)
+            .field("clique_paired_rows", &self.clique_paired_rows)
             .field("zero_half_cuts", &self.zero_half_cuts)
             .field("symmetry", &self.symmetry)
             .field("symmetry_orbitopes", &self.symmetry_orbitopes)
@@ -1911,6 +1919,10 @@ pub struct Solution {
     /// Binaries dual aggregation set equal to their switch before the search
     /// ([`Options::dual_aggregation`]).
     pub dual_aggregated: usize,
+    /// Rows written into the presolved model, one per clique of a pair of rows whose parts over
+    /// the columns that are not binaries cancel ([`Options::clique_paired_rows`]); zero without
+    /// the option, and when the search ran on the model as given.
+    pub paired_clique_rows: usize,
     /// Candidate incumbents that held on the searched model but broke an indicator
     /// ([`solve_model`]): proposed by a heuristic, which does not know the indicators, and never
     /// installed. Always zero on a model without indicators.

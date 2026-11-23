@@ -19,6 +19,22 @@
 //! gives `{x, ȳ}`. A conflict is claimed only when the weights exceed the slack by more than the
 //! row's feasibility tolerance, so no point a solver accepts as feasible violates a clique.
 //!
+//! **Cliques from pairs of rows.** Two row sides `Σ a·x ≤ b` and `Σ c·x ≤ d` whose parts over the
+//! columns that are not binaries cancel when the sides are scaled by positive weights `1/s` and
+//! `1/t` (`a_k/s = −c_k/t` on every such column, and none outside both) sum to a side over
+//! binaries alone, `Σ (a_j/s + c_j/t)·x_j ≤ b/s + d/t`, which holds wherever the two do. That side
+//! gives its cliques as a row's side does. A pair of big-M rows that orders two continuous
+//! columns one way when a binary is 1 and the other way when a second binary is 1,
+//! `M·x + u − v ≤ M − 1` and `M·y − u + v ≤ M − 1`, sums to `M·x + M·y ≤ 2M − 2`: the binaries
+//! conflict, which neither row shows alone, and which bound propagation does not find either,
+//! since fixing one binary leaves the other row's continuous columns their whole range. A part over
+//! a single column is left out: there fixing one binary moves that column's bound, and propagation
+//! finds the conflict, as probing does. Pairs are
+//! found by hashing each side's scaled part over the other columns against its negation; a part
+//! that many sides share pairs only its first [`PAIR_PARTNERS`] sides. [`paired_cliques`] lists
+//! them and [`with_clique_rows`] writes them into a model as rows, so every node's relaxation has
+//! them.
+//!
 //! **Conflicts from probing.** Pairs of literals probing proved conflicting
 //! ([`crate::mip::probing::probe_conflicts`]) join the row cliques as two-literal cliques before
 //! merging, so merging can extend a row's clique through them.
@@ -81,6 +97,12 @@ pub const MERGE_WORK: f64 = 100.0;
 
 /// The least work merging may spend, in clique entries visited.
 pub const MERGE_FLOOR: u64 = 10_000_000;
+
+/// Sides with one part over the columns that are not binaries that another side may pair with
+/// ([`paired_cliques`]): a part many sides share would otherwise pair
+/// quadratically. A bound on work, not a fitted number: the big-M orderings it is for pair each
+/// part once.
+pub const PAIR_PARTNERS: usize = 8;
 
 /// Literal `x_j` at `value`.
 #[inline]
@@ -440,43 +462,269 @@ fn row_cliques(lp: &Model, cap: usize) -> Flat {
                     side.push((literal(j, a > 0.0), a.abs()));
                 }
             }
-            if side.len() < 2 {
-                continue;
-            }
-            side.sort_unstable_by(|p, q| q.1.total_cmp(&p.1).then(p.0.cmp(&q.0)));
-            if side[0].1 + side[1].1 <= t {
-                continue; // no pair conflicts
-            }
-            // The heaviest literals: every pair among them conflicts while each adjacent pair
-            // does, since the list is sorted.
-            let mut k = 2;
-            while k < side.len() && side[k - 1].1 + side[k].1 > t {
-                k += 1;
-            }
-            if out.members.len() + k > cap {
+            if !side_cliques(&mut side, t, cap, &mut out, &mut clique) {
                 return out;
-            }
-            clique.clear();
-            clique.extend(side[..k].iter().map(|e| e.0));
-            out.push(&mut clique);
-            // Each lighter literal with the prefix of heavier ones it conflicts with. No two
-            // lighter literals conflict: their weights sum to at most `w_{k−1} + w_k ≤ t`.
-            for e in &side[k..] {
-                let p = side[..k].partition_point(|h| h.1 + e.1 > t);
-                if p == 0 {
-                    break; // lighter literals conflict with nothing either
-                }
-                if out.members.len() + p + 1 > cap {
-                    return out;
-                }
-                clique.clear();
-                clique.extend(side[..p].iter().map(|h| h.0));
-                clique.push(e.0);
-                out.push(&mut clique);
             }
         }
     }
     out
+}
+
+/// Append the cliques of one side to `out` (module docs): `side` holds its binaries as (literal,
+/// weight) and is sorted here, and two literals conflict when their weights exceed `t`. `false`
+/// when `out` reached `cap` entries.
+fn side_cliques(
+    side: &mut [(u32, f64)],
+    t: f64,
+    cap: usize,
+    out: &mut Flat,
+    clique: &mut Vec<u32>,
+) -> bool {
+    if side.len() < 2 {
+        return true;
+    }
+    side.sort_unstable_by(|p, q| q.1.total_cmp(&p.1).then(p.0.cmp(&q.0)));
+    if side[0].1 + side[1].1 <= t {
+        return true; // no pair conflicts
+    }
+    // The heaviest literals: every pair among them conflicts while each adjacent pair does, since
+    // the list is sorted.
+    let mut k = 2;
+    while k < side.len() && side[k - 1].1 + side[k].1 > t {
+        k += 1;
+    }
+    if out.members.len() + k > cap {
+        return false;
+    }
+    clique.clear();
+    clique.extend(side[..k].iter().map(|e| e.0));
+    out.push(clique);
+    // Each lighter literal with the prefix of heavier ones it conflicts with. No two lighter
+    // literals conflict: their weights sum to at most `w_{k−1} + w_k ≤ t`.
+    for e in &side[k..] {
+        let p = side[..k].partition_point(|h| h.1 + e.1 > t);
+        if p == 0 {
+            break; // lighter literals conflict with nothing either
+        }
+        if out.members.len() + p + 1 > cap {
+            return false;
+        }
+        clique.clear();
+        clique.extend(side[..p].iter().map(|h| h.0));
+        clique.push(e.0);
+        out.push(clique);
+    }
+    true
+}
+
+/// The cliques that pairs of `lp`'s row sides whose parts over the columns that are not binaries
+/// cancel give (module docs), merged with the rows' own cliques: each clique of the merged table
+/// that holds a pair's conflict, a list of literals over class representatives.
+#[must_use]
+pub fn paired_cliques(lp: &Model) -> Vec<Vec<u32>> {
+    let cap = ((ENTRY_SHARE * lp.nnz() as f64) as usize)
+        .max(ENTRY_FLOOR)
+        .min(u32::MAX as usize - 1);
+    let mut out = Flat::new();
+    paired_row_cliques(lp, cap, &mut out);
+    // The pairs' conflicts as edges, merged with the rows' own cliques: one merged clique holding
+    // an edge is a stronger row than the edge, and many edges share one.
+    let mut edges: Vec<(u32, u32)> = Vec::new();
+    for c in 0..out.len() {
+        let members = out.get(c);
+        if members.len() > PAIR_PARTNERS {
+            continue; // a long summed side: its pairs would outnumber the rows they come from
+        }
+        for (k, &u) in members.iter().enumerate() {
+            for &v in &members[k + 1..] {
+                edges.push((u, v));
+            }
+        }
+    }
+    if edges.is_empty() {
+        return Vec::new();
+    }
+    let table = CliqueTable::with_conflicts(lp, true, &edges);
+    let mut kept = vec![false; table.len()];
+    for &(u, v) in &edges {
+        let (ru, rv) = (table.representative(u), table.representative(v));
+        if ru == rv {
+            continue;
+        }
+        if let Some(&c) = table
+            .cliques_of(ru)
+            .iter()
+            .find(|&&c| table.clique(c as usize).binary_search(&rv).is_ok())
+        {
+            kept[c as usize] = true;
+        }
+    }
+    (0..table.len())
+        .filter(|&c| kept[c])
+        .map(|c| table.clique(c).to_vec())
+        .collect()
+}
+
+/// `lp` with one row appended per clique: `Σ_{x_j ∈ C} x_j − Σ_{x̄_k ∈ C} x_k ≤ 1 − |{x̄_k ∈ C}|`.
+/// Every clique holds at every integer-feasible point of `lp`, so the rows cut off none, and a
+/// solution of the result is a solution of `lp` over the same columns.
+#[must_use]
+pub fn with_clique_rows(lp: &Model, cliques: &[Vec<u32>]) -> Model {
+    let n = lp.num_cols();
+    let m = lp.num_rows();
+    let mut per_col: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+    for (t, c) in cliques.iter().enumerate() {
+        for &l in c {
+            per_col[column(l)].push((m + t, if is_positive(l) { 1.0 } else { -1.0 }));
+        }
+    }
+    let extra: usize = cliques.iter().map(Vec::len).sum();
+    let mut out = lp.clone();
+    out.col_ptr = vec![0; n + 1];
+    out.row_idx = Vec::with_capacity(lp.row_idx.len() + extra);
+    out.val = Vec::with_capacity(lp.val.len() + extra);
+    for (j, more) in per_col.iter().enumerate() {
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            out.row_idx.push(lp.row_idx[k]);
+            out.val.push(lp.val[k]);
+        }
+        for &(i, v) in more {
+            out.row_idx.push(i);
+            out.val.push(v);
+        }
+        out.col_ptr[j + 1] = out.row_idx.len();
+    }
+    for (t, c) in cliques.iter().enumerate() {
+        let negatives = c.iter().filter(|&&l| !is_positive(l)).count();
+        out.row_lower.push(f64::NEG_INFINITY);
+        out.row_upper.push(1.0 - negatives as f64);
+        if !lp.row_names.is_empty() {
+            out.row_names.push(format!("paired_clique_{t}"));
+        }
+    }
+    out
+}
+
+/// One row side read as `Σ a·x ≤ b`, split for pairing ([`paired_row_cliques`]).
+struct PairSide {
+    /// Its binaries' terms, by column ascending, scaled by `1/s`.
+    binaries: Vec<(usize, f64)>,
+    /// `b/s`.
+    rhs: f64,
+    /// The magnitude of its scaled terms over the bounds, for the rounding allowance.
+    mag: f64,
+}
+
+/// Append to `out` the cliques of every pair of row sides whose parts over the columns that are
+/// not binaries cancel (module docs), within `cap` entries.
+fn paired_row_cliques(lp: &Model, cap: usize, out: &mut Flat) {
+    use std::collections::HashMap;
+    let n = lp.num_cols();
+    let binary: Vec<bool> = (0..n).map(|j| is_binary(lp, j)).collect();
+    let rows = RowView::new(lp);
+    let mut sides: Vec<PairSide> = Vec::new();
+    // A scaled part over the other columns, as (column, coefficient bits), and its sides.
+    let mut by_part: HashMap<Vec<(u32, u64)>, Vec<u32>> = HashMap::new();
+    let mut other: Vec<(usize, f64)> = Vec::new();
+    let mut side: Vec<(u32, f64)> = Vec::new();
+    let mut clique: Vec<u32> = Vec::new();
+    let mut summed: Vec<(usize, f64)> = Vec::new();
+    for i in 0..rows.len() {
+        let (cols, vals) = rows.row(i);
+        if !cols.iter().any(|&j| binary[j]) || cols.iter().all(|&j| binary[j]) {
+            continue;
+        }
+        for (b, sign) in [(lp.row_upper[i], 1.0), (-lp.row_lower[i], -1.0)] {
+            if !b.is_finite() {
+                continue;
+            }
+            other.clear();
+            for (&j, &a) in cols.iter().zip(vals) {
+                if !binary[j] && a != 0.0 {
+                    other.push((j, sign * a));
+                }
+            }
+            if other.len() < 2 {
+                // A part over one column is a pair of bounds on it: fixing one side's binary
+                // moves that bound, and propagation then finds the conflict with the other side.
+                continue;
+            }
+            other.sort_unstable_by_key(|e| e.0);
+            let s = other[0].1.abs();
+            let key = |neg: bool| -> Vec<(u32, u64)> {
+                other
+                    .iter()
+                    .map(|&(j, a)| {
+                        let v = if neg { -a / s } else { a / s };
+                        // `0.0` and `-0.0` hash apart; neither occurs, since zeros are left out.
+                        (j as u32, v.to_bits())
+                    })
+                    .collect()
+            };
+            let mut binaries: Vec<(usize, f64)> = cols
+                .iter()
+                .zip(vals)
+                .filter(|&(&j, &a)| binary[j] && a != 0.0)
+                .map(|(&j, &a)| (j, sign * a / s))
+                .collect();
+            binaries.sort_unstable_by_key(|e| e.0);
+            let mag = cols
+                .iter()
+                .zip(vals)
+                .map(|(&j, &a)| {
+                    (a / s * lp.col_lower[j])
+                        .abs()
+                        .max((a / s * lp.col_upper[j]).abs())
+                })
+                .sum::<f64>();
+            let this = PairSide {
+                binaries,
+                rhs: b / s,
+                mag,
+            };
+            if let Some(partners) = by_part.get(&key(true)) {
+                for &p in partners {
+                    let q = &sides[p as usize];
+                    // The sum, over binaries alone: merge the two sorted term lists.
+                    summed.clear();
+                    let (mut x, mut y) = (0, 0);
+                    while x < this.binaries.len() || y < q.binaries.len() {
+                        let take_x = y == q.binaries.len()
+                            || (x < this.binaries.len() && this.binaries[x].0 <= q.binaries[y].0);
+                        let take_y = x == this.binaries.len()
+                            || (y < q.binaries.len() && q.binaries[y].0 <= this.binaries[x].0);
+                        let mut term = (usize::MAX, 0.0);
+                        if take_x {
+                            term = (this.binaries[x].0, this.binaries[x].1);
+                            x += 1;
+                        }
+                        if take_y {
+                            term = (q.binaries[y].0, term.1 + q.binaries[y].1);
+                            y += 1;
+                        }
+                        if term.1 != 0.0 {
+                            summed.push(term);
+                        }
+                    }
+                    let rhs = this.rhs + q.rhs;
+                    let least: f64 = summed.iter().map(|&(_, a)| a.min(0.0)).sum();
+                    let t =
+                        rhs - least + MARGIN * rhs.abs().max(1.0) + ROUNDING * (this.mag + q.mag);
+                    side.clear();
+                    side.extend(summed.iter().map(|&(j, a)| (literal(j, a > 0.0), a.abs())));
+                    if !side_cliques(&mut side, t, cap, out, &mut clique) {
+                        return;
+                    }
+                }
+            }
+            let at = sides.len() as u32;
+            sides.push(this);
+            let mine = by_part.entry(key(false)).or_default();
+            if mine.len() < PAIR_PARTNERS {
+                mine.push(at);
+            }
+        }
+    }
 }
 
 /// The class representative of every literal, from the pairs of literals the cliques `raw` prove
@@ -752,6 +1000,117 @@ mod tests {
 
     fn neg(j: usize) -> u32 {
         literal(j, false)
+    }
+
+    /// Binaries `x0, x1` and continuous `u, v ∈ [0, 38]` (columns 2 and 3), with `rows` over them.
+    fn ordering(rows: &[RowSpec<'_>]) -> Model {
+        let mut b = ModelBuilder::new();
+        let v: Vec<_> = (0..4)
+            .map(|j| b.add_var(format!("c{j}"), 0.0, 0.0, if j < 2 { 1.0 } else { 38.0 }))
+            .collect();
+        for (k, (terms, lo, hi)) in rows.iter().enumerate() {
+            let t: Vec<_> = terms.iter().map(|&(j, a)| (v[j], a)).collect();
+            b.add_constraint(format!("r{k}"), &t, *lo, *hi);
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Continuous,
+            VarType::Continuous,
+        ];
+        lp
+    }
+
+    /// Two big-M rows that order `u` and `v` opposite ways, `−39·x0 − u + v ≥ −38` (`x0 = 1`
+    /// forces `v ≥ u + 1`) and `−39·x1 + u − v ≥ −38` (`x1 = 1` forces `u ≥ v + 1`): neither row
+    /// alone conflicts `x0` with `x1`, and their sum `39·x0 + 39·x1 ≤ 76` does.
+    #[test]
+    fn a_pair_of_big_m_rows_that_order_two_columns_opposite_ways_conflicts_its_binaries() {
+        let lp = ordering(&[
+            (&[(0, -39.0), (2, -1.0), (3, 1.0)], -38.0, INF),
+            (&[(1, -39.0), (2, 1.0), (3, -1.0)], -38.0, INF),
+        ]);
+        assert!(CliqueTable::build(&lp, false).is_empty());
+        assert_eq!(paired_cliques(&lp), vec![vec![pos(0), pos(1)]]);
+        // Written into the model as a row, the table finds the clique among the rows' own.
+        let with = with_clique_rows(&lp, &paired_cliques(&lp));
+        assert_eq!(with.num_rows(), 3);
+        let t = CliqueTable::build(&with, false);
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert_eq!(t.clique(0), &[pos(0), pos(1)]);
+    }
+
+    /// A clique over a complement is written as its row: `{x0, x̄1}` reads `x0 − x1 ≤ 0`.
+    #[test]
+    fn a_clique_row_over_a_complement_moves_its_side() {
+        let lp = binaries(2, &[]);
+        let with = with_clique_rows(&lp, &[vec![pos(0), neg(1)]]);
+        assert_eq!(
+            (with.row_lower[0], with.row_upper[0]),
+            (f64::NEG_INFINITY, 0.0)
+        );
+        let t = CliqueTable::build(&with, false);
+        assert_eq!(t.clique(0), &[pos(0), neg(1)]);
+    }
+
+    /// A pair whose cancelling part is one column, `u − 39·x0 ≥ −38` (`x0 = 1` forces `u ≥ 1`) and
+    /// `−u − 39·x1 ≥ −39` (`x1 = 1` forces `u ≤ 0`), is left to propagation, which finds it.
+    #[test]
+    fn a_pair_over_one_continuous_column_is_left_to_propagation() {
+        let lp = ordering(&[
+            (&[(0, -39.0), (2, 1.0)], -38.0, INF),
+            (&[(1, -39.0), (2, -1.0)], -39.0, INF),
+        ]);
+        assert!(paired_cliques(&lp).is_empty());
+    }
+
+    /// The pair's conflict `{x0, x1}` merges with the rows `x0 + x2 ≤ 1` and `x1 + x2 ≤ 1` into one
+    /// clique, which is the one row written: binaries `x0, x1, x2`, continuous `u, v`.
+    #[test]
+    fn a_pair_conflict_is_written_as_the_merged_clique_that_holds_it() {
+        let mut b = ModelBuilder::new();
+        let x: Vec<_> = (0..3)
+            .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
+            .collect();
+        let u = b.add_var("u", 0.0, 0.0, 38.0);
+        let v = b.add_var("v", 0.0, 0.0, 38.0);
+        b.add_constraint("o0", &[(x[0], -39.0), (u, -1.0), (v, 1.0)], -38.0, INF);
+        b.add_constraint("o1", &[(x[1], -39.0), (u, 1.0), (v, -1.0)], -38.0, INF);
+        b.add_constraint("p0", &[(x[0], 1.0), (x[2], 1.0)], -INF, 1.0);
+        b.add_constraint("p1", &[(x[1], 1.0), (x[2], 1.0)], -INF, 1.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Continuous,
+            VarType::Continuous,
+        ];
+        assert_eq!(paired_cliques(&lp), vec![vec![pos(0), pos(1), pos(2)]]);
+    }
+
+    /// A pair whose continuous parts cancel only up to scale pairs too: the second row is the
+    /// first's mirror times 2. One whose parts do not cancel, or whose sum leaves room for both
+    /// binaries, gives nothing.
+    #[test]
+    fn only_a_pair_whose_parts_cancel_and_whose_sum_is_tight_conflicts() {
+        let scaled = ordering(&[
+            (&[(0, -39.0), (2, -1.0), (3, 1.0)], -38.0, INF),
+            (&[(1, -78.0), (2, 2.0), (3, -2.0)], -76.0, INF),
+        ]);
+        assert_eq!(paired_cliques(&scaled).len(), 1);
+        let uncancelled = ordering(&[
+            (&[(0, -39.0), (2, -1.0), (3, 1.0)], -38.0, INF),
+            (&[(1, -39.0), (2, 1.0), (3, -2.0)], -38.0, INF),
+        ]);
+        assert!(paired_cliques(&uncancelled).is_empty());
+        // With a right-hand side of 80 both binaries fit: the sum is 39·x0 + 39·x1 ≤ 160.
+        let loose = ordering(&[
+            (&[(0, -39.0), (2, -1.0), (3, 1.0)], -80.0, INF),
+            (&[(1, -39.0), (2, 1.0), (3, -1.0)], -80.0, INF),
+        ]);
+        assert!(paired_cliques(&loose).is_empty());
     }
 
     /// The triangle `x0 + x1 ≤ 1`, `x0 + x2 ≤ 1`, `x1 + x2 ≤ 1` merges into one clique, and the
