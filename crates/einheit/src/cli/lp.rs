@@ -973,6 +973,8 @@ pub(crate) struct PresolveFlags {
     pub(crate) parallel_rows: Option<bool>,
     pub(crate) dup_cols: Option<bool>,
     pub(crate) absorb_slack: Option<bool>,
+    /// `lp.simplex.presolve.propagation`: `Some(true)` is `fixpoint`, `Some(false)` is `once`.
+    pub(crate) propagation_fixpoint: Option<bool>,
     /// The dominated-column rule (`lp.simplex.presolve.dominated_cols = "on" | "off"`). Chained
     /// only when passed.
     // The dominated-column rule (`lp.simplex.presolve.dominated_cols = "on" | "off"`; `off` is the pre-flip
@@ -1086,6 +1088,11 @@ impl PresolveFlags {
         // zero-cost singleton-column absorption: same chain-on-Some contract.
         let presolver = match self.absorb_slack {
             Some(on) => presolver.absorb_slack_cols(on),
+            None => presolver,
+        };
+        // bound propagation to a fixpoint: same chain-on-Some contract.
+        let presolver = match self.propagation_fixpoint {
+            Some(on) => presolver.propagation_fixpoint(on),
             None => presolver,
         };
         // the dominated-column rule: same chain-on-Some contract.

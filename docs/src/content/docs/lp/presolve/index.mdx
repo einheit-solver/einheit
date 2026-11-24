@@ -72,7 +72,7 @@ Presolve runs an outer fixpoint over these rules until nothing more fires:
 - **Empty and singleton rows** — folded into column bounds.
 - **Forcing and dominated rows** — a row whose activity bounds force every variable to one end.
 - **Fixed columns** — removed and substituted into the right-hand sides.
-- **Bound propagation** — tighten column bounds from row activity bounds.
+- **Bound propagation** — tighten column bounds from row activity bounds. By default each pass sweeps the rows once, in the order the model lists them, so a bound one row tightens reaches an earlier row only on a later pass. `lp.simplex.presolve.propagation = "fixpoint"` repeats the sweep within the pass while the last sweep fixed a column, which makes the result depend less on row order.
 - **Doubleton equality substitution** — a 2-nonzero equality row eliminates one variable.
 - **Aggregator / free-column substitution** — the same for longer equality rows and implied-free
   columns.

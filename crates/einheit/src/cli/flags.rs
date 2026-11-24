@@ -1273,6 +1273,19 @@ pub(crate) static FLAGS: &[Flag] = &[
         presolve_flags.absorb_slack,
         crate::lp::presolve::DefaultPresolve::shipped().absorb_slack_cols
     ),
+    choice_shipped!(
+        "presolve-propagation",
+        Some("lp.simplex.presolve.propagation"),
+        group::PRESOLVE,
+        "Bound propagation in each presolve pass: one sweep over the rows, or sweeps until none \
+         tightens a bound",
+        presolve_flags.propagation_fixpoint,
+        crate::lp::presolve::DefaultPresolve::shipped().propagation_fixpoint,
+        [
+            "once" => Some(false),
+            "fixpoint" => Some(true),
+        ]
+    ),
     on_off_shipped!(
         "presolve-dominated-cols",
         Some("lp.simplex.presolve.dominated_cols"),

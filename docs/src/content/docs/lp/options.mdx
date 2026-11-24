@@ -182,6 +182,7 @@ explicit setting beats that in both directions, and a pin on the knob a route *d
 | `drain_cursor` | `lp.simplex.presolve.drain = "cursor" \| "rescan"` | <B k="carry">cursor</B> | Resume the substitution drain at the last substituted row instead of rescanning from row 0. |
 | `revert_multi_sub` | `lp.simplex.presolve.aggregator.revert_sub = "multi" \| "single"` | <B k="carry">multi</B> | Let the gate's revert arm inherit the multi-substitution drain instead of one substitution per pass. |
 | `parallel_rows` | `lp.simplex.presolve.parallel_rows = "on" \| "off"` | <B k="carry">on</B> | Merge rows with identical support and proportional coefficients by bound intersection, not just equality pairs. |
+| `propagation_fixpoint` | `lp.simplex.presolve.propagation = "once" \| "fixpoint"` | <B k="carry">once</B> | Sweep the rows for bound propagation once per pass, or repeat it while a sweep fixes a column (at most 32 sweeps a pass). |
 | `implied_width_bar` | `lp.simplex.presolve.implied.width_bar = W` | <B k="off">None</B> | Suppress materialising a propagation-derived bound that would leave a box wider than `W` on a previously one-sided column. |
 
 [Full detail →](/lp/presolve/) · [Fill](/lp/presolve/fill/) · [Aggregator](/lp/presolve/aggregator/) · [Footprint](/lp/presolve/footprint/)

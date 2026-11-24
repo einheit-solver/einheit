@@ -896,6 +896,15 @@ pub struct DefaultPresolve {
     pub(crate) dup_cols: bool,
     /// Absorb zero-cost singleton columns into their row's bounds. Default `false`.
     pub(crate) absorb_slack_cols: bool,
+    /// **Bound propagation to a fixpoint** within each pass: repeat the row sweep while the last
+    /// sweep closed a column's box, up to
+    /// [`PROPAGATION_SWEEP_CAP`] sweeps. `false` (one sweep a pass) in every constructor, the
+    /// shipped preset included.
+    // One Gauss-Seidel sweep visits rows in index order, so a bound tightened by a later row
+    // reaches an earlier row only on the next pass, and only if another rule keeps the outer loop
+    // going: the reduced model then depends on the order the rows are written in. A fixpoint
+    // sweep removes the part of that dependence propagation causes.
+    pub(crate) propagation_fixpoint: bool,
     /// **dominated columns** (`fix_dominated_columns`, private): fix a column whose reduced cost
     /// cannot change sign over the implied row-dual box at the bound that sign favours. `false` in
     /// `default()` / the presets; `true` in [`shipped()`](Self::shipped).
@@ -1214,6 +1223,16 @@ impl DefaultPresolve {
     pub(crate) fn pins_duals_every_pass(&self) -> bool {
         self.dual_pin_all_passes
     }
+
+    /// How many row sweeps of bound propagation one pass may take: one, or up to
+    /// [`PROPAGATION_SWEEP_CAP`] while a sweep closes a box.
+    pub(crate) fn propagation_sweeps(&self) -> u32 {
+        if self.propagation_fixpoint {
+            PROPAGATION_SWEEP_CAP
+        } else {
+            1
+        }
+    }
 }
 
 impl DefaultPresolve {
@@ -1236,6 +1255,7 @@ impl DefaultPresolve {
             parallel_rows: false,
             dup_cols: false,
             absorb_slack_cols: true,
+            propagation_fixpoint: false,
             dominated_cols: false,
             dominated_pairs: false,
             free_singleton: false,
@@ -1277,6 +1297,7 @@ impl DefaultPresolve {
             parallel_rows: false,
             dup_cols: false,
             absorb_slack_cols: true,
+            propagation_fixpoint: false,
             dominated_cols: false,
             dominated_pairs: false,
             free_singleton: false,
@@ -1394,6 +1415,14 @@ impl DefaultPresolve {
     #[must_use]
     pub fn absorb_slack_cols(mut self, on: bool) -> Self {
         self.absorb_slack_cols = on;
+        self
+    }
+
+    /// Propagate bounds to a fixpoint within each pass (builder). `false` by default: one sweep.
+    /// See the field.
+    #[must_use]
+    pub fn propagation_fixpoint(mut self, on: bool) -> Self {
+        self.propagation_fixpoint = on;
         self
     }
 
@@ -1684,6 +1713,7 @@ impl DefaultPresolve {
                 dup_cols,
                 self.dominated_pairs,
                 self.absorb_slack_cols,
+                self.propagation_sweeps(),
                 dominated_cols,
                 self.free_singleton,
                 self.implied_layer,
@@ -1720,6 +1750,7 @@ impl DefaultPresolve {
             dup_cols,
             self.dominated_pairs,
             self.absorb_slack_cols,
+            self.propagation_sweeps(),
             dominated_cols,
             self.free_singleton,
             self.implied_layer,
@@ -1766,6 +1797,7 @@ impl DefaultPresolve {
             dup_cols,
             self.dominated_pairs,
             self.absorb_slack_cols,
+            self.propagation_sweeps(),
             dominated_cols,
             self.free_singleton,
             self.implied_layer,
@@ -1783,6 +1815,12 @@ impl DefaultPresolve {
 
 /// Column whose box is narrower than this is treated as fixed.
 const FIX_TOL: f64 = 1e-9;
+
+/// The most row sweeps bound propagation takes in one pass under
+/// [`DefaultPresolve::propagation_fixpoint`]. A guard, not a tuned value: a sweep runs only after
+/// one that closed a box, and each column's box closes at most once, so the loop ends on its own. On the multicommodity-flow model where the order dependence was
+/// found, every pass stopped within six sweeps.
+const PROPAGATION_SWEEP_CAP: u32 = 32;
 /// **Primal-feasibility tolerance for presolve's INFEASIBILITY conclusions.**
 ///
 /// Presolve must never be **stricter than the simplex it feeds**. `Options::feasibility_tol` ships
@@ -2611,6 +2649,8 @@ fn run_default(
     pair_rule: bool,
     // Absorb zero-cost singleton columns into their row's bounds.
     absorb_slack_cols: bool,
+    // Row sweeps of bound propagation a pass may take while one still tightens: 1 is one sweep.
+    propagation_sweeps: u32,
     // the dominated-column rule.
     dominated_cols: bool,
     free_singleton: bool,
@@ -2640,6 +2680,7 @@ fn run_default(
                 dup_cols,
                 pair_rule,
                 absorb_slack_cols,
+                propagation_sweeps,
                 dominated_cols,
                 free_singleton,
                 implied_layer,
@@ -2704,6 +2745,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     pair_rule: bool,
     // Absorb zero-cost singleton columns into their row's bounds.
     absorb_slack_cols: bool,
+    // Row sweeps of bound propagation a pass may take while one still tightens: 1 is one sweep.
+    propagation_sweeps: u32,
     // the dominated-column rule.
     dominated_cols: bool,
     free_singleton: bool,
@@ -3033,7 +3076,31 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         // (c) Tighten bounds by constraint propagation.
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
-        let _pb = propagate_bounds::<LAYER>(&mut w, implied_width_bar, &mut sweep_entries);
+        let mut structural = false;
+        let mut _pb = propagate_bounds::<LAYER>(
+            &mut w,
+            implied_width_bar,
+            &mut sweep_entries,
+            &mut structural,
+        );
+        // Another sweep runs while the last one closed a box: only a closure enables a reduction
+        // (the fixed-column rule), and narrowing alone can creep on for many sweeps. An
+        // infeasibility ends it at once and is read below.
+        let mut sweeps = 1;
+        while _pb == BoundChange::Tightened && structural && sweeps < propagation_sweeps {
+            structural = false;
+            _pb = propagate_bounds::<LAYER>(
+                &mut w,
+                implied_width_bar,
+                &mut sweep_entries,
+                &mut structural,
+            );
+            sweeps += 1;
+        }
+        #[cfg(feature = "presolve-profile")]
+        if std::env::var_os("EINHEIT_PRESOLVE_TRACE").is_some() {
+            eprintln!("presolve.propagation pass={passes} sweeps={sweeps}");
+        }
         #[cfg(feature = "presolve-profile")]
         pprof::add("c-propagate", _t.elapsed());
         // Under the layer the pin gets a second turn AFTER propagation: the certified-redundant
@@ -3870,10 +3937,19 @@ impl RowActivity {
     }
 }
 
+/// Whether a tightening from `before` to `after` closed the column's box, so the fixed-column rule
+/// can remove it. Only a closure earns another sweep: a narrower finite box enables nothing on its
+/// own and can creep on for many sweeps, and a newly finite side costs reductions that read an
+/// infinite one (a dual pin needs it, an implied-free test reads it as redundant).
+fn is_structural(before: (f64, f64), after: (f64, f64)) -> bool {
+    after.1 - after.0 <= FIX_TOL && before.1 - before.0 > FIX_TOL
+}
+
 fn propagate_bounds<const LAYER: bool>(
     w: &mut Working,
     implied_width_bar: Option<f64>,
     entries_scratch: &mut Vec<(usize, f64)>,
+    structural: &mut bool,
 ) -> BoundChange {
     let m = w.row_lower.len();
     let mut any = BoundChange::Unchanged;
@@ -4029,6 +4105,7 @@ fn propagate_bounds<const LAYER: bool>(
                         if nl != before.0 || nu != before.1 {
                             act.retighten(a, before, (nl, nu));
                             any = BoundChange::Tightened;
+                            *structural |= is_structural(before, (nl, nu));
                         }
                     }
                 }
@@ -4056,8 +4133,10 @@ fn propagate_bounds<const LAYER: bool>(
             match tighten_col(w, j, imp_lo, imp_hi, allow) {
                 BoundChange::Infeasible => return BoundChange::Infeasible,
                 BoundChange::Tightened => {
-                    act.retighten(a, before, (w.col_lower[j], w.col_upper[j]));
+                    let after = (w.col_lower[j], w.col_upper[j]);
+                    act.retighten(a, before, after);
                     any = BoundChange::Tightened;
+                    *structural |= is_structural(before, after);
                 }
                 BoundChange::Unchanged => {}
             }

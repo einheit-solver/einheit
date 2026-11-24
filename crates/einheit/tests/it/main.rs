@@ -202,6 +202,7 @@ mod presolve_mip_mode_gate;
 mod presolve_multisub_status_preservation;
 mod presolve_objective_error_bound;
 mod presolve_parallel_rows_gate;
+mod presolve_propagation_fixpoint_gate;
 mod presolve_property;
 mod presolve_revert_sub_gate;
 mod presolve_roundtrip_gate;
