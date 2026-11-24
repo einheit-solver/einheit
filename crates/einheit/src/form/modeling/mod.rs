@@ -59,8 +59,8 @@ pub use builder::{BuildError, Builder};
 pub use data::{Data, Elem, Entry, encode_data};
 pub use demand::{DataDemand, Obligation, ParamDemand, SetDemand, analyze_demand};
 pub use flatten::{
-    Column, FlatModel, FlattenError, Flattened, Indicator, Row, Selection, ToLpError, flatten,
-    flatten_enforcing, flatten_with, read_data,
+    Column, FlatModel, FlattenError, Flattened, Indicator, ObjectiveLevel, Row, Selection,
+    ToLpError, flatten, flatten_enforcing, flatten_with, read_data,
 };
 pub use gaps::{BindMode, DataGapReport, DtypeViolation, MembershipKind, MembershipViolation};
 pub use graph::{Graph, GraphError};

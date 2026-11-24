@@ -190,6 +190,35 @@ fn expected(dir: &Path) -> Expected {
         objective: pairs(flat.get("objective").expect("objective")),
         offset: float(flat.get("offset").expect("offset")),
         indicators,
+        secondary: flat
+            .get("secondary")
+            .and_then(Value::as_array)
+            .map(|levels| {
+                levels
+                    .iter()
+                    .map(|level| {
+                        let [priority, sense, objective, offset] =
+                            level.as_array().expect("a level")
+                        else {
+                            panic!("four fields")
+                        };
+                        einheit::form::ObjectiveLevel {
+                            priority: match priority {
+                                Value::Int(p) => *p,
+                                other => panic!("expected an int priority, got {other:?}"),
+                            },
+                            sense: if sense.as_text() == Some("max") {
+                                Sense::Maximize
+                            } else {
+                                Sense::Minimize
+                            },
+                            objective: pairs(objective),
+                            offset: float(offset),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     };
     let enforces = flat
         .get("enforces")
@@ -291,6 +320,22 @@ fn every_fixture_flattens_exactly_as_the_frontend_did() {
             assert!(gc == wc && same_bits(gv, wv), "{name}: objective");
         }
         assert!(same_bits(flat.offset, want.offset), "{name}: offset");
+        assert_eq!(flat.secondary.len(), want.secondary.len(), "{name}: levels");
+        for (got, want) in flat.secondary.iter().zip(&want.secondary) {
+            assert_eq!(
+                (got.priority, got.sense),
+                (want.priority, want.sense),
+                "{name}"
+            );
+            assert_eq!(got.objective.len(), want.objective.len(), "{name}");
+            for (&(gc, gv), &(wc, wv)) in got.objective.iter().zip(&want.objective) {
+                assert!(gc == wc && same_bits(gv, wv), "{name}: a level's objective");
+            }
+            assert!(
+                same_bits(got.offset, want.offset),
+                "{name}: a level's offset"
+            );
+        }
     }
 }
 

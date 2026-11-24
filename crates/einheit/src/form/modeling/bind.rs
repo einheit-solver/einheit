@@ -33,7 +33,7 @@ use crate::model::Sense;
 use crate::form::modeling::data::Elem;
 use crate::form::modeling::demand::{axes_of, flag, ids, name};
 use crate::form::modeling::eval::{ESet, Evaluator, Ordered, ParamTable, Scalar, sorted_terms};
-use crate::form::modeling::flatten::FlatModel;
+use crate::form::modeling::flatten::{FlatModel, ObjectiveLevel};
 use crate::form::modeling::gaps::{BindMode, DataGapReport, DtypeViolation, MembershipKind};
 use crate::form::modeling::ir::{Kind, Model};
 use crate::form::modeling::select::{Consumer, Resolved, Selection, resolve};
@@ -392,7 +392,7 @@ pub fn bind(
     check_param_keys(&mut ev, &order)?;
 
     let columns = ev.build_columns(&flattened)?;
-    let (rows, indicators, sense, objective) = ev.emit(&picked.statements, &columns)?;
+    let (rows, indicators, levels) = ev.emit(&picked.statements, &columns)?;
 
     if options.mode == BindMode::Strict {
         strict_coverage(&mut ev, &order)?;
@@ -439,18 +439,38 @@ pub fn bind(
         return Ok((report, None));
     }
 
-    let (coeffs, offset) = match objective {
-        Some(Scalar::Lin(form)) => (sorted_terms(&form.terms), form.constant),
-        Some(Scalar::Num(v)) => (Vec::new(), v),
-        _ => (Vec::new(), 0.0),
+    let terms = |value: &Scalar| match value {
+        Scalar::Lin(form) => (sorted_terms(&form.terms), form.constant + 0.0),
+        Scalar::Num(v) => (Vec::new(), v + 0.0),
+        Scalar::Poison => (Vec::new(), 0.0),
     };
+    let mut levels = levels.into_iter();
+    let (sense, coeffs, offset) = match levels.next() {
+        Some(first) => {
+            let (coeffs, offset) = terms(&first.value);
+            (first.sense, coeffs, offset)
+        }
+        None => (Sense::Minimize, Vec::new(), 0.0),
+    };
+    let secondary = levels
+        .map(|level| {
+            let (objective, offset) = terms(&level.value);
+            ObjectiveLevel {
+                priority: level.priority,
+                sense: level.sense,
+                objective,
+                offset,
+            }
+        })
+        .collect();
     let flat = FlatModel {
         columns,
         rows,
         sense,
         objective: coeffs,
-        offset: offset + 0.0,
+        offset,
         indicators,
+        secondary,
     };
     check_cost_ports(&ev, &picked.ports, &flat)?;
 
@@ -632,16 +652,30 @@ fn cost_port_message(label: &str, port_sense: Option<&str>) -> String {
 /// `min` port down (coefficient ≥ 0 when minimizing, ≤ 0 when maximizing), a `max` port up — on
 /// every element of an indexed one.
 fn check_cost_ports(ev: &Evaluator<'_>, ports: &[u32], flat: &FlatModel) -> Result<(), BindError> {
+    check_cost_ports_at(ev, ports, flat.sense, &flat.objective)?;
+    for level in &flat.secondary {
+        check_cost_ports_at(ev, ports, level.sense, &level.objective)?;
+    }
+    Ok(())
+}
+
+/// [`check_cost_ports`] against one objective level.
+fn check_cost_ports_at(
+    ev: &Evaluator<'_>,
+    ports: &[u32],
+    sense: Sense,
+    objective: &[(u32, f64)],
+) -> Result<(), BindError> {
     let model = ev.model;
-    let objective: HashMap<u32, f64> = flat.objective.iter().copied().collect();
+    let objective: HashMap<u32, f64> = objective.iter().copied().collect();
     for &port in ports {
         let node = model.node(port);
         if node.text("port_kind") != Some("cost") {
             continue;
         }
-        let sense = node.text("sense");
-        let down = sense != Some("max");
-        let need = if down == (flat.sense == Sense::Minimize) {
+        let port_sense = node.text("sense");
+        let down = port_sense != Some("max");
+        let need = if down == (sense == Sense::Minimize) {
             1.0
         } else {
             -1.0
@@ -660,7 +694,9 @@ fn check_cost_ports(ev: &Evaluator<'_>, ports: &[u32], flat: &FlatModel) -> Resu
                 } else {
                     format!("{port_name}[{key}]")
                 };
-                return Err(BindError::CostPortSign(cost_port_message(&label, sense)));
+                return Err(BindError::CostPortSign(cost_port_message(
+                    &label, port_sense,
+                )));
             }
         }
     }

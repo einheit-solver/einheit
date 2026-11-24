@@ -353,6 +353,7 @@ mod tests {
             objective,
             offset: 0.0,
             indicators: Vec::new(),
+            secondary: Vec::new(),
         }
     }
 

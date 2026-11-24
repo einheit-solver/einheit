@@ -135,6 +135,9 @@ pub struct Solution {
     pub notes: Vec<String>,
     /// Every algorithm that ran, by id, exact version and content hash.
     pub ran: Vec<Release>,
+    /// The optimum of each objective level, highest priority first, for a model that states
+    /// more than one priority; empty otherwise. `objective` is the first.
+    pub objectives: Vec<f64>,
 }
 
 impl Solution {
@@ -150,6 +153,7 @@ impl Solution {
             cuts: 0,
             notes,
             ran: Vec::new(),
+            objectives: Vec::new(),
         }
     }
 
@@ -238,6 +242,7 @@ fn solution_of(
         cuts,
         notes,
         ran: Vec::new(),
+        objectives: Vec::new(),
     }
 }
 
@@ -246,6 +251,19 @@ fn solution_of(
 ///
 /// # Errors
 /// [`SolveError`] when a column loop's bind fails or einheit stops without a proof.
+/// Whether solving `problem` runs a column-generation loop: its columns are priced in as the solve
+/// goes, so a row added over today's columns would not cover them.
+pub(crate) fn generates_columns(problem: &Problem) -> Result<bool, SolveError> {
+    let mut notes = Vec::new();
+    Ok(ColumnLoop::of(
+        problem.model(),
+        problem.bound(),
+        problem.registry(),
+        &mut notes,
+    )?
+    .is_some())
+}
+
 pub(crate) fn solve(problem: &Problem, settings: &Settings) -> Result<Solution, SolveError> {
     let model = problem.model();
     let bound = problem.bound();
@@ -1146,6 +1164,7 @@ fn try_algorithms(
             cuts: 0,
             notes: notes.clone(),
             ran: registry.release(oracle.id()).into_iter().collect(),
+            objectives: Vec::new(),
         }));
     }
     Ok(None)

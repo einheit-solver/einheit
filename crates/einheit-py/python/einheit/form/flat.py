@@ -81,6 +81,17 @@ class FlatSolution:
 
 
 @dataclass(frozen=True, slots=True)
+class ObjectiveLevel:
+    """A lexicographic objective level below the first: optimized after every level above it,
+    with those held at their optima."""
+
+    priority: int
+    sense: Sense
+    objective: tuple[tuple[int, float], ...]
+    offset: float
+
+
+@dataclass(frozen=True, slots=True)
 class FlatModel:
     """A bound, fully expanded model — the input a solver reads."""
 
@@ -90,6 +101,9 @@ class FlatModel:
     objective: tuple[tuple[int, float], ...]
     offset: float
     indicators: tuple[Indicator, ...] = ()
+    secondary: tuple[ObjectiveLevel, ...] = ()
+    """The objective levels below the first, highest priority first; empty for a model with one
+    objective priority. ``sense``, ``objective`` and ``offset`` are the first level."""
 
     def _repr_html_(self) -> str:
         from einheit.form.display import flat_html

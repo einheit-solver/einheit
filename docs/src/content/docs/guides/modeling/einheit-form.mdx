@@ -71,7 +71,8 @@ sol = einheit.solve(p, time_limit=60)
 | Field | Holds |
 | --- | --- |
 | `status` | `optimal`, `infeasible` or `unbounded`; `feasible` for a point that is validated but not proven optimal; `bound` when a declared relaxation was picked; a limit (`time_limit`) or `unsupported` when nothing was found |
-| `objective` | the objective, or `None` without a point |
+| `objective` | the objective, or `None` without a point; for objectives at several priorities, the first level's |
+| `objectives` | for objectives at several priorities, each level's optimum, highest priority first; empty otherwise |
 | `values` | each column's value, by name |
 | `picks` | the formulation picked for each structure instance, and why |
 | `realization` | what realized each instance: a formulation, or an algorithm |
@@ -79,6 +80,22 @@ sol = einheit.solve(p, time_limit=60)
 | `notes` | every choice and every degradation, one sentence each |
 
 A stop short of a proof is a status, not an exception. Read `notes` for the reason.
+
+## Objectives at several priorities
+
+`minimize(expr)` and `maximize(expr)` state the model's one objective and replace any stated
+before. Give them `priority=` to state several: objectives at one priority are summed into a level
+(`weight=`, default 1), and the levels are optimized highest priority first, each with the levels
+above it held at their optima.
+
+```python
+m.minimize(cost, priority=2)       # the cheapest plans first
+m.minimize(emissions, priority=1)  # then the cleanest of those
+```
+
+A level that ends without an optimum ends the sequence, and its solution is returned. A model
+whose formulation generates its columns cannot be solved this way, and its status is
+`unsupported`.
 
 ## Solve from Rust
 

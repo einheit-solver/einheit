@@ -59,7 +59,7 @@ from einheit.form.errors import (
     SymbolicValueError,
     TypeMismatchError,
 )
-from einheit.form.flat import Column, FlatModel, Row
+from einheit.form.flat import Column, FlatModel, ObjectiveLevel, Row
 from einheit.form.graph import Graph, check_binder_hygiene, free_symbols
 from einheit.form.kinds import FORMAT_VERSION, NodeKind
 from einheit.form.model import Model, ParamDType, Statement, VarType
@@ -117,6 +117,7 @@ __all__ = [
     "NodeId",
     "NodeKind",
     "NonlinearError",
+    "ObjectiveLevel",
     "Obligation",
     "ParamDType",
     "ParamDemand",

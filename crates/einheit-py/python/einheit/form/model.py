@@ -94,13 +94,13 @@ class Statement(Symbolic):
 class Model:
     """A model under construction — a DAG plus the statement roots that make it a model."""
 
-    __slots__ = ("_constraints", "_declared", "_graph", "_instances", "_name", "_objective")
+    __slots__ = ("_constraints", "_declared", "_graph", "_instances", "_name", "_objectives")
 
     def __init__(self, name: str = "model") -> None:
         self._name = name
         self._graph = Graph()
         self._constraints: list[NodeId] = []
-        self._objective: NodeId | None = None
+        self._objectives: list[NodeId] = []
         self._declared: dict[str, NodeId] = {}
         self._instances: set[str] = set()
 
@@ -441,17 +441,39 @@ class Model:
             k += 1
         return f"{base}{k}"
 
-    def minimize(self, expr: Expr) -> Statement:
-        return self._objective_stmt(expr, "min")
+    def minimize(
+        self, expr: Expr, *, priority: int | None = None, weight: float = 1.0
+    ) -> Statement:
+        """Minimize ``expr``.
 
-    def maximize(self, expr: Expr) -> Statement:
-        return self._objective_stmt(expr, "max")
+        Without ``priority`` this states the model's one objective, replacing every objective
+        stated before. With ``priority`` it adds ``weight * expr`` to that objective level:
+        levels are optimized lexicographically, highest priority first, each with the levels
+        above it held at their optima, and the objectives of one level are summed by weight.
+        """
+        return self._objective_stmt(expr, "min", priority, weight)
 
-    def _objective_stmt(self, expr: Expr, sense: Sense) -> Statement:
-        node = self._graph.intern(NodeKind.OBJECTIVE, (expr.node_id,), {"sense": sense})
+    def maximize(
+        self, expr: Expr, *, priority: int | None = None, weight: float = 1.0
+    ) -> Statement:
+        """Maximize ``expr``; ``priority`` and ``weight`` as for :meth:`minimize`."""
+        return self._objective_stmt(expr, "max", priority, weight)
+
+    def _objective_stmt(
+        self, expr: Expr, sense: Sense, priority: int | None, weight: float
+    ) -> Statement:
+        attrs: dict[str, AttrValue] = {"sense": sense}
+        if priority is None:
+            if weight != 1.0:
+                raise TypeMismatchError("a weight needs a priority: weights sum within a level")
+            self._objectives.clear()
+        else:
+            attrs["priority"] = int(priority)
+            attrs["weight"] = float(weight)
+        node = self._graph.intern(NodeKind.OBJECTIVE, (expr.node_id,), attrs)
         check_binder_hygiene(self._graph, (node,))
         _check_objective_signs(self._graph, node)
-        self._objective = node
+        self._objectives.append(node)
         return Statement(self._graph, node)
 
     # ------------------------------------------------------------------ the artifact --------
@@ -459,10 +481,8 @@ class Model:
     @property
     def roots(self) -> tuple[NodeId, ...]:
         """The statement roots, in a fixed order: constraints and attachments as added, then the
-        objective."""
-        if self._objective is None:
-            return tuple(self._constraints)
-        return (*self._constraints, self._objective)
+        objectives as stated."""
+        return (*self._constraints, *self._objectives)
 
     def fingerprint(self) -> str:
         """The model's content hash — identical for alpha-equivalent models (§3.2).
@@ -517,9 +537,12 @@ class Model:
         model._graph = graph
         for root in roots:
             if graph.node(root).kind is NodeKind.OBJECTIVE:
-                if model._objective is not None:
-                    raise TypeMismatchError("a model has one objective; the file roots two")
-                model._objective = root
+                if model._objectives and graph.node(root).get("priority") is None:
+                    raise TypeMismatchError(
+                        "a model has one objective unless each states a priority; the file roots "
+                        "two without one"
+                    )
+                model._objectives.append(root)
             else:
                 model._constraints.append(root)
         for node_id in graph.reachable(roots):
@@ -796,7 +819,9 @@ def _check_objective_signs(graph: Graph, objective: NodeId) -> None:
     depends on data is judged by bind, once it is a number.
     """
     node = graph.node(objective)
-    minimizing = node.str_attr("sense") == "min"
+    weight = node.get("weight")
+    positive = not isinstance(weight, (int, float)) or weight >= 0
+    minimizing = (node.str_attr("sense") == "min") == positive
     for port, signs in _port_signs(graph, node.children[0]).items():
         decl = graph.node(port)
         port_sense = "max" if decl.get("sense") == "max" else "min"

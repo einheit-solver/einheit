@@ -491,6 +491,23 @@ fn bound_dict<'py>(py: Python<'py>, bound: &einheit::form::Bound) -> PyResult<Bo
     } else {
         "min"
     };
+    let secondary = flat
+        .secondary
+        .iter()
+        .map(|level| {
+            (
+                level.priority,
+                if level.sense == einheit::lp::Sense::Maximize {
+                    "max"
+                } else {
+                    "min"
+                },
+                PyList::new(py, level.objective.iter().map(|&(c, v)| (c, v)))?,
+                level.offset,
+            )
+                .into_pyobject(py)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
     let flat_tuple = (
         PyList::new(py, columns)?,
         PyList::new(py, rows)?,
@@ -498,6 +515,7 @@ fn bound_dict<'py>(py: Python<'py>, bound: &einheit::form::Bound) -> PyResult<Bo
         PyList::new(py, flat.objective.iter().map(|&(c, v)| (c, v)))?,
         flat.offset,
         PyList::new(py, indicators)?,
+        PyList::new(py, secondary)?,
     );
     let resolved = &bound.resolved;
     let d = PyDict::new(py);
@@ -690,6 +708,7 @@ fn solution_dict<'py>(
         )?,
     )?;
     d.set_item("cuts", solution.cuts)?;
+    d.set_item("objectives", PyList::new(py, &solution.objectives)?)?;
     d.set_item("notes", PyList::new(py, &solution.notes)?)?;
     d.set_item(
         "ran",
@@ -807,6 +826,7 @@ pub(crate) fn solve_flat_model(
                 })
             })
             .collect::<PyResult<_>>()?,
+        secondary: Vec::new(),
     };
     let engine = einheit::form::Engine { time_limit };
     let (point, duals) = if relax {

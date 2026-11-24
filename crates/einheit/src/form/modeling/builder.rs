@@ -404,7 +404,7 @@ fn times(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
 pub struct Builder {
     graph: Graph,
     constraints: Vec<u32>,
-    objective: Option<u32>,
+    objectives: Vec<u32>,
     declared: HashMap<String, u32>,
     instances: HashSet<String>,
 }
@@ -1132,31 +1132,68 @@ impl Builder {
         Ok(family)
     }
 
-    /// The objective: minimize `expr`.
+    /// The objective: minimize `expr`, replacing every objective stated before.
     ///
     /// # Errors
     /// When `expr` leaves a binder symbol open, or pushes a cost port the wrong way.
     pub fn minimize(&mut self, expr: Expr) -> Result<Statement, BuildError> {
-        self.objective(expr, "min")
+        self.objectives.clear();
+        self.objective(expr, "min", None)
     }
 
-    /// The objective: maximize `expr`.
+    /// The objective: maximize `expr`, replacing every objective stated before.
     ///
     /// # Errors
     /// As [`minimize`](Self::minimize).
     pub fn maximize(&mut self, expr: Expr) -> Result<Statement, BuildError> {
-        self.objective(expr, "max")
+        self.objectives.clear();
+        self.objective(expr, "max", None)
     }
 
-    fn objective(&mut self, expr: Expr, sense: &str) -> Result<Statement, BuildError> {
-        let node = self.intern(
-            Kind::Objective,
-            &[expr.0],
-            vec![("sense".into(), text(sense))],
-        );
+    /// Add `weight · expr` to the objective level `priority`, minimized. Levels are optimized
+    /// lexicographically, highest priority first, each with the levels above it held at their
+    /// optima; the objectives of one level are summed with their weights.
+    ///
+    /// # Errors
+    /// As [`minimize`](Self::minimize).
+    pub fn minimize_at(
+        &mut self,
+        expr: Expr,
+        priority: i64,
+        weight: f64,
+    ) -> Result<Statement, BuildError> {
+        self.objective(expr, "min", Some((priority, weight)))
+    }
+
+    /// As [`minimize_at`](Self::minimize_at), maximized.
+    ///
+    /// # Errors
+    /// As [`minimize`](Self::minimize).
+    pub fn maximize_at(
+        &mut self,
+        expr: Expr,
+        priority: i64,
+        weight: f64,
+    ) -> Result<Statement, BuildError> {
+        self.objective(expr, "max", Some((priority, weight)))
+    }
+
+    fn objective(
+        &mut self,
+        expr: Expr,
+        sense: &str,
+        rank: Option<(i64, f64)>,
+    ) -> Result<Statement, BuildError> {
+        let mut attrs = vec![("sense".into(), text(sense))];
+        if let Some((priority, weight)) = rank {
+            attrs.push(("priority".into(), Attr::Int(priority)));
+            attrs.push(("weight".into(), Attr::Float(weight)));
+        }
+        let node = self.intern(Kind::Objective, &[expr.0], attrs);
         self.graph.check_hygiene(&[node])?;
-        self.check_port_signs(expr.0, sense == "min")?;
-        self.objective = Some(node);
+        let weight = rank.map_or(1.0, |(_, w)| w);
+        self.check_port_signs(expr.0, (sense == "min") == (weight >= 0.0))?;
+        self.objectives.push(node);
         Ok(Statement(node))
     }
 
@@ -1645,11 +1682,11 @@ impl Builder {
 
     // ------------------------------------------------------------------ the model -----------
 
-    /// The statement roots: rows, families and instances as added, then the objective.
+    /// The statement roots: rows, families and instances as added, then the objectives.
     #[must_use]
     pub fn roots(&self) -> Vec<u32> {
         let mut roots = self.constraints.clone();
-        roots.extend(self.objective);
+        roots.extend(&self.objectives);
         roots
     }
 

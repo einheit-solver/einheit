@@ -77,6 +77,19 @@ def _knapsack() -> Model:
     return m
 
 
+def _lexicographic() -> Model:
+    """Two objective levels over one shared capacity: ``x`` first, then ``y``. Weighted by 1 and
+    2 at one priority the same objectives would pick ``y = C`` instead."""
+    m = Model("lexicographic")
+    capacity = m.param("C")
+    x = m.var("x", vtype="int", lb=0, ub=10)
+    y = m.var("y", vtype="int", lb=0, ub=10)
+    m.add(x + y <= capacity, name="capacity")
+    m.maximize(x, priority=2)
+    m.maximize(y, priority=1)
+    return m
+
+
 def _transport() -> Model:
     # The per-axis index form x[s, d] over a plain product (no subset).
     m = Model("transport")
@@ -389,6 +402,9 @@ FIXTURES: tuple[Fixture, ...] = (
         },
         29.5,
     ),
+    # Lexicographic: x is maximized first (10), then y with x held at 10 (0). The first level's
+    # optimum is the fixture's; the second level's is in the expected file's `secondary`.
+    Fixture("lexicographic", _lexicographic, {"C": 10}, 10.0),
     Fixture(
         "transport",
         _transport,
@@ -698,6 +714,16 @@ def expected_bytes(
         ],
         "optimum": optimum,
     }
+    if flat.secondary:
+        body["secondary"] = [
+            [
+                level.priority,
+                level.sense,
+                [[col, coef] for col, coef in level.objective],
+                level.offset,
+            ]
+            for level in flat.secondary
+        ]
     # Its own tag: a flat file holds exactly the flat model, and this holds more.
     return dumps(Tagged(SELF_DESCRIBE, ["einheit_form/expected", 1, body]))
 

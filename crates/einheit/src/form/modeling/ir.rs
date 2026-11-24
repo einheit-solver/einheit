@@ -24,7 +24,7 @@ use crate::form::modeling::cbor::{self, Value};
 pub const SELF_DESCRIBE: u64 = 55799;
 
 /// The format version this reader understands.
-pub const FORMAT_VERSION: i64 = 9;
+pub const FORMAT_VERSION: i64 = 10;
 
 /// The closed set of node kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -185,7 +185,9 @@ impl Kind {
             Kind::Indicator => spec(2, Some(2), &[], &[], false),
             Kind::ConstraintFam => spec(2, Some(2), &[], &["name"], true),
             Kind::Constraint => spec(1, Some(1), &[], &["name"], false),
-            Kind::Objective => spec(1, Some(1), &["sense"], &[], false),
+            // `priority` orders lexicographic levels (higher first, 0 when absent); `weight`
+            // scales the objective within its level (1 when absent).
+            Kind::Objective => spec(1, Some(1), &["sense"], &["priority", "weight"], false),
             Kind::StructDecl => spec(1, None, &["name"], &[], false),
             Kind::StructAttach => spec(1, None, &["inputs", "name", "ports", "struct"], &[], false),
             Kind::Port => spec(

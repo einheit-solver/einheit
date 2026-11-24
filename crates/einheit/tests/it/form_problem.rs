@@ -186,3 +186,26 @@ fn a_problem_lists_its_instances_with_their_ports_and_algorithms() {
     assert!((sol.objective() - 22.0).abs() < 1e-9);
     assert!(sol.form().expect("a form solution").cuts > 0);
 }
+
+#[test]
+fn a_lexicographic_objective_is_solved_level_by_level() {
+    // x is maximized first (10 of the capacity 10), then y with x held there (0). Weighted at
+    // one priority, 1·x + 2·y would pick y = 10 instead.
+    let problem = bound("lexicographic", SolverRequest::default()).expect("binds");
+    assert_eq!(problem.flat().secondary.len(), 1);
+    let sol = einheit::solve(&problem);
+    assert_eq!(sol.status(), Status::Optimal);
+    let form = sol.form().expect("a form solution");
+    let value = |name: &str| {
+        form.values
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|&(_, v)| v)
+            .expect("a column")
+    };
+    assert!((value("x") - 10.0).abs() < 1e-6, "x = {}", value("x"));
+    assert!(value("y").abs() < 1e-6, "y = {}", value("y"));
+    assert_eq!(form.objectives.len(), 2);
+    assert!((form.objectives[0] - 10.0).abs() < 1e-6 && form.objectives[1].abs() < 1e-6);
+    assert!((sol.objective() - 10.0).abs() < 1e-6);
+}

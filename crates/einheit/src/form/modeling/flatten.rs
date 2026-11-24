@@ -159,6 +159,23 @@ pub struct FlatModel {
     pub offset: f64,
     /// The indicators, in statement order.
     pub indicators: Vec<Indicator>,
+    /// The objective levels below the first, highest priority first: a lexicographic objective
+    /// optimizes `sense`/`objective`/`offset`, then each of these with the levels above it held at
+    /// their optima. Empty for a model with one objective priority.
+    pub secondary: Vec<ObjectiveLevel>,
+}
+
+/// One lexicographic objective level below the first ([`FlatModel::secondary`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectiveLevel {
+    /// The level's priority (higher levels are optimized first).
+    pub priority: i64,
+    /// The level's sense.
+    pub sense: Sense,
+    /// `(column, coefficient)`, sorted by column, no exact zeros.
+    pub objective: Vec<(u32, f64)>,
+    /// The constant term.
+    pub offset: f64,
 }
 
 impl FlatModel {

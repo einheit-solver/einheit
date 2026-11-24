@@ -97,6 +97,9 @@ class Solution:
     """Every degradation and every choice worth knowing, one sentence each."""
     ran: tuple[Release, ...] = ()
     """The solve log: every algorithm that ran, by id, exact version and content hash."""
+    objectives: tuple[float, ...] = ()
+    """For a model with objectives at more than one priority, each level's optimum, highest
+    priority first (``objective`` is the first); empty otherwise."""
 
     def _repr_html_(self) -> str:
         from einheit.form.display import solution_html
@@ -118,6 +121,7 @@ def solution_of(order: tuple[NodeId, ...], raw: _core.SolutionDict) -> Solution:
         cuts=raw["cuts"],
         notes=tuple(raw["notes"]),
         ran=tuple(Release(*release) for release in raw["ran"]),
+        objectives=tuple(raw["objectives"]),
     )
 
 

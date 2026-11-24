@@ -55,6 +55,7 @@ pub use loops::{INSTANCE, Solution, SolveError, StructureOptions, solve_structur
 pub use verify::{Contract, Effort, Mismatch, PIN_TOL, Report, VALUE_TOL, verify};
 
 use crate::Status;
+use crate::model::Sense;
 
 /// What einheit's branch and bound enforces natively: a formulation stating an indicator is
 /// eligible for it.
@@ -266,6 +267,97 @@ pub fn bind(
     )
 }
 
+/// One solve of `problem`'s flat model as it states its objective.
+fn solve_level(
+    problem: &Problem,
+    settings: &loops::Settings,
+    relax: bool,
+) -> Result<Solution, SolveError> {
+    if relax {
+        loops::relaxation(problem, settings)
+    } else {
+        loops::solve(problem, settings)
+    }
+}
+
+/// How far past a level's optimum the row that holds it may let the level drift, relative to
+/// `1 + |optimum|`: room for the solver's own feasibility tolerance, so the point that reached the
+/// optimum stays feasible under the row.
+const LEVEL_HOLD_TOL: f64 = 1e-9;
+
+/// Solve the objective levels of `problem` one after another, each lower level with the levels
+/// above it held at their optima.
+fn lexicographic(
+    problem: &Problem,
+    settings: &loops::Settings,
+    relax: bool,
+) -> Result<Solution, SolveError> {
+    if loops::generates_columns(problem)? {
+        return Ok(Solution::unsolved(
+            problem,
+            Status::Unsupported,
+            vec![
+                "a lexicographic objective cannot be solved with column generation: the row \
+                 that holds a level would not cover the columns the pricer adds"
+                    .to_owned(),
+            ],
+        ));
+    }
+    let flat = problem.flat();
+    let first = ObjectiveLevel {
+        priority: 0,
+        sense: flat.sense,
+        objective: flat.objective.clone(),
+        offset: flat.offset,
+    };
+    let levels: Vec<&ObjectiveLevel> = std::iter::once(&first).chain(&flat.secondary).collect();
+    let mut held: Vec<Row> = Vec::new();
+    let mut optima = Vec::new();
+    let mut last = None;
+    for (k, level) in levels.iter().enumerate() {
+        let mut stage = flat.clone();
+        stage.sense = level.sense;
+        stage.objective.clone_from(&level.objective);
+        stage.offset = level.offset;
+        stage.secondary.clear();
+        stage.rows.extend(held.iter().cloned());
+        let mut solution = solve_level(&problem.with_flat(stage), settings, relax)?;
+        let optimum = match (solution.status, solution.objective) {
+            (Status::Optimal, Some(v)) => v,
+            _ => {
+                solution.notes.push(format!(
+                    "objective level {} of {} ended without an optimum, so the levels below it \
+                     were not solved",
+                    k + 1,
+                    levels.len()
+                ));
+                solution.objectives = optima;
+                return Ok(solution);
+            }
+        };
+        optima.push(optimum);
+        let target = optimum - level.offset;
+        let slack = LEVEL_HOLD_TOL * (1.0 + optimum.abs());
+        let (lo, hi) = match level.sense {
+            Sense::Minimize => (f64::NEG_INFINITY, target + slack),
+            Sense::Maximize => (target - slack, f64::INFINITY),
+        };
+        held.push(Row {
+            name: format!("objective level {}", k + 1),
+            coeffs: level.objective.clone(),
+            lo,
+            hi,
+            family: String::new(),
+            key: Elem::unit(),
+        });
+        last = Some(solution);
+    }
+    let mut solution = last.expect("a model has at least one objective level");
+    solution.objective = optima.first().copied();
+    solution.objectives = optima;
+    Ok(solution)
+}
+
 /// A float setting, read as seconds.
 fn seconds(value: Option<&Value>) -> Option<f64> {
     match value {
@@ -282,6 +374,13 @@ fn seconds(value: Option<&Value>) -> Option<f64> {
 ///
 /// A required solver einheit lacks returns a solution with [`Status::Unsupported`] and the reason
 /// in its notes.
+///
+/// A model that states objectives at more than one priority ([`FlatModel::secondary`]) is solved
+/// lexicographically: the highest level first, then each lower level with a row holding every
+/// level above it at its optimum. [`Solution::objectives`] reports each level's optimum. A level
+/// that ends without an optimum ends the sequence and is the solution returned. Column
+/// generation cannot run this way (a held row would not cover the columns it prices in), so such
+/// a problem returns [`Status::Unsupported`].
 ///
 /// # Errors
 /// [`SolveError`] when a column loop's bind fails, einheit stops without a proof, or an algorithm
@@ -307,10 +406,11 @@ pub fn solve(problem: &Problem, options: &crate::Options) -> Result<Solution, So
         },
         time_limit,
     };
-    let mut solution = if solver == Solver::Lp || options.relax {
-        loops::relaxation(problem, &settings)?
+    let relax = solver == Solver::Lp || options.relax;
+    let mut solution = if problem.flat().secondary.is_empty() {
+        solve_level(problem, &settings, relax)?
     } else {
-        loops::solve(problem, &settings)?
+        lexicographic(problem, &settings, relax)?
     };
     if let Some(note) = resolution.note {
         solution.notes.insert(0, note);

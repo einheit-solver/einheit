@@ -54,8 +54,9 @@ def data_json(
 
 #: ``(name, coefficients, lo, hi, family, key)``.
 RowTuple: TypeAlias = tuple[str, list[tuple[int, float]], float, float, str, Elem]
-#: ``(columns, rows, sense, objective, offset, indicators)``; a column is
-#: ``(name, var, key, lb, ub, vtype)`` and an indicator ``(column, active, row)``.
+#: ``(columns, rows, sense, objective, offset, indicators, secondary)``; a column is
+#: ``(name, var, key, lb, ub, vtype)``, an indicator ``(column, active, row)`` and a lower
+#: objective level ``(priority, sense, objective, offset)``.
 FlatTuple: TypeAlias = tuple[
     list[tuple[str, str, Elem, float, float, str]],
     list[RowTuple],
@@ -63,6 +64,7 @@ FlatTuple: TypeAlias = tuple[
     list[tuple[int, float]],
     float,
     list[tuple[int, bool, RowTuple]],
+    list[tuple[int, str, list[tuple[int, float]], float]],
 ]
 
 class Bound(TypedDict):
@@ -88,6 +90,7 @@ class SolutionDict(TypedDict):
     picks: list[tuple[str, str, str, int, bool]]
     realization: list[tuple[str, str]]
     cuts: int
+    objectives: list[float]
     notes: list[str]
     ran: list[tuple[str, str, str, bool]]
 

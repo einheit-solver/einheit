@@ -98,6 +98,50 @@ impl Accumulator {
     }
 }
 
+/// One lexicographic level of the objective: its priority, its sense, and the weighted sum of the
+/// objectives stated at that priority.
+pub(crate) struct Level {
+    pub(crate) priority: i64,
+    pub(crate) sense: Sense,
+    pub(crate) value: Scalar,
+}
+
+/// Group `(priority, weight, sense, value)` objectives into levels, highest priority first. A
+/// level takes the sense of its first objective in statement order; an objective of the other
+/// sense enters it negated, so `max f` beside `min g` at one priority is `min g − f`.
+fn levels(objectives: Vec<(i64, f64, Sense, Scalar)>) -> Vec<Level> {
+    let mut priorities: Vec<i64> = objectives.iter().map(|o| o.0).collect();
+    priorities.sort_unstable_by(|a, b| b.cmp(a));
+    priorities.dedup();
+    priorities
+        .into_iter()
+        .map(|priority| {
+            let members: Vec<&(i64, f64, Sense, Scalar)> =
+                objectives.iter().filter(|o| o.0 == priority).collect();
+            let sense = members[0].2;
+            let value = if let [(_, weight, _, value)] = members.as_slice() {
+                if *weight == 1.0 {
+                    value.clone()
+                } else {
+                    scale(value, *weight)
+                }
+            } else {
+                let mut sum = Accumulator::default();
+                for (_, weight, own, value) in &members {
+                    let sign = if *own == sense { 1.0 } else { -1.0 };
+                    sum.add(value, weight * sign);
+                }
+                sum.result()
+            };
+            Level {
+                priority,
+                sense,
+                value,
+            }
+        })
+        .collect()
+}
+
 fn scale(value: &Scalar, factor: f64) -> Scalar {
     match value {
         Scalar::Poison => Scalar::Poison,
@@ -763,30 +807,40 @@ impl<'m> Evaluator<'m> {
         Ok(columns)
     }
 
-    /// Expand every statement root: the rows, the indicators, the sense, the objective.
+    /// Expand every statement root: the rows, the indicators, and the objective levels, highest
+    /// priority first.
     #[allow(clippy::type_complexity)]
     pub(crate) fn emit(
         &mut self,
         roots: &[u32],
         columns: &[Column],
-    ) -> Result<(Vec<Row>, Vec<Indicator>, Sense, Option<Scalar>), BindError> {
+    ) -> Result<(Vec<Row>, Vec<Indicator>, Vec<Level>), BindError> {
         let model = self.model;
         let mut rows = Vec::new();
         let mut indicators = Vec::new();
-        let mut sense = Sense::Minimize;
-        let mut objective = None;
+        let mut objectives: Vec<(i64, f64, Sense, Scalar)> = Vec::new();
         let mut position = 0usize;
         let mut env = Vec::new();
         for &root in roots {
             let node = model.node(root);
             let children = model.children(root);
             if node.kind == Kind::Objective {
-                sense = if node.text("sense") == Some("max") {
+                let sense = if node.text("sense") == Some("max") {
                     Sense::Maximize
                 } else {
                     Sense::Minimize
                 };
-                objective = Some(self.scalar(children[0], &mut env)?);
+                let priority = match node.attr("priority") {
+                    Some(Attr::Int(p)) => *p,
+                    _ => 0,
+                };
+                let weight = match node.attr("weight") {
+                    Some(Attr::Float(w)) => *w,
+                    Some(Attr::Int(w)) => *w as f64,
+                    _ => 1.0,
+                };
+                let value = self.scalar(children[0], &mut env)?;
+                objectives.push((priority, weight, sense, value));
                 continue;
             }
             let base = node
@@ -821,7 +875,7 @@ impl<'m> Evaluator<'m> {
                 }
             }
         }
-        Ok((rows, indicators, sense, objective))
+        Ok((rows, indicators, levels(objectives)))
     }
 
     /// One constraint body at one element: a row, or an indicator. `member` is the family and

@@ -30,7 +30,7 @@ from einheit.form._core import (
 )
 from einheit.form.data import Elem, LeafSpec, Violation, read_data
 from einheit.form.errors import DataGapError
-from einheit.form.flat import Column, FlatModel, Indicator, Row, Sense, VarType
+from einheit.form.flat import Column, FlatModel, Indicator, ObjectiveLevel, Row, Sense, VarType
 from einheit.form.graph import Graph
 from einheit.form.node import NodeId
 
@@ -272,7 +272,7 @@ def _row(raw: _core.RowTuple) -> Row:
 
 
 def _flat(raw: _core.FlatTuple) -> FlatModel:
-    columns, rows, sense, objective, offset, indicators = raw
+    columns, rows, sense, objective, offset, indicators, secondary = raw
     return FlatModel(
         columns=tuple(
             Column(name, var, key, lb, ub, cast("VarType", vtype))
@@ -283,4 +283,8 @@ def _flat(raw: _core.FlatTuple) -> FlatModel:
         objective=tuple(objective),
         offset=offset,
         indicators=tuple(Indicator(column, active, _row(r)) for column, active, r in indicators),
+        secondary=tuple(
+            ObjectiveLevel(priority, cast("Sense", level_sense), tuple(level), level_offset)
+            for priority, level_sense, level, level_offset in secondary
+        ),
     )

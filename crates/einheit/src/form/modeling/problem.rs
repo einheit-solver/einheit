@@ -272,6 +272,15 @@ impl Problem {
         &self.bound.flat
     }
 
+    /// This problem with its flat model replaced: the same bind, picks and solver request. The
+    /// lexicographic solve uses it to state one objective level at a time.
+    #[must_use]
+    pub(crate) fn with_flat(&self, flat: FlatModel) -> Problem {
+        let mut problem = self.clone();
+        problem.bound.flat = flat;
+        problem
+    }
+
     /// Every picked structure instance, in model order.
     #[must_use]
     pub fn instances(&self) -> Vec<Instance<'_>> {
