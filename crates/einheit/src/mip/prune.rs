@@ -10,9 +10,13 @@
 //!   band. The ε also absorbs LP dual-bound rounding noise: a node is only
 //!   cut when it is provably-within-ε hopeless.
 //! * **Granularity-tightened:** when the objective takes values on a lattice of spacing `g > 0`
-//!   (all-integer objective → `g` = gcd of the coefficients), any strictly better point is at
-//!   least `g` better, so `cutoff = z − g + ε` prunes far harder and *provably* safely — the
-//!   rounding half of never-over-prune.
+//!   (all-integer objective → `g` = gcd of the coefficients, through the objective's constant),
+//!   any strictly better point lies on a lattice value below the incumbent, so the cutoff is the
+//!   **largest lattice value strictly below the incumbent** plus ε: `z − g + ε` for an incumbent
+//!   on the lattice. An incumbent need not be on it: a restarted search's model fixes columns
+//!   into its constant, and its lattice, over the columns left, can be coarser than the one the
+//!   incumbent was found on — the incumbent 71 on a restarted model whose points are
+//!   `57 + 8k` leaves 73 better, which `z − g` would prune.
 //!
 //! * **Through implied integers** ([`PruneRule::with_implied_integers`]): a continuous column
 //!   with a nonzero cost keeps the lattice when it is an implied integer
@@ -32,8 +36,7 @@ use crate::mip::implied::{self, ImpliedIntegers};
 pub struct PruneRule {
     /// Objective lattice spacing in key space; `0.0` = no granularity known.
     pub granularity: f64,
-    /// One value of the lattice in key space. Read only when [`Self::implied`] is nonzero: a
-    /// lattice over declared integers needs no origin, because every incumbent lies on it.
+    /// One value of the lattice in key space: the objective's constant.
     pub origin: f64,
     /// Continuous columns with a nonzero cost that the lattice counts as integers
     /// ([`Self::with_implied_integers`]); `0` when the lattice is over declared integers alone.
@@ -106,11 +109,6 @@ impl PruneRule {
         rule.implied = (0..lp.num_cols())
             .filter(|&j| lp.obj[j] != 0.0 && found.is_implied(j))
             .count();
-        let dir = match lp.sense {
-            Sense::Minimize => 1.0,
-            Sense::Maximize => -1.0,
-        };
-        rule.origin = dir * lp.obj_offset;
         rule
     }
 
@@ -136,9 +134,14 @@ impl PruneRule {
             }
             g = gcd(g, lattice_step(c)?);
         }
+        let dir = match lp.sense {
+            Sense::Minimize => 1.0,
+            Sense::Maximize => -1.0,
+        };
         #[allow(clippy::cast_precision_loss)]
         Some(PruneRule {
             granularity: g as f64,
+            origin: dir * lp.obj_offset,
             ..Self::NONE
         })
     }
@@ -147,13 +150,11 @@ impl PruneRule {
     #[must_use]
     pub fn cutoff(&self, incumbent_key: f64) -> f64 {
         let eps = BOUND_EPS * incumbent_key.abs().max(1.0);
-        if self.granularity > 0.0 && self.implied > 0 {
+        if self.granularity > 0.0 {
             match self.below(incumbent_key) {
                 Some(lattice) => lattice + eps,
                 None => incumbent_key - eps,
             }
-        } else if self.granularity > 0.0 {
-            incumbent_key - self.granularity + eps
         } else {
             incumbent_key - eps
         }
@@ -215,11 +216,38 @@ mod tests {
         );
         let rule = PruneRule::for_model(&lp);
         assert_eq!(rule.granularity, 3.0);
-        // cutoff = z − g + ε: a node at z−1 (worse than any strictly better lattice point) prunes.
-        let z = 40.0;
+        // cutoff = z − g + ε for an incumbent on the lattice: a node at z−1 (worse than any
+        // strictly better lattice point) prunes.
+        let z = 39.0;
         assert!(z - 1.0 >= rule.cutoff(z));
         // ... but a node at z − g − 1 (could hold a strictly better point) survives.
         assert!(z - 4.0 < rule.cutoff(z));
+    }
+
+    /// A restarted search's model fixes columns into its constant: maximize `57 + 8a + 16b`
+    /// over binaries holds the values 57, 65, 73 and 81, and the incumbent 71 the search before
+    /// the restart found lies on none of them. The next value better than 71 is 73, so a node
+    /// whose bound reaches 73 (key −73) survives; `z − g` would put the cutoff at −79 and prune
+    /// it, losing the optimum.
+    #[test]
+    fn an_incumbent_off_a_restarted_models_lattice_keeps_the_next_value_below_it() {
+        let mut lp = lp_with(&[8.0, 16.0], &[VarType::Binary, VarType::Binary]);
+        lp.sense = Sense::Maximize;
+        lp.obj_offset = 57.0;
+        let rule = PruneRule::for_model(&lp);
+        assert_eq!(rule.granularity, 8.0);
+        let cutoff = rule.cutoff(-71.0);
+        assert!(
+            -73.0 < cutoff,
+            "the node that holds 73 survives: cutoff {cutoff}"
+        );
+        assert!(
+            -72.0 >= cutoff,
+            "a node that holds nothing above 71 prunes: cutoff {cutoff}"
+        );
+        // An incumbent on the lattice keeps the cutoff one step below it.
+        let on = rule.cutoff(-65.0);
+        assert!(-73.0 < on && -72.0 >= on, "cutoff {on}");
     }
 
     #[test]
