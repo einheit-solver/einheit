@@ -1669,6 +1669,8 @@ fn root_pool_rows_that_leave_search_paths_prove_the_same_optimum_at_one_and_four
         root_cut_path_age: age,
         // The test compares optima and counts rows; the lone racer's sub-MIPs are not its subject.
         heuristic_queue_one_racer: false,
+        // Search paths do not run beside separation below the root.
+        node_cut_every: 0,
         ..mip::Options::default()
     };
     let mut models: Vec<Model> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
@@ -1732,6 +1734,8 @@ fn a_root_pool_handed_over_with_no_row_leaving_searches_as_the_carry() {
         root_cut_age: age,
         root_cut_path_age: path_age,
         heuristic_queue_one_racer: false,
+        // Rows separated below the root leave by their own age and would change the tree.
+        node_cut_every: 0,
         ..mip::Options::default()
     };
     let mut models: Vec<Model> = (1..=4).map(|s| correlated_knapsack(24, 2, s)).collect();

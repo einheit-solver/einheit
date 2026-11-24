@@ -425,6 +425,12 @@ pub struct Options {
     /// point it moves the root point every branching decision starts from: neos859080's short
     /// infeasibility proof belongs to the uncut root point. Default **off**.
     pub closed_root_needs_incumbent: bool,
+    /// Under [`ClosedRootTrigger::Lattice`], the closed-root loop an unmoved first round let in
+    /// also runs the capped streak ([`closed_root_capped_stall_rounds`](Self::closed_root_capped_stall_rounds))
+    /// when the root bound sits on the objective's lattice below the incumbent, as the loop after
+    /// a moved bound does. Off, that loop keeps the shipped loop's stall count. Default **on**
+    /// (ADR 0285, separation below the root and the lattice streak are on by default).
+    pub closed_root_lattice_first_round: bool,
     /// The least wall budget, in seconds, of the closed-root loop an unmoved first round let in.
     /// Its budget is [`submip::CLOSED_ROOT_EFFORT_LPS`] root-LP solve times within
     /// [`submip::CLOSED_ROOT_TIME_SHARE`] of the time left, so a root whose LP takes milliseconds
@@ -565,7 +571,8 @@ pub struct Options {
     /// reaches by plunging), the cut loop runs at the node's point under the node's bounds, and
     /// the cuts binding at its end join every racer's relaxation (`live`). The cuts are derived
     /// over the model's bounds, so they hold at every node. `0` separates at the root only.
-    /// Default **`0`**; provisional, not fitted.
+    /// Default **`3`** (ADR 0285, separation below the root and the lattice streak are on by
+    /// default).
     pub node_cut_every: u64,
     /// With [`node_cut_every`](Self::node_cut_every), the most rounds the cut loop runs at one
     /// node. Default **`3`**; provisional, not fitted.
@@ -577,8 +584,8 @@ pub struct Options {
     /// With [`node_cut_every`](Self::node_cut_every), a row that separation below the root
     /// added leaves the relaxation once no node LP of the search has had it binding for this
     /// many nodes. A node stored with the row binding is solved on the relaxation it was stored
-    /// under, which still has the row. `0` keeps every row. Default **`0`**; no value is fitted
-    /// yet.
+    /// under, which still has the row. `0` keeps every row. Default **`4000`** (ADR 0285,
+    /// separation below the root and the lattice streak are on by default).
     pub node_cut_age: u64,
     /// A row of the root's frozen cut pool leaves the relaxation once no node LP of the search
     /// has had it binding for this many nodes, as a row added below the root does under
@@ -603,7 +610,8 @@ pub struct Options {
     /// `node_cut_every` when a loop adds a row. A search on which separation below the root
     /// finds nothing then stops paying for it: the row budget
     /// ([`node_cut_rows_share`](Self::node_cut_rows_share)) ends separation only once rows are added, and
-    /// a loop that adds none still re-solves its node's LP. Default **`false`**.
+    /// a loop that adds none still re-solves its node's LP. Default **`true`** (ADR 0285,
+    /// separation below the root and the lattice streak are on by default).
     pub node_cut_backoff: bool,
     /// With [`root_cuts`](Self::root_cuts), also separate c-MIR cuts from **aggregations** of
     /// the original rows, continuous variables complemented at their variable bounds where those
@@ -1371,6 +1379,7 @@ impl Default for Options {
             closed_root_capped_stall_rounds: 10,
             closed_root_unmoved_stall_rounds: 0,
             closed_root_needs_incumbent: false,
+            closed_root_lattice_first_round: true,
             closed_root_floor_secs: 0.0,
             closed_root_restart_stop: ClosedRootRestart::Shipped,
             probing_cutoff: true,
@@ -1392,13 +1401,13 @@ impl Default for Options {
             gmi_cuts: true,
             gmi_bases: 0,
             gmi_rounds: None,
-            node_cut_every: 0,
+            node_cut_every: 3,
             node_cut_rounds: 3,
             node_cut_rows_share: 1.0,
-            node_cut_age: 0,
+            node_cut_age: 4000,
             root_cut_age: 0,
             root_cut_path_age: 0,
-            node_cut_backoff: false,
+            node_cut_backoff: true,
             aggregation_cuts: true,
             cover_cuts: true,
             cover_compete: false,
@@ -1546,6 +1555,10 @@ impl std::fmt::Debug for Options {
             .field(
                 "closed_root_needs_incumbent",
                 &self.closed_root_needs_incumbent,
+            )
+            .field(
+                "closed_root_lattice_first_round",
+                &self.closed_root_lattice_first_round,
             )
             .field("closed_root_floor_secs", &self.closed_root_floor_secs)
             .field("closed_root_restart_stop", &self.closed_root_restart_stop)

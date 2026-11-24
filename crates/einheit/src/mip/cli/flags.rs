@@ -1010,6 +1010,21 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
+        value: ON_OFF,
+        group: Group::Cuts,
+        help: "Under the lattice trigger, give the closed-root loop an unmoved first round let in \
+               the capped streak when the bound sits on the objective's lattice below the \
+               incumbent.",
+        default: Some(|o| on_off(o.closed_root_lattice_first_round)),
+        key: Some("mip.closed_root.lattice_first_round"),
+        fields: &[field!(closed_root_lattice_first_round)],
+        apply: |p, v| {
+            p.opts.closed_root_lattice_first_round = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
         value: Value::Text {
             metavar: "S",
             needs: "seconds, at least 0",

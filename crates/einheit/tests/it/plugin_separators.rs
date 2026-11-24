@@ -138,6 +138,9 @@ fn base() -> mip::Options {
     // One racer: the arms compare runs and count rows.
     mip::Options {
         racers: 1,
+        // The rows below the root are the plugin's: einheit's own node loop would add rows the
+        // plugin's claim does not rest on.
+        node_cut_every: 0,
         ..mip::Options::default()
     }
 }

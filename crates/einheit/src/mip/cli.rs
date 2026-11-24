@@ -297,15 +297,16 @@
 //!   every `N`-th node a racer takes from the best of its frontier. The cut loop
 //!   runs at the node's point under the node's bounds, and the cuts binding at its end join every
 //!   racer's relaxation when they raised the node's bound; each is derived over the model's
-//!   bounds, so it holds at every node. `0` (default) separates at the root only.
+//!   bounds, so it holds at every node. `3` is the default (ADR 0285, separation below the root and the lattice streak are on by
+//!   default); `0` separates at the root only.
 //!   `mip.cuts.node.rounds=N` (default 3) is the most rounds at one node, and
 //!   `mip.cuts.node.rows_share=S` (default 1) the rows separation below the root may add in all, as a
 //!   share of the model's rows. `stats.node_cut_loops` and `stats.node_cuts` report the nodes
-//!   separated and the rows added. `mip.cuts.node.age=N` (default 0, off) takes such a row out
+//!   separated and the rows added. `mip.cuts.node.age=N` (default 4000; `0` keeps every row) takes such a row out
 //!   again once no node LP has had it binding for `N` nodes; `stats.node_cuts_removed` and
 //!   `stats.node_cut_misfits` report the rows that left and the nodes solved on an older
 //!   relaxation because their stored basis had a removed row binding.
-//!   `mip.cuts.node.backoff=true` (default off) makes a racer whose cut loop at a node adds no
+//!   `mip.cuts.node.backoff=true` (default on) makes a racer whose cut loop at a node adds no
 //!   row let twice as many frontier nodes pass before its next one, until a loop adds a row.
 //! - `mip.cuts.aggregation.rules=nearest|signed`: how that aggregation complements and eliminates
 //!   continuous variables. `signed` (default, ADR 0177, aggregated c-MIR uses the signed rules by

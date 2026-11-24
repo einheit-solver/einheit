@@ -2431,6 +2431,21 @@ fn on_lattice_below(bound_key: f64, incumbent_key: f64, step: f64) -> bool {
     steps >= 1.0 - 1e-6 && (steps - steps.round()).abs() <= 1e-6
 }
 
+/// Whether a closed-root loop runs the capped streak
+/// ([`Options::closed_root_capped_stall_rounds`]) under `trigger`: the lattice trigger gives it to
+/// the loop after a moved bound, and with `lattice_first_round`
+/// ([`Options::closed_root_lattice_first_round`]) to the loop an unmoved first round let in while
+/// the bound sits `on_lattice` below the incumbent ([`on_lattice_below`]).
+fn lattice_loop_runs_capped_streak(
+    trigger: ClosedRootTrigger,
+    first_round_unmoved: bool,
+    lattice_first_round: bool,
+    on_lattice: bool,
+) -> bool {
+    trigger == ClosedRootTrigger::Lattice
+        && (!first_round_unmoved || (lattice_first_round && on_lattice))
+}
+
 /// The share of the model's rows the root's cut pool must hold for its rows to join the tree as
 /// live rows that leave by age ([`Options::root_cut_age`]): with fewer the node LPs gain little
 /// and lose the cuts the root's children would not have had binding. Provisional, not fitted:
@@ -5759,12 +5774,22 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // On the first-round path, a streak of its own when one is set
             // ([`Options::closed_root_unmoved_stall_rounds`]).
             // A closed loop the lattice trigger let in after a moved bound runs the capped
-            // streak too: one stalled round is not the step it is there to find.
+            // streak too: one stalled round is not the step it is there to find. With
+            // [`Options::closed_root_lattice_first_round`] so does a loop an unmoved first round
+            // let in on a bound on the lattice below the incumbent. A restarted search runs it
+            // too: the floor the earlier root left proves an incumbent, it prunes no node.
             stall_rounds: if probe
                 || (closed
-                    && self.opts.closed_root_trigger == ClosedRootTrigger::Lattice
-                    && !self.root.first_round_unmoved)
-            {
+                    && lattice_loop_runs_capped_streak(
+                        self.opts.closed_root_trigger,
+                        self.root.first_round_unmoved,
+                        self.opts.closed_root_lattice_first_round,
+                        on_lattice_below(
+                            self.key(root.objective),
+                            self.shared.incumbent_key(),
+                            self.rule.granularity,
+                        ),
+                    )) {
                 self.opts.closed_root_capped_stall_rounds
             } else if closed && self.opts.closed_root_unmoved_stall_rounds > 0 {
                 self.opts.closed_root_unmoved_stall_rounds
@@ -9558,6 +9583,20 @@ mod tests {
         );
         assert!(!on_lattice_below(57.0, 58.0, 0.0), "no lattice");
         assert!(!on_lattice_below(57.0, f64::INFINITY, 1.0), "no incumbent");
+    }
+
+    /// The lattice trigger's closed loop runs the capped streak after a moved bound, and after an
+    /// unmoved first round only when the setting is on and the bound sits on the lattice.
+    #[test]
+    fn an_unmoved_first_round_on_the_lattice_runs_the_capped_streak_when_set() {
+        use super::lattice_loop_runs_capped_streak as streak;
+        use crate::mip::ClosedRootTrigger::{Capped, Lattice};
+        assert!(streak(Lattice, false, false, false), "a moved bound");
+        assert!(!streak(Lattice, true, false, true), "setting off");
+        assert!(!streak(Lattice, true, true, false), "off the lattice");
+        assert!(streak(Lattice, true, true, true));
+        assert!(!streak(Capped, true, true, true), "another trigger");
+        assert!(!streak(Capped, false, true, true), "another trigger");
     }
 
     /// The capped trigger asks for a backlog only after a shipped loop that moved the bound and
