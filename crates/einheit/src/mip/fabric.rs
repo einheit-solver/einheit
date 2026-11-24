@@ -448,6 +448,10 @@ pub(crate) struct Shared<'a> {
     ///
     /// [`Options::probing_cutoff`]: crate::mip::Options::probing_cutoff
     cutoff_probes: AtomicU64,
+    /// The bounds the last cutoff probe that did not prove the incumbent established
+    /// ([`Options::probing_cutoff_fixings`]), and how many times they have been replaced.
+    cutoff_bounds: std::sync::RwLock<Arc<Vec<(usize, f64, f64)>>>,
+    cutoff_bounds_version: AtomicU64,
     /// Probing's result when it races the root ([`Options::probing_race`]): published once
     /// by the racer that probed.
     probe: OnceLock<RacedProbe>,
@@ -746,6 +750,8 @@ impl<'a> Shared<'a> {
             memory_tight: AtomicBool::new(false),
             restart_allowed: false,
             cutoff_probes: AtomicU64::new(0),
+            cutoff_bounds: std::sync::RwLock::new(Arc::new(Vec::new())),
+            cutoff_bounds_version: AtomicU64::new(0),
             probe: OnceLock::new(),
             probe_taken: AtomicBool::new(false),
             closed_shape: AtomicBool::new(false),
@@ -1851,6 +1857,30 @@ impl<'a> Shared<'a> {
     #[inline]
     pub(crate) fn probe_bounds(&self) -> &[(usize, f64, f64)] {
         self.probe_bounds.get().map_or(&[], Vec::as_slice)
+    }
+
+    /// Publish the bounds a cutoff probe established under the incumbent's cutoff
+    /// ([`Options::probing_cutoff_fixings`]): every point better than the incumbent satisfies
+    /// them, so they hold for the rest of the search. A later probe runs under a lower cutoff and
+    /// replaces them.
+    pub(crate) fn publish_cutoff_bounds(&self, bounds: Vec<(usize, f64, f64)>) {
+        if let Ok(mut held) = self.cutoff_bounds.write() {
+            *held = Arc::new(bounds);
+            self.cutoff_bounds_version.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    /// How many times the cutoff probe's bounds have been published.
+    #[inline]
+    pub(crate) fn cutoff_bounds_version(&self) -> u64 {
+        self.cutoff_bounds_version.load(Ordering::Acquire)
+    }
+
+    /// The last cutoff probe's bounds ([`Self::publish_cutoff_bounds`]).
+    pub(crate) fn cutoff_bounds(&self) -> Arc<Vec<(usize, f64, f64)>> {
+        self.cutoff_bounds
+            .read()
+            .map_or_else(|_| Arc::new(Vec::new()), |held| Arc::clone(&held))
     }
 
     /// The same state for a search of a model with indicators `sides`, whose racers search `orig`

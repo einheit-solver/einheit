@@ -20,6 +20,9 @@ fn opts(on: bool, presolve: bool) -> mip::Options {
         racers: 1,
         presolve,
         coefficient_strengthening: on,
+        // A restart (the cutoff probe's bounds restart this model) runs probing's rounds, whose
+        // own activity pass counts in `strengthened` too; off, the count is this pass's alone.
+        implied_strengthening: mip::ImpliedStrengthening::Off,
         ..mip::Options::default()
     }
 }

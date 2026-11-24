@@ -2872,6 +2872,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "Keep the bounds a cutoff probe that did not prove the incumbent established, and \
+               apply them at every node: every point better than the incumbent satisfies them.",
+        default: Some(|o| on_off(o.probing_cutoff_fixings)),
+        key: Some("mip.probing.cutoff_fixings"),
+        fields: &[field!(probing_cutoff_fixings)],
+        apply: |p, v| {
+            p.opts.probing_cutoff_fixings = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--probing-order",
         value: Value::Choice(&["most-rows", "fewest-rows"]),
         group: Group::Presolve,

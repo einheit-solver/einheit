@@ -447,6 +447,12 @@ pub struct Options {
     /// root whose LP bound sits far from the optimum can still be closed at once. Default **on**
     /// (ADR 0187, cutoff probing runs by default).
     pub probing_cutoff: bool,
+    /// With [`probing_cutoff`](Self::probing_cutoff), keep the bounds a cutoff probe that did not
+    /// prove the incumbent established, and apply them at every node: they hold for every point
+    /// better than the incumbent. When a set fixes the restart share of the free integer columns
+    /// while a root-fixing restart is due, the lead restarts on it. Default **on** (ADR 0282, the
+    /// cutoff probe's fixings are kept by default).
+    pub probing_cutoff_fixings: bool,
     /// Fix-and-propagate's budget per walk of undone contradictions, retries and backtracks
     /// together ([`fixprop::MAX_FLIPS`] by default, provisional and not fitted).
     pub fix_propagate_flips: usize,
@@ -1358,6 +1364,7 @@ impl Default for Options {
             closed_root_floor_secs: 0.0,
             closed_root_restart_stop: ClosedRootRestart::Shipped,
             probing_cutoff: true,
+            probing_cutoff_fixings: true,
             fix_propagate_flips: fixprop::MAX_FLIPS,
             fix_propagate_backtrack: true,
             fix_propagate_repair: false,
@@ -1531,6 +1538,7 @@ impl std::fmt::Debug for Options {
             .field("closed_root_floor_secs", &self.closed_root_floor_secs)
             .field("closed_root_restart_stop", &self.closed_root_restart_stop)
             .field("probing_cutoff", &self.probing_cutoff)
+            .field("probing_cutoff_fixings", &self.probing_cutoff_fixings)
             .field("fix_propagate_flips", &self.fix_propagate_flips)
             .field("fix_propagate_backtrack", &self.fix_propagate_backtrack)
             .field("fix_propagate_repair", &self.fix_propagate_repair)
@@ -1784,6 +1792,11 @@ pub struct Solution {
     /// Probe sets run with the objective cutoff as a row ([`Options::probing_cutoff`]); `0` when
     /// off.
     pub cutoff_probes: u64,
+    /// Bounds the last cutoff probe that did not prove the incumbent left to the nodes
+    /// ([`Options::probing_cutoff_fixings`]); `0` when off.
+    pub cutoff_fixings: u64,
+    /// Nodes those bounds proved empty.
+    pub cutoff_fix_prunes: u64,
     /// Pump LP re-solves the feasibility pump performed (diagnostic; `0` when off).
     pub fp_pumps: u64,
     /// Feasibility pumps that ended on a verified point (diagnostic; `0` when off).

@@ -1188,6 +1188,8 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.heur_sub_mip_found += first.heur_sub_mip_found;
     later.sub_mip_carried += first.sub_mip_carried;
     later.cutoff_probes += first.cutoff_probes;
+    later.cutoff_fix_prunes += first.cutoff_fix_prunes;
+    later.cutoff_fixings = later.cutoff_fixings.max(first.cutoff_fixings);
     later.sb_probes += first.sb_probes;
     later.sb_iters += first.sb_iters;
     later.prop_tightenings += first.prop_tightenings;
@@ -1884,6 +1886,19 @@ fn cutoff_proves(
         Ok(Some(fixed)) if !report.stopped && !shared.halted() => fixed,
         Ok(_) => return (false, 0),
     };
+    if opts.probing_cutoff_fixings {
+        // Every point better than the incumbent satisfies the probe's bounds: they hold for the
+        // rest of the search ([`Options::probing_cutoff_fixings`]).
+        let bounds: Vec<(usize, f64, f64)> = (0..relax.num_cols())
+            .filter(|&j| {
+                fixed.col_lower[j] > relax.col_lower[j] || fixed.col_upper[j] < relax.col_upper[j]
+            })
+            .map(|j| (j, fixed.col_lower[j], fixed.col_upper[j]))
+            .collect();
+        if !bounds.is_empty() {
+            shared.publish_cutoff_bounds(bounds);
+        }
+    }
     let mut lp_opts = LpOptions {
         driver: Driver::Dual,
         presolve: PresolveMode::Off,
@@ -2741,6 +2756,8 @@ struct RacerStats {
     tempering_points: u64,
     /// Probe sets run with the objective cutoff as a row ([`Racer::cutoff_probe`]).
     cutoff_probes: u64,
+    /// Nodes the cutoff probe's bounds proved empty ([`Options::probing_cutoff_fixings`]).
+    cutoff_fix_prunes: u64,
     /// Feasibility-pump LP re-solves.
     fp_pumps: u64,
     /// Feasibility pumps that ended on a verified point.
@@ -3099,6 +3116,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.tempering_rounds += h.stats.tempering_rounds;
         o.stats.tempering_points += h.stats.tempering_points;
         o.stats.cutoff_probes += h.stats.cutoff_probes;
+        o.stats.cutoff_fix_prunes += h.stats.cutoff_fix_prunes;
         o.stats.fp_pumps += h.stats.fp_pumps;
         o.stats.fp_found += h.stats.fp_found;
         o.stats.node_retries += h.stats.node_retries;
@@ -3280,6 +3298,8 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         tempering_rounds: o.stats.tempering_rounds,
         tempering_points: o.stats.tempering_points,
         cutoff_probes: o.stats.cutoff_probes + shared.cutoff_probes(),
+        cutoff_fixings: shared.cutoff_bounds().len() as u64,
+        cutoff_fix_prunes: o.stats.cutoff_fix_prunes,
         fp_pumps: o.stats.fp_pumps,
         fp_found: o.stats.fp_found,
         dive_solves: o.stats.dive_solves,
@@ -3475,6 +3495,13 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The global bounds the root certificate implies at cutoff `root_fix_key`, as absolute
     /// `(col, lo, hi)` bound changes every node applies to its box.
     root_fixes: Vec<(usize, f64, f64)>,
+    /// The cutoff probe's bounds this racer applies at its nodes
+    /// ([`Options::probing_cutoff_fixings`]), and the version of them it read.
+    cutoff_bounds: Arc<Vec<(usize, f64, f64)>>,
+    cutoff_bounds_read: u64,
+    /// The version of the cutoff probe's bounds the lead last weighed for a restart
+    /// ([`Racer::cutoff_checkpoint`]).
+    cutoff_restart_read: u64,
     /// Scratch: the columns branched on along the path to the node being prepared, for
     /// lexicographic reduction's dynamic order ([`Options::symmetry_lexred`]).
     branched: Vec<u32>,
@@ -3772,6 +3799,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             proofs_read: 0,
             fresh: Vec::new(),
             root_fixes: Vec::new(),
+            cutoff_bounds: Arc::new(Vec::new()),
+            cutoff_bounds_read: 0,
+            cutoff_restart_read: 0,
             branched: Vec::new(),
             pending_restart: None,
             fixing_rate: submip::FixingRate::default(),
@@ -5257,6 +5287,55 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// every node applies. So do conflicts the root's clique table lacks, because it was built
     /// before the probe published them: the restarted root's table takes them. A conflict the
     /// table already holds, one the rows imply, restarts nothing. `None` searches on.
+    /// With [`Options::probing_cutoff_fixings`], the lead's restart on the cutoff probe's bounds:
+    /// when a newly published set fixes at least [`Options::restart_min_fixed_share`] of the
+    /// relaxation's free integer columns and a restart on root fixings is due
+    /// ([`Self::restart_is_due`]), the search starts over on the relaxation with those bounds,
+    /// keeping the incumbent, as a restart on reduced-cost fixings does: the bounds hold for
+    /// every point better than it.
+    fn cutoff_checkpoint(&mut self) -> Option<Restart> {
+        if !self.opts.probing_cutoff_fixings
+            || !self.opts.restart
+            || !self.lead()
+            || !self.shared.restart_allowed()
+            || self.shared.restart_spent()
+        {
+            return None;
+        }
+        let version = self.shared.cutoff_bounds_version();
+        if version == self.cutoff_restart_read {
+            return None;
+        }
+        self.cutoff_restart_read = version;
+        let bounds = self.shared.cutoff_bounds();
+        let relax = self.relax();
+        let free = |j: usize| relax.is_integer(j) && relax.col_lower[j] < relax.col_upper[j];
+        let n_free = (0..relax.num_cols()).filter(|&j| free(j)).count();
+        let mut model = relax.clone();
+        let mut fixed = 0;
+        for &(j, lo, hi) in bounds.iter() {
+            let (l, h) = (lo.max(model.col_lower[j]), hi.min(model.col_upper[j]));
+            if l > h + self.opts.feas_tol {
+                // Nothing better than the incumbent is left.
+                return Some(Restart::NothingBetter);
+            }
+            if l > h {
+                continue;
+            }
+            if free(j) && l == h {
+                fixed += 1;
+            }
+            model.col_lower[j] = l;
+            model.col_upper[j] = h;
+        }
+        if !restart::triggers(fixed, n_free, self.opts.restart_min_fixed_share)
+            || !self.restart_is_due()
+        {
+            return None;
+        }
+        Some(Restart::On(Box::new(model), fixed, false))
+    }
+
     fn probe_checkpoint(&mut self) -> Option<Restart> {
         if !self.lead() {
             return None;
@@ -7085,6 +7164,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 Some(Restart::NothingBetter) => return Stop::Proven,
                 None => {}
             }
+            match self.cutoff_checkpoint() {
+                Some(Restart::On(model, fixed, prepared)) => {
+                    self.pending_restart = Some((*model, fixed, prepared));
+                    return Stop::Restart;
+                }
+                Some(Restart::NothingBetter) => return Stop::Proven,
+                None => {}
+            }
             // Another racer's incumbent (this racer's own already moved the cutoff).
             let improved = self.sync_cutoff();
             if improved && R::ACTIVE {
@@ -7403,6 +7490,19 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             if prop.nb.tighten(j, lo, hi, tol).is_err() {
                 self.stats.prop_prunes += 1;
                 return Err(Infeasible);
+            }
+        }
+        if self.opts.probing_cutoff_fixings {
+            let version = shared.cutoff_bounds_version();
+            if version != self.cutoff_bounds_read {
+                self.cutoff_bounds_read = version;
+                self.cutoff_bounds = shared.cutoff_bounds();
+            }
+            for &(j, lo, hi) in self.cutoff_bounds.iter() {
+                if prop.nb.tighten(j, lo, hi, tol).is_err() {
+                    self.stats.cutoff_fix_prunes += 1;
+                    return Err(Infeasible);
+                }
             }
         }
         if propagates {

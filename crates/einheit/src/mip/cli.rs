@@ -992,6 +992,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.tempering_rounds={}", sol.tempering_rounds);
         println!("stats.tempering_points={}", sol.tempering_points);
         println!("stats.cutoff_probes={}", sol.cutoff_probes);
+        println!(
+            "stats.cutoff_fixings={}/{}",
+            sol.cutoff_fixings, sol.cutoff_fix_prunes
+        );
         println!("stats.restarts={}", sol.restarts);
         println!("stats.restart_fixed={}", sol.restart_fixed);
         println!("stats.implied_integers={}", sol.implied_integers);
