@@ -1010,6 +1010,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         );
         println!("stats.root_cuts={}", sol.root_cuts);
         println!("stats.root_cuts_gmi={}", sol.root_cuts_gmi);
+        println!("stats.root_gmi_base_cuts={}", sol.root_gmi_base_cuts);
         println!("stats.root_cuts_agg={}", sol.root_cuts_agg);
         println!("stats.root_cuts_stalled={}", sol.root_cuts_stalled);
         println!("stats.root_cuts_clique={}", sol.root_cuts_clique);

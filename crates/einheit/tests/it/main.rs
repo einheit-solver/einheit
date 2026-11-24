@@ -115,6 +115,7 @@ mod ft_shift_rides_elim_gate;
 mod ft_update_column_u_gate;
 mod ftran_col_routing_gate;
 mod ftran_exact_zero_stop_gate;
+mod gmi_bases;
 mod harris_ratio_test;
 mod hyper_cancel_gate;
 mod hyper_sparse;

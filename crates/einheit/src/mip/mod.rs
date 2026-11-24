@@ -549,6 +549,12 @@ pub struct Options {
     /// With [`root_cuts`](Self::root_cuts), separate Gomory mixed-integer cuts from the optimal
     /// tableau (the separator `gmi`). Default **on**.
     pub gmi_cuts: bool,
+    /// With [`gmi_cuts`](Self::gmi_cuts), each root round that separates GMI cuts also moves the
+    /// relaxation to up to this many other optimal vertices (by small random perturbations of the
+    /// costs) and separates GMI cuts at each, keeping those that cut off their own vertex: on a
+    /// degenerate optimal face one vertex has few fractional rows to cut from. `0` (default)
+    /// takes none.
+    pub gmi_bases: u32,
     /// With [`gmi_cuts`](Self::gmi_cuts), separate GMI cuts in the root loop's first this many
     /// rounds only ([`cuts::RootCutParams::gmi_rounds`]); `None` separates them in every round.
     /// Default **`None`**.
@@ -1384,6 +1390,7 @@ impl Default for Options {
             root_cut_per_round: cuts::ManagerParams::default().max_per_round,
             cmir_cuts: true,
             gmi_cuts: true,
+            gmi_bases: 0,
             gmi_rounds: None,
             node_cut_every: 0,
             node_cut_rounds: 3,
@@ -1560,6 +1567,7 @@ impl std::fmt::Debug for Options {
             .field("cmir_cuts", &self.cmir_cuts)
             .field("gmi_cuts", &self.gmi_cuts)
             .field("gmi_rounds", &self.gmi_rounds)
+            .field("gmi_bases", &self.gmi_bases)
             .field("node_cut_every", &self.node_cut_every)
             .field("node_cut_rounds", &self.node_cut_rounds)
             .field("node_cut_rows_share", &self.node_cut_rows_share)
@@ -1961,6 +1969,9 @@ pub struct Solution {
     pub root_cuts: u64,
     /// Of [`root_cuts`](Self::root_cuts), how many are GMI cuts (the rest are c-MIR).
     pub root_cuts_gmi: u64,
+    /// GMI cuts the root loop kept from other optimal vertices of its relaxation
+    /// ([`Options::gmi_bases`]), counted as they were added, whether or not the freeze kept them.
+    pub root_gmi_base_cuts: u64,
     /// Of [`root_cuts`](Self::root_cuts), how many are c-MIR cuts over aggregated rows.
     pub root_cuts_agg: u64,
     /// Of [`root_cuts`](Self::root_cuts), the cuts a loop that ran on had retired and kept all

@@ -114,6 +114,7 @@ default rule.
 | `cover_choice` | `mip.cuts.cmir.cover.choice=value\|knapsack` | <B k="carry">Value</B> | How a cover is chosen: by the items' contribution to the row, or as the most violated cover of the knapsack relaxation. |
 | `gmi_cuts` | `mip.cuts.gmi.enabled=true\|false` | <B k="carry">true</B> | Gomory mixed-integer cuts. |
 | `gmi_rounds` | `mip.cuts.gmi.rounds=N\|all` | <B k="off">None</B> | Separate GMI cuts in the root cut loop's first N rounds only; `all` (`None`) separates them in every round. |
+| `gmi_bases` | `mip.cuts.gmi.bases=N` | <B k="carry">0</B> | In each root round that separates GMI cuts, also separate them at up to N other optimal vertices of the relaxation, reached by small perturbations of the costs. |
 | `node_cut_every` | `mip.cuts.node.every=N\|off` | <B k="off">0</B> | Run the cut loop below the root as well, at every N-th node a racer takes from its frontier, with c-MIR, cover, aggregated c-MIR and zero-half cuts. The cuts are valid at every node. `off` separates at the root only. |
 | `node_cut_rounds` | `mip.cuts.node.rounds=N` | <B k="off">3</B> | With `mip.cuts.node.every`, the most rounds of the cut loop at one node. |
 | `node_cut_rows_share` | `mip.cuts.node.rows_share=S` | <B k="off">1.0</B> | With `mip.cuts.node.every`, the rows that separation below the root may add in total, as a share of the model's rows. `inf` sets no budget. |

@@ -1242,6 +1242,23 @@ pub static FLAGS: &[Flag] = &[
     Flag {
         name: "",
         value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Cuts,
+        help: "In each root round that separates GMI cuts, also separate them at up to N other \
+               optimal vertices of the relaxation, reached by small perturbations of the costs.",
+        default: Some(|o| o.gmi_bases.to_string()),
+        key: Some("mip.cuts.gmi.bases"),
+        fields: &[field!(gmi_bases)],
+        apply: |p, v| {
+            p.opts.gmi_bases = count("`mip.cuts.gmi.bases`", v)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
             metavar: "N|off",
             needs: "a count or `off`",
         },

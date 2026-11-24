@@ -1208,6 +1208,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.root_cut_run_on_rounds = first.root_cut_run_on_rounds;
     later.root_cuts = first.root_cuts;
     later.root_cuts_gmi = first.root_cuts_gmi;
+    later.root_gmi_base_cuts += first.root_gmi_base_cuts;
     later.root_cuts_agg = first.root_cuts_agg;
     later.root_cuts_stalled = first.root_cuts_stalled;
     later.root_cuts_indicator = first.root_cuts_indicator;
@@ -2843,6 +2844,8 @@ struct RootStats {
     /// Cuts in the frozen pool, and how many of them are GMI cuts.
     cuts: u64,
     cuts_gmi: u64,
+    /// GMI cuts the loop kept from other optimal vertices ([`Options::gmi_bases`]).
+    gmi_base_cuts: u64,
     cuts_agg: u64,
     cuts_stalled: u64,
     cuts_indicator: u64,
@@ -2900,6 +2903,7 @@ impl Default for RootStats {
             cut_run_on: 0,
             cuts: 0,
             cuts_gmi: 0,
+            gmi_base_cuts: 0,
             cuts_agg: 0,
             cuts_stalled: 0,
             cuts_indicator: 0,
@@ -3382,6 +3386,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         root_cut_run_on_rounds: o.root.cut_run_on,
         root_cuts: o.root.cuts,
         root_cuts_gmi: o.root.cuts_gmi,
+        root_gmi_base_cuts: o.root.gmi_base_cuts,
         root_cuts_agg: o.root.cuts_agg,
         root_cuts_stalled: o.root.cuts_stalled,
         root_cuts_indicator: o.root.cuts_indicator,
@@ -5816,6 +5821,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             },
             cmir: self.opts.cmir_cuts,
             gmi: self.opts.gmi_cuts,
+            gmi_bases: self.opts.gmi_bases,
             // The closed-root shape keeps GMI in every round: its own families decide its rounds.
             gmi_rounds: if closed {
                 u32::MAX
@@ -5895,6 +5901,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.root.first_round_unmoved = run.first_round_unmoved;
         }
         self.root.capped_rounds = run.capped_rounds;
+        self.root.gmi_base_cuts += run.gmi_base_cuts;
         if self.lead() {
             self.root_cliques = table;
         }

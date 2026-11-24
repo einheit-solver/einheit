@@ -422,6 +422,10 @@ pub struct RootCutParams<'a> {
     pub gmi_rounds: u32,
     /// The arithmetic GMI cuts are derived in; both give the same cuts.
     pub derivation: Derivation,
+    /// With [`gmi`](Self::gmi), in each round that separates GMI cuts, also take this many other
+    /// optimal vertices of the round's relaxation (small perturbations of its costs) and separate GMI
+    /// cuts at each, keeping those that cut off their own vertex. `0` takes none.
+    pub gmi_bases: u32,
     /// The pool's nonzero budget as a share of the model's nonzeros ([`POOL_NNZ_SHARE`]);
     /// `f64::INFINITY` lifts it.
     pub pool_share: f64,
@@ -463,6 +467,7 @@ impl Default for RootCutParams<'_> {
             gmi: true,
             gmi_rounds: u32::MAX,
             derivation: Derivation::Dyadic,
+            gmi_bases: 0,
             pool_share: POOL_NNZ_SHARE,
             indicators: None,
             cliques: None,
@@ -525,6 +530,8 @@ pub struct RootCutRun {
     pub pool_stalled: u64,
     /// Rounds that accepted the full per-round cap ([`RootCutParams::stop_uncapped_first`]).
     pub capped_rounds: u32,
+    /// GMI cuts kept from other optimal vertices ([`RootCutParams::gmi_bases`]).
+    pub gmi_base_cuts: u64,
 }
 
 impl RootCutRun {
@@ -776,6 +783,87 @@ fn restore_stalled_cuts(
 }
 
 /// Seconds left before `deadline`; `None` = no deadline, `Some(0.0)` = expired.
+/// The size of the objective perturbation that moves the relaxation to another optimal vertex, as
+/// a share of each nonbasic column's cost (plus one). Provisional, not fitted: small enough that the perturbed optimum
+/// is a vertex of the optimal face on well-scaled models, which [`other_optimal_vertices`] checks.
+const GMI_BASES_PERTURB: f64 = 1e-6;
+
+/// Up to `params.gmi_bases` optimal vertices of `model` other than `x`: each the optimum of the
+/// relaxation under a small random perturbation of its nonbasic columns' costs, warm-started from
+/// `basis`, kept
+/// when its objective under the model's own costs equals `objective` (within a relative 1e-9)
+/// and its basis differs from `basis`. A GMI cut needs only a basis and its vertex, so the cuts
+/// separated at these are valid whatever the perturbation; the check keeps them on the face the
+/// loop is trying to cut off.
+#[allow(clippy::too_many_arguments)]
+fn other_optimal_vertices(
+    model: &Model,
+    x: &[f64],
+    basis: &[BasisStatus],
+    objective: f64,
+    params: &RootCutParams,
+    lp_opts: &LpOptions,
+    deadline: Option<Instant>,
+    index: u32,
+) -> Vec<(Vec<f64>, Vec<BasisStatus>)> {
+    let n = model.num_cols();
+    let tol = 1e-9 * objective.abs().max(1.0);
+    let mut found: Vec<(Vec<f64>, Vec<BasisStatus>)> = Vec::new();
+    for k in 0..params.gmi_bases {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            break;
+        }
+        let mut rng = 0x9e37_79b9_7f4a_7c15u64 ^ (u64::from(index) << 32 | u64::from(k));
+        // Only the nonbasic columns' costs move: the duals stay the round's, so a column whose
+        // reduced cost the perturbation cannot outweigh stays out, and the columns that enter are
+        // those of the optimal face (reduced cost zero).
+        let mut perturbed = model.clone();
+        for (j, c) in perturbed.obj.iter_mut().enumerate() {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            if basis[j] == BasisStatus::Basic {
+                continue;
+            }
+            let u = (rng >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0;
+            *c += GMI_BASES_PERTURB * (1.0 + c.abs()) * u;
+        }
+        let mut o = lp_opts.clone();
+        o.time_limit = left(deadline).or(lp_opts.time_limit);
+        let sol = reoptimize(
+            &perturbed,
+            &WarmStart {
+                basis,
+                bound_changes: params.node_bounds,
+            },
+            &o,
+        );
+        if sol.status != LpStatus::Optimal || sol.x.len() < n || sol.var_status.as_slice() == basis
+        {
+            continue;
+        }
+        let value = model
+            .obj
+            .iter()
+            .zip(&sol.x[..n])
+            .map(|(c, v)| c * v)
+            .sum::<f64>()
+            + model.obj_offset;
+        let at = model
+            .obj
+            .iter()
+            .zip(&x[..n])
+            .map(|(c, v)| c * v)
+            .sum::<f64>()
+            + model.obj_offset;
+        if (value - at).abs() > tol || found.iter().any(|(_, b)| b == &sol.var_status) {
+            continue;
+        }
+        found.push((sol.x, sol.var_status));
+    }
+    found
+}
+
 fn left(deadline: Option<Instant>) -> Option<f64> {
     deadline.map(|d| d.saturating_duration_since(Instant::now()).as_secs_f64())
 }
@@ -1013,6 +1101,7 @@ pub(crate) fn root_cut_loop_with(
         run_on_rounds: 0,
         pool_stalled: 0,
         capped_rounds: 0,
+        gmi_base_cuts: 0,
     };
     let mut rows = RowView::new(lp);
     let mut cuts: Vec<Cut> = Vec::new();
@@ -1086,10 +1175,43 @@ pub(crate) fn root_cut_loop_with(
         separation.separate(&mut round, &mut candidates, &mut families);
         debug_assert_eq!(families.len(), candidates.len());
         let n_fresh = candidates.len();
+        let n_inactive = inactive.len();
         candidates.extend(inactive.iter().map(|(c, _)| c.clone()));
         // Efficacy order, then the nonzero budget: a cut that would overrun it is passed over
         // for a smaller one.
         let mut accepted = select_indices(&candidates, lp, x, &params.manager);
+        // GMI cuts from other optimal vertices of the relaxation: each is selected at the vertex
+        // it cuts off, not at the round's point, which it may leave standing (it cuts the
+        // optimal face elsewhere). They join the round after its own selection.
+        if params.gmi && params.gmi_bases > 0 && index < params.gmi_rounds && !running_on {
+            let model_rows = cur_rows.as_ref().unwrap_or(&rows);
+            for (vx, vbasis) in other_optimal_vertices(
+                model,
+                x,
+                basis,
+                objective,
+                params,
+                lp_opts,
+                separation_deadline,
+                index,
+            ) {
+                let found = separate_gmi(
+                    model,
+                    model_rows,
+                    &vx,
+                    &vbasis,
+                    &params.mir,
+                    &params.manager,
+                    separation_deadline,
+                    params.derivation,
+                );
+                for i in select_indices(&found, lp, &vx, &params.manager) {
+                    accepted.push(candidates.len());
+                    candidates.push(found[i].clone());
+                }
+            }
+            run.gmi_base_cuts += (candidates.len() - n_fresh - n_inactive) as u64;
+        }
         let selected = !accepted.is_empty();
         let mut round_nnz = 0usize;
         accepted.retain(|&i| {
@@ -1129,9 +1251,11 @@ pub(crate) fn root_cut_loop_with(
             cuts.push(candidates[i].clone());
             if i < n_fresh {
                 family.push(families[i]);
-            } else {
+            } else if i < n_fresh + n_inactive {
                 family.push(inactive[i - n_fresh].1);
                 revived.push(i - n_fresh);
+            } else {
+                family.push(Family::Gmi);
             }
         }
         let relax = with_cuts(lp, &cuts);
