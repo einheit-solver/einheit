@@ -244,6 +244,12 @@ impl ImpliedStrengthening {
     }
 }
 
+/// The passes over the model's nonzeros one side of one probe may spend in the search's probing
+/// (ADR 0280, probing's lift rounds with ten passes a probe side are on by default).
+/// [`probing::SIDE_PASSES`] stays the budget's own default.
+// Ten is the value the fit on the forge chose for the lift rounds.
+pub const SEARCH_SIDE_PASSES: f64 = 10.0;
+
 /// Options for a MIP solve. LP-side knobs ride in [`Options::lp`]; the driver forces the two
 /// v1 invariants on it at entry (dual simplex, presolve off) rather than trusting the caller.
 #[derive(Clone)]
@@ -805,7 +811,9 @@ pub struct Options {
     /// MILP gate decides. [`Solution::probing`] reports what it found.
     pub probing: bool,
     /// Probing's work budget ([`probing::ProbeBudget`]): the per-side and total passes, and the
-    /// probes in a row that may find nothing before it stops. Provisional values, not fitted.
+    /// probes in a row that may find nothing before it stops. The search's probe sides spend
+    /// [`SEARCH_SIDE_PASSES`] passes (ADR 0280, probing's lift rounds with ten passes a probe side
+    /// are on by default); the total and the stall are provisional, not fitted.
     pub probing_budget: probing::ProbeBudget,
     /// **Probing races the root** ([`probing::probe_until`]): instead of probing before the
     /// search, one racer probes every binary while the lead solves the root, and joins the search
@@ -967,7 +975,8 @@ pub struct Options {
     /// probe's result: in a search the root restart ([`restart`](Self::restart),
     /// [`restart_min_fixed_share`](Self::restart_min_fixed_share)) started on the racing probe's bounds, or in the
     /// first search when [`probing`](Self::probing) asks for probing before it. A search that
-    /// substituted equivalences out does not restart again. Default off.
+    /// substituted equivalences out does not restart again. Default **`Lift`** (ADR 0280,
+    /// probing's lift rounds with ten passes a probe side are on by default).
     pub implied_strengthening: ImpliedStrengthening,
     /// After presolve, set every binary that a dual argument lets follow a switch equal to it
     /// ([`dual_agg`]): a binary whose one up-lock is a row `Σ a x − a_z z ≤ 0` that `z = 0` closes
@@ -1400,7 +1409,10 @@ impl Default for Options {
             clique_strengthening: false,
             parity: true,
             probing: false,
-            probing_budget: probing::ProbeBudget::default(),
+            probing_budget: probing::ProbeBudget {
+                side_passes: SEARCH_SIDE_PASSES,
+                ..probing::ProbeBudget::default()
+            },
             probing_race: true,
             heuristic_queue: true,
             heuristic_queue_time: HeurTime::Thread,
@@ -1424,7 +1436,7 @@ impl Default for Options {
             symmetry_leaders_with_objective: false,
             implied_integers: true,
             coefficient_strengthening: true,
-            implied_strengthening: ImpliedStrengthening::Off,
+            implied_strengthening: ImpliedStrengthening::Lift,
             dual_aggregation: true,
             heuristic_queue_one_racer: true,
             heuristic_queue_capacity: 64,

@@ -99,6 +99,9 @@ fn opts(sub_mip: bool, node_limit: Option<u64>) -> mip::Options {
         // The closed-root phase off: with no point from the heuristics it would find one before
         // the sub-MIP these tests measure.
         closed_root: false,
+        // No probing rounds: they reshape the triangle, and the root incumbent must be the
+        // heuristic's 13 for RINS to improve on it.
+        implied_strengthening: mip::ImpliedStrengthening::Off,
         heuristics: vec![poor()],
         ..mip::Options::default()
     }

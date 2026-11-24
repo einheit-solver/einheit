@@ -137,6 +137,10 @@ fn a_walk_before_the_loop_that_finds_nothing_walks_again_after_it() {
         // at the root, and the test needs the root branched. No parity check: the equation makes
         // y odd, which fixes y = 1 and leaves no walk to run. No restart: the root's reduced-cost
         // fixing would restart on a model whose root closes, and the test needs the root branched.
+        // No probing rounds and probing's own side budget: both reshape the model, and the
+        // walks must find nothing on it.
+        implied_strengthening: mip::ImpliedStrengthening::Off,
+        probing_budget: mip::probing::ProbeBudget::default(),
         root_cuts: false,
         restart: false,
         probing_cutoff: false,

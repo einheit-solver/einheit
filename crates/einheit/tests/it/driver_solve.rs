@@ -607,6 +607,10 @@ fn a_point_the_original_rejects_by_a_hair_is_carried_onto_it() {
         &lp,
         &mip::Options {
             racers: 1, // one racer: the search's points, and so the repair, are the same each run
+            // No probing rounds and probing's own side budget: both reshape the model the search
+            // runs on, and the test needs the search to meet the point the original rejects.
+            implied_strengthening: mip::ImpliedStrengthening::Off,
+            probing_budget: mip::probing::ProbeBudget::default(),
             ..mip::Options::default().with_brancher(mip::BranchingRule::most_fractional())
         },
     );

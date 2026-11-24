@@ -1118,6 +1118,10 @@ impl Sides {
         let mut rows = vec![(0u32, 0.0f64); count[m]];
         for j in (0..n).filter(|&j| binary(lp, j)) {
             for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                // An explicit zero is not counted above, so it takes no slot.
+                if lp.val[k] == 0.0 {
+                    continue;
+                }
                 let i = lp.row_idx[k];
                 rows[fill[i]] = (j as u32, lp.val[k]);
                 fill[i] += 1;
@@ -2534,6 +2538,32 @@ mod tests {
         assert_eq!(of(1, 2), vec![2]);
         assert_eq!(of(2, 3), vec![1]);
         assert_eq!(of(3, 4), vec![0]);
+    }
+
+    /// A binary with an explicit zero coefficient in a row takes no slot in that row's sides: the
+    /// count skips zeros, and filling a slot for one overran the row (a presolve that tightens a
+    /// coefficient to zero leaves such an entry).
+    #[test]
+    fn an_explicit_zero_coefficient_takes_no_side_slot() {
+        let mut b = ModelBuilder::new();
+        let x = b.add_var("x", 0.0, 0.0, 1.0);
+        let y = b.add_var("y", 0.0, 0.0, 1.0);
+        b.add_constraint("pack", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 1.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary, VarType::Binary];
+        // A second row, holding only an explicit zero on y: column y gets the entry (row 1, 0.0).
+        lp.row_lower.push(f64::NEG_INFINITY);
+        lp.row_upper.push(1.0);
+        lp.row_names.push("zero".into());
+        let at = lp.col_ptr[2];
+        lp.row_idx.insert(at, 1);
+        lp.val.insert(at, 0.0);
+        lp.col_ptr[2] += 1;
+        let sides = Sides::new(&lp);
+        let mut seen = vec![0u32; lp.num_cols()];
+        let mut out = Vec::new();
+        sides.conflicts(0, |_| true, &mut seen, 1, &mut out, &mut 0);
+        assert_eq!(out, vec![1], "the packing row still pairs x with y");
     }
 
     /// One job on `k` interchangeable machines: `x_k` puts the job on machine `k`, opening it costs

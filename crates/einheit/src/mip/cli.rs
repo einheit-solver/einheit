@@ -442,8 +442,9 @@
 //!   races the root by default); `off` turns probing off.
 //! - `mip.probing.passes=P`, `mip.probing.side_passes=S`, `mip.probing.stall=K`: probing's work budget —
 //!   the passes over the model's nonzeros all probes and one side may spend, and the probes in a
-//!   row that may find nothing before it stops (`0`, the default, never stops on that). The
-//!   defaults are provisional; the settings exist to fit them. `stats.probing_stalled` reports a
+//!   row that may find nothing before it stops (`0`, the default, never stops on that). A side
+//!   spends 10 passes by default (ADR 0280, probing's lift rounds with ten passes a probe side are
+//!   on by default); the total and the stall are provisional. `stats.probing_stalled` reports a
 //!   stall stop.
 //! - `mip.probing.cutoff=true|false`: on a thread beside the racers, each time the incumbent improves,
 //!   probe the binaries with the objective cutoff as a row; probes that leave no better point
@@ -474,14 +475,15 @@
 //! - `mip.presolve.coefficient_strengthening=true|false`: before the search, shrink integer columns' coefficients
 //!   in one-sided rows to the row's excess ([`Options::coefficient_strengthening`]). Default `on`.
 //!   `stats.strengthened_coefficients` and `stats.strengthened_rows` report the pass.
-//! - `mip.presolve.implied_strengthening=off|probe|aggregate|full`: in a search the root restart starts
+//! - `mip.presolve.implied_strengthening=off|probe|aggregate|full|lift`: in a search the root restart starts
 //!   on the racing probe's bounds, rounds on what probing's two sides derive
 //!   ([`Options::implied_strengthening`]): `probe` probes every binary before that search,
 //!   `aggregate` also substitutes out the binaries both sides fix to opposite values, `full` also
 //!   tightens one-sided rows' coefficients by the bounds probing established and implied, `lift`
 //!   also adds a probed binary to the one-sided rows its side leaves slack; round after round
 //!   until nothing changes. The racing probe counts those binaries toward the restart
-//!   share. Default `off`.
+//!   share. Default `lift` (ADR 0280, probing's lift rounds with ten passes a probe side are on
+//!   by default).
 //!   `stats.implied_aggregated`, `stats.implied_coefficients`, `stats.implied_rows`,
 //!   `stats.implied_lifted` and `stats.implied_rounds` report it.
 //! - `mip.presolve.symmetry.enabled=true|false`: before the search, find the model's symmetries and add Schreier–Sims

@@ -454,6 +454,11 @@ fn big_m_rows_search_the_big_m_formulation() {
         let opts = mip::Options {
             propagation,
             presolve: false,
+            // No probing rounds and probing's own side budget: the model with indicators probes
+            // and rounds differently, so the big-M model must not take them for the two searches
+            // to match node for node.
+            implied_strengthening: mip::ImpliedStrengthening::Off,
+            probing_budget: mip::probing::ProbeBudget::default(),
             ..one_racer()
         };
         let big_m = mip::solve(
