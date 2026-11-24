@@ -1,7 +1,7 @@
 //! Local-MIP alone on one model, from every column's bound nearest zero: what the search finds
 //! and when, with no LP and no tree beside it.
 //!
-//! `cargo run --profile dist -p einheit --example local_mip_trail -- <model.mps> [passes] [seeds]`
+//! `cargo run --profile dist -p einheit --example local_mip_trail -- <model.mps> [passes] [seeds] [first-passes] [escape-last]`
 //! prints, per seed, one line for each point the search hands over (seconds, objective in the
 //! model's sense, whether it verifies) and one line for the search's outcome. The prune rule is
 //! the model's with its implied integers, so the target is the next lattice value where the
@@ -19,6 +19,11 @@ fn main() {
         .next()
         .map_or(PASSES, |s| s.parse().expect("a pass budget"));
     let seeds: u64 = args.next().map_or(1, |s| s.parse().expect("a seed count"));
+    let defaults = Budget::default();
+    let first_passes: f64 = args.next().map_or(defaults.first_passes, |s| {
+        s.parse().expect("a first-point pass budget")
+    });
+    let escape_last = args.next().is_some_and(|s| s == "1" || s == "true");
     let text = if path.ends_with(".gz") {
         let out = std::process::Command::new("gzip")
             .args(["-dc", &path])
@@ -54,7 +59,10 @@ fn main() {
             seed,
             Budget {
                 passes,
-                ..Budget::default()
+                first_passes,
+                stall_passes: defaults.stall_passes.max(first_passes),
+                escape_last,
+                ..defaults
             },
             &mut |x| {
                 let objective =

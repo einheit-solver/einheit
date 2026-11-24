@@ -2547,6 +2547,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "With Local-MIP, the escape step at a local optimum forbids only the reverse of the \
+               move just taken, instead of every column's tabu.",
+        default: Some(|o| on_off(o.local_mip_escape_last)),
+        key: Some("mip.heuristics.local_mip.escape_last"),
+        fields: &[field!(local_mip_escape_last)],
+        apply: |p, v| {
+            p.opts.local_mip_escape_last = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--sb-parallel-root",
         value: ON_OFF,
         group: Group::Branching,

@@ -75,6 +75,10 @@ pub struct Budget {
     /// add the objective's term only from then on. Off, the objective's weight counts from the
     /// start. Not a work budget, but read with it.
     pub feasible_first: bool,
+    /// At a local optimum, the escape step forbids only the reverse of the move just taken, as
+    /// the published method does, so it always moves when a candidate exists. Off, the escape
+    /// keeps every column's tabu, and a step whose candidates are all tabu moves nothing.
+    pub escape_last: bool,
 }
 
 impl Default for Budget {
@@ -84,6 +88,7 @@ impl Default for Budget {
             stall_passes: STALL_PASSES,
             first_passes: FIRST_PASSES,
             feasible_first: false,
+            escape_last: false,
         }
     }
 }
@@ -196,6 +201,12 @@ struct Search<'a> {
     work: u64,
     /// [`Budget::feasible_first`].
     feasible_first: bool,
+    /// [`Budget::escape_last`], whether the step is escaping a local optimum, and the last
+    /// move taken: its column (`usize::MAX` before the first) and whether it went up.
+    escape_last: bool,
+    escaping: bool,
+    last_col: usize,
+    last_up: bool,
     rng: u64,
 }
 
@@ -279,6 +290,10 @@ impl<'a> Search<'a> {
             work: 0,
             rng: seed | 1,
             feasible_first: false,
+            escape_last: false,
+            escaping: false,
+            last_col: usize::MAX,
+            last_up: false,
         };
         s.recompute();
         s
@@ -422,13 +437,20 @@ impl<'a> Search<'a> {
         if d.abs() <= SAME || !d.is_finite() {
             return;
         }
-        let from = if d > 0.0 {
-            self.up_from[j]
+        if self.escaping {
+            // The escape forbids only the way back of the move just taken.
+            if j == self.last_col && (d > 0.0) != self.last_up {
+                return;
+            }
         } else {
-            self.down_from[j]
-        };
-        if self.step < from {
-            return;
+            let from = if d > 0.0 {
+                self.up_from[j]
+            } else {
+                self.down_from[j]
+            };
+            if self.step < from {
+                return;
+            }
         }
         let s = self.score(j, d);
         if self.pick == usize::MAX
@@ -583,6 +605,8 @@ impl<'a> Search<'a> {
         let (j, value) = (self.pick, self.pick_value);
         let up = value > self.x[j];
         self.set(j, value);
+        self.last_col = j;
+        self.last_up = up;
         let until = self.step + 1 + TABU_BASE + self.below(TABU_SPREAD) as u64;
         if up {
             self.down_from[j] = until;
@@ -646,12 +670,14 @@ impl<'a> Search<'a> {
         }
         self.reweigh();
         self.clear();
+        self.escaping = self.escape_last;
         if !self.violated.is_empty() {
             let k = self.below(self.violated.len());
             let i = self.violated[k] as usize;
             self.tight_moves(i, ESCAPE_MOVES);
         }
         self.break_moves(ESCAPE_MOVES);
+        self.escaping = false;
         if self.pick == usize::MAX {
             return (true, false);
         }
@@ -759,6 +785,7 @@ pub fn local_mip(
     let offer_gap = (OFFER_PASSES * nnz) as u64;
     let mut s = Search::new(lp, rows, rule, feas_tol, min_step, seed, start);
     s.feasible_first = budget.feasible_first;
+    s.escape_last = budget.escape_last;
     if s.violated.is_empty() {
         if s.cost_cols.is_empty() {
             // Nothing can beat a feasible start on a model with no objective.
@@ -920,6 +947,43 @@ mod tests {
             assert!(!s.has_best);
             assert_eq!(s.score(0, 1.0).0, want, "feasible_first {first}");
         }
+    }
+
+    /// The escape with `escape_last` passes over every column's tabu but the way back of the
+    /// move just taken; without it a tabu column is no candidate.
+    #[test]
+    fn the_escape_forbids_only_the_way_back_of_the_last_move() {
+        let mut b = ModelBuilder::new();
+        let x0 = b.add_var("x0", 1.0, 0.0, 1.0);
+        let x1 = b.add_var("x1", 1.0, 0.0, 1.0);
+        b.add_constraint("cover", &[(x0, 1.0), (x1, 1.0)], 1.0, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        let rows = RowView::new(&lp);
+        let rule = PruneRule::for_model(&lp);
+        let mut s = Search::new(&lp, &rows, &rule, 1e-6, 1e-4, SEED, &[0.0, 0.0]);
+        // Both columns tabu upward for many steps; column 1 last moved down.
+        s.up_from = vec![u64::MAX; 2];
+        s.last_col = 1;
+        s.last_up = false;
+        for (escaping, col, want) in [(false, 0, usize::MAX), (true, 0, 0), (true, 1, usize::MAX)] {
+            s.clear();
+            s.escaping = escaping;
+            s.consider(col, 1.0);
+            assert_eq!(s.pick, want, "escaping {escaping}, column {col}");
+        }
+        // Down from 1 is not column 1's way back, so the escape takes it.
+        s.x[1] = 1.0;
+        s.clear();
+        s.escaping = true;
+        s.down_from = vec![u64::MAX; 2];
+        s.last_up = true;
+        s.consider(1, 0.0);
+        assert_eq!(s.pick, usize::MAX, "the way back of an upward move");
+        s.last_up = false;
+        s.clear();
+        s.consider(1, 0.0);
+        assert_eq!(s.pick, 1, "down after a downward move");
     }
 
     #[test]
