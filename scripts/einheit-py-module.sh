@@ -25,6 +25,17 @@ esac
 
 cd "$(dirname "$0")/../crates/einheit-py"
 
+# `maturin develop` installs the dev group with `uv pip install --group`, which uv takes from 0.6.7
+# on. The project's `required-version` says so too, but a uv older than that setting only warns
+# about it, and maturin then fails without saying why. Check the uv this shell resolves.
+required_uv=0.6.7
+found_uv=$(uv --version | awk '{print $2}')
+if [ "$(printf '%s\n%s\n' "$required_uv" "$found_uv" | sort -V | head -n 1)" != "$required_uv" ]; then
+    echo "error: uv $found_uv is first on PATH ($(command -v uv)); building einheit-py needs uv $required_uv or newer." >&2
+    echo "       Upgrade it, or put a newer uv first on PATH (\`which -a uv\` lists them)." >&2
+    exit 1
+fi
+
 # The dependencies and the dev tools, not the project: installing the project is the build.
 uv sync --quiet --inexact --no-install-project
 

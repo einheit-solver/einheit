@@ -29,6 +29,11 @@ requires = ["maturin>=1.7,<2"]
 build-backend = "maturin"
 
 # In this repository the `cli` extra builds the command from the sibling crate.
+[tool.uv]
+# `maturin develop` installs the dev group with `uv pip install --group`, which uv takes from
+# 0.6.7 on; an older uv fails inside maturin with an unhelpful message.
+required-version = ">=0.6.7"
+
 [tool.uv.sources]
 einheit-cli = { path = "../einheit" }
 
