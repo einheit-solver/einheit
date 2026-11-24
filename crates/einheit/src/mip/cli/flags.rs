@@ -2531,6 +2531,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "With Local-MIP, score moves on the rows alone until the search holds a feasible \
+               point.",
+        default: Some(|o| on_off(o.local_mip_feasible_first)),
+        key: Some("mip.heuristics.local_mip.feasible_first"),
+        fields: &[field!(local_mip_feasible_first)],
+        apply: |p, v| {
+            p.opts.local_mip_feasible_first = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--sb-parallel-root",
         value: ON_OFF,
         group: Group::Branching,

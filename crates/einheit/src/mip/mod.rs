@@ -907,6 +907,11 @@ pub struct Options {
     /// and a weighted objective. Before feasibility jump it runs once from every column's bound
     /// nearest zero. Default **on**.
     pub local_mip: bool,
+    /// With [`local_mip`](Self::local_mip), the search scores its moves on the rows alone until
+    /// it holds a point that meets every row, and adds the objective's term from then on, as
+    /// the published method does. Off, the objective's weight counts from the start. Default
+    /// **off**.
+    pub local_mip_feasible_first: bool,
     /// Before the search, find the model's symmetries and add Schreier–Sims cuts ([`symmetry`]):
     /// for a leader column and its orbit, `x_leader ≥ x_j` on every other member, down a chain of
     /// stabilizers. Where a row forbids a member and its leader at 1 together, the member is fixed
@@ -1428,6 +1433,7 @@ impl Default for Options {
             feasible_rounding: false,
             feasible_rounding_equalities: false,
             local_mip: true,
+            local_mip_feasible_first: false,
             symmetry: true,
             symmetry_orbitopes: true,
             symmetry_lexred: None,

@@ -71,6 +71,10 @@ pub struct Budget {
     pub stall_passes: f64,
     /// The work before the first point that meets every row ([`FIRST_PASSES`] by default).
     pub first_passes: f64,
+    /// Score moves on the rows alone until the search holds a point that meets every row, and
+    /// add the objective's term only from then on. Off, the objective's weight counts from the
+    /// start. Not a work budget, but read with it.
+    pub feasible_first: bool,
 }
 
 impl Default for Budget {
@@ -79,6 +83,7 @@ impl Default for Budget {
             passes: PASSES,
             stall_passes: STALL_PASSES,
             first_passes: FIRST_PASSES,
+            feasible_first: false,
         }
     }
 }
@@ -189,6 +194,8 @@ struct Search<'a> {
     lifted_at: u64,
     step: u64,
     work: u64,
+    /// [`Budget::feasible_first`].
+    feasible_first: bool,
     rng: u64,
 }
 
@@ -271,6 +278,7 @@ impl<'a> Search<'a> {
             step: 0,
             work: 0,
             rng: seed | 1,
+            feasible_first: false,
         };
         s.recompute();
         s
@@ -362,7 +370,11 @@ impl<'a> Search<'a> {
     fn score(&mut self, j: usize, d: f64) -> (f64, f64) {
         let lp = self.lp;
         let dk = self.cost[j] * d;
-        let mut progress = if dk < 0.0 {
+        // Before its first feasible point the search may read the rows alone.
+        let rows_only = self.feasible_first && !self.has_best;
+        let mut progress = if rows_only {
+            0.0
+        } else if dk < 0.0 {
             self.obj_weight
         } else if dk > 0.0 {
             -self.obj_weight
@@ -746,6 +758,7 @@ pub fn local_mip(
     );
     let offer_gap = (OFFER_PASSES * nnz) as u64;
     let mut s = Search::new(lp, rows, rule, feas_tol, min_step, seed, start);
+    s.feasible_first = budget.feasible_first;
     if s.violated.is_empty() {
         if s.cost_cols.is_empty() {
             // Nothing can beat a feasible start on a model with no objective.
@@ -888,6 +901,27 @@ mod tests {
 
     /// From all zeros no row of the ring holds: tight moves reach a cover, and the search then
     /// improves it to the optimum, every other column.
+    /// Before its first feasible point a search with `feasible_first` scores a move on the rows
+    /// alone: setting `x0` repairs the cover row whatever it costs, so its progress is the row's
+    /// weight; without it the objective's weight takes that back.
+    #[test]
+    fn a_feasible_first_search_scores_the_rows_alone_before_its_first_point() {
+        let mut b = ModelBuilder::new();
+        let x0 = b.add_var("x0", 1.0, 0.0, 1.0);
+        let x1 = b.add_var("x1", 1.0, 0.0, 1.0);
+        b.add_constraint("cover", &[(x0, 1.0), (x1, 1.0)], 1.0, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        let rows = RowView::new(&lp);
+        let rule = PruneRule::for_model(&lp);
+        for (first, want) in [(false, 0.0), (true, 1.0)] {
+            let mut s = Search::new(&lp, &rows, &rule, 1e-6, 1e-4, SEED, &[0.0, 0.0]);
+            s.feasible_first = first;
+            assert!(!s.has_best);
+            assert_eq!(s.score(0, 1.0).0, want, "feasible_first {first}");
+        }
+    }
+
     #[test]
     fn a_cover_is_found_and_improved_to_the_optimum() {
         let lp = ring_cover(12);

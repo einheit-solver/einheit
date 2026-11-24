@@ -4725,6 +4725,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             seed,
             local_mip::Budget {
                 stall_passes: stall,
+                feasible_first: self.opts.local_mip_feasible_first,
                 ..local_mip::Budget::default()
             },
             &mut |x| {
