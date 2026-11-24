@@ -194,18 +194,51 @@ pub fn select_indices(
     ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     let best = ranked.first().map_or(0.0, |r| r.0);
 
+    // The parallelism test reads each candidate's norm once, and the candidate's coefficients
+    // from a dense scatter while it walks an accepted cut's entries: the same products, summed in
+    // the same column order as a merge of the two sorted entry lists (a column the candidate
+    // lacks adds a zero), so every cosine and every decision is the merge's.
+    let norm = |c: &Cut| c.coefs.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let width = ranked
+        .iter()
+        .filter_map(|&(_, i)| candidates[i].cols.last())
+        .max()
+        .map_or(0, |&j| j + 1);
+    let mut dense = vec![0.0f64; width];
     let mut accepted: Vec<usize> = Vec::new();
+    let mut accepted_norm: Vec<f64> = Vec::new();
     for (score, i) in ranked {
         if accepted.len() >= params.max_per_round {
             break;
         }
         let cand = &candidates[i];
         let bar = parallelism_bar(params, score, best);
-        let parallel = accepted
-            .iter()
-            .any(|&a| cosine(&candidates[a], cand).abs() > bar);
+        let nb = norm(cand);
+        for (&j, &v) in cand.cols.iter().zip(&cand.coefs) {
+            dense[j] = v;
+        }
+        let parallel = accepted.iter().zip(&accepted_norm).any(|(&a, &na)| {
+            let a = &candidates[a];
+            let mut dot = 0.0;
+            for (&j, &v) in a.cols.iter().zip(&a.coefs) {
+                // Past the candidate's last column every entry of the scatter is zero.
+                if let Some(&w) = dense.get(j) {
+                    dot += v * w;
+                }
+            }
+            let cos = if na == 0.0 || nb == 0.0 {
+                0.0
+            } else {
+                dot / (na * nb)
+            };
+            cos.abs() > bar
+        });
+        for &j in &cand.cols {
+            dense[j] = 0.0;
+        }
         if !parallel {
             accepted.push(i);
+            accepted_norm.push(nb);
         }
     }
     accepted
@@ -334,33 +367,114 @@ impl<T> Screened<T> {
     }
 }
 
-/// Cosine of the angle between two sparse cut vectors (0 when either is zero).
-fn cosine(a: &Cut, b: &Cut) -> f64 {
-    let mut dot = 0.0;
-    let (mut i, mut j) = (0, 0);
-    while i < a.cols.len() && j < b.cols.len() {
-        match a.cols[i].cmp(&b.cols[j]) {
-            std::cmp::Ordering::Less => i += 1,
-            std::cmp::Ordering::Greater => j += 1,
-            std::cmp::Ordering::Equal => {
-                dot += a.coefs[i] * b.coefs[j];
-                i += 1;
-                j += 1;
-            }
-        }
-    }
-    let na = a.coefs.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let nb = b.coefs.iter().map(|v| v * v).sum::<f64>().sqrt();
-    if na == 0.0 || nb == 0.0 {
-        0.0
-    } else {
-        dot / (na * nb)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cosine of two sparse cut vectors by merging their sorted entries: the reference the
+    /// selection's scatter must agree with exactly.
+    fn cosine(a: &Cut, b: &Cut) -> f64 {
+        let mut dot = 0.0;
+        let (mut i, mut j) = (0, 0);
+        while i < a.cols.len() && j < b.cols.len() {
+            match a.cols[i].cmp(&b.cols[j]) {
+                std::cmp::Ordering::Less => i += 1,
+                std::cmp::Ordering::Greater => j += 1,
+                std::cmp::Ordering::Equal => {
+                    dot += a.coefs[i] * b.coefs[j];
+                    i += 1;
+                    j += 1;
+                }
+            }
+        }
+        let na = a.coefs.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let nb = b.coefs.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if na == 0.0 || nb == 0.0 {
+            0.0
+        } else {
+            dot / (na * nb)
+        }
+    }
+
+    /// The efficacy-only selection with the parallelism test as a merge of each pair's entries.
+    fn select_by_merge(candidates: &[Cut], x: &[f64], params: &ManagerParams) -> Vec<usize> {
+        let mut ranked: Vec<(f64, usize)> = candidates
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                let e = c.efficacy(x);
+                (e >= params.min_efficacy).then_some((e, i))
+            })
+            .collect();
+        ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let best = ranked.first().map_or(0.0, |r| r.0);
+        let mut accepted: Vec<usize> = Vec::new();
+        for (score, i) in ranked {
+            if accepted.len() >= params.max_per_round {
+                break;
+            }
+            let bar = parallelism_bar(params, score, best);
+            if !accepted
+                .iter()
+                .any(|&a| cosine(&candidates[a], &candidates[i]).abs() > bar)
+            {
+                accepted.push(i);
+            }
+        }
+        accepted
+    }
+
+    /// The scattered parallelism test accepts exactly the cuts the merge accepts, on random
+    /// overlapping cuts whose cosines often sit exactly at the bar.
+    #[test]
+    fn the_scattered_parallelism_test_decides_as_the_merge() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut rejected = 0usize;
+        for trial in 0..200 {
+            let n = 4 + (next() % 30) as usize;
+            let x: Vec<f64> = (0..n).map(|_| (next() % 5) as f64 / 4.0).collect();
+            let cuts: Vec<Cut> = (0..40)
+                .map(|_| {
+                    let mut cols: Vec<usize> = (0..n).filter(|_| next() % 3 == 0).collect();
+                    if cols.is_empty() {
+                        cols.push((next() % n as u64) as usize);
+                    }
+                    let coefs = cols
+                        .iter()
+                        .map(|_| [1.0, -1.0, 2.0, 0.5, 1.5][(next() % 5) as usize])
+                        .collect();
+                    cut(cols, coefs, 0.25)
+                })
+                .collect();
+            for bar in [0.1, 0.5, 0.9] {
+                let params = ManagerParams {
+                    max_parallelism: bar,
+                    min_efficacy: 0.0,
+                    max_per_round: 1 + (next() % 40) as usize,
+                    ..ManagerParams::default()
+                };
+                let want = select_by_merge(&cuts, &x, &params);
+                let unfiltered = ManagerParams {
+                    max_parallelism: 2.0,
+                    ..params
+                };
+                rejected += select_by_merge(&cuts, &x, &unfiltered).len() - want.len();
+                assert_eq!(
+                    select_indices(&cuts, &lp(n), &x, &params),
+                    want,
+                    "trial {trial}, bar {bar}"
+                );
+            }
+        }
+        // Non-vacuity: the parallelism test rejected candidates.
+        assert!(rejected > 0);
+    }
 
     fn cut(cols: Vec<usize>, coefs: Vec<f64>, rhs: f64) -> Cut {
         Cut { cols, coefs, rhs }
