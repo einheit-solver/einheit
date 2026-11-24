@@ -2390,6 +2390,7 @@ fn closed_root_applies(
     trigger: ClosedRootTrigger,
     first_round_unmoved: bool,
     stop: Option<cuts::LoopStop>,
+    on_lattice: bool,
 ) -> bool {
     let Some(stop) = stop else {
         return true;
@@ -2397,7 +2398,21 @@ fn closed_root_applies(
     match trigger {
         ClosedRootTrigger::FirstRound | ClosedRootTrigger::Capped => first_round_unmoved,
         ClosedRootTrigger::Stalled => first_round_unmoved || stop == cuts::LoopStop::Tailoff,
+        ClosedRootTrigger::Lattice => {
+            first_round_unmoved || (stop == cuts::LoopStop::Tailoff && on_lattice)
+        }
     }
+}
+
+/// Whether the bound `bound_key` sits on the objective's lattice of step `step` at least one
+/// step below the incumbent `incumbent_key` (key space; [`ClosedRootTrigger::Lattice`]): every
+/// incumbent lies on the lattice, so the distance is a whole number of steps.
+fn on_lattice_below(bound_key: f64, incumbent_key: f64, step: f64) -> bool {
+    if step <= 0.0 || !bound_key.is_finite() || !incumbent_key.is_finite() {
+        return false;
+    }
+    let steps = (incumbent_key - bound_key) / step;
+    steps >= 1.0 - 1e-6 && (steps - steps.round()).abs() <= 1e-6
 }
 
 /// The share of the model's rows the root's cut pool must hold for its rows to join the tree as
@@ -5658,7 +5673,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // ([`Options::closed_root_capped_stall_rounds`]).
             // On the first-round path, a streak of its own when one is set
             // ([`Options::closed_root_unmoved_stall_rounds`]).
-            stall_rounds: if probe {
+            // A closed loop the lattice trigger let in after a moved bound runs the capped
+            // streak too: one stalled round is not the step it is there to find.
+            stall_rounds: if probe
+                || (closed
+                    && self.opts.closed_root_trigger == ClosedRootTrigger::Lattice
+                    && !self.root.first_round_unmoved)
+            {
                 self.opts.closed_root_capped_stall_rounds
             } else if closed && self.opts.closed_root_unmoved_stall_rounds > 0 {
                 self.opts.closed_root_unmoved_stall_rounds
@@ -5828,10 +5849,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// families cannot move this root, whatever later stall rounds added; with one stall round
     /// (the default) that is the loop having left the bound where the root LP had it.
     fn root_loop_stalled(&self) -> bool {
+        let on_lattice = self.opts.closed_root_trigger == ClosedRootTrigger::Lattice
+            && on_lattice_below(
+                self.key(self.root.cut_bound),
+                self.shared.incumbent_key(),
+                self.rule.granularity,
+            );
         closed_root_applies(
             self.opts.closed_root_trigger,
             self.root.first_round_unmoved,
             self.root.cut_stop,
+            on_lattice,
         )
     }
 
@@ -9348,24 +9376,80 @@ mod tests {
     #[test]
     fn the_closed_root_trigger_reads_the_first_round_or_the_stall() {
         use super::closed_root_applies;
-        use crate::mip::ClosedRootTrigger::{FirstRound, Stalled};
+        use crate::mip::ClosedRootTrigger::{FirstRound, Lattice, Stalled};
         use crate::mip::cuts::LoopStop;
         assert!(closed_root_applies(
             FirstRound,
             true,
-            Some(LoopStop::Tailoff)
+            Some(LoopStop::Tailoff),
+            false
         ));
-        assert!(closed_root_applies(FirstRound, true, Some(LoopStop::NoCut)));
+        assert!(closed_root_applies(
+            FirstRound,
+            true,
+            Some(LoopStop::NoCut),
+            false
+        ));
         assert!(!closed_root_applies(
             FirstRound,
             false,
-            Some(LoopStop::Tailoff)
+            Some(LoopStop::Tailoff),
+            false
         ));
-        assert!(closed_root_applies(FirstRound, false, None));
-        assert!(closed_root_applies(Stalled, false, Some(LoopStop::Tailoff)));
-        assert!(closed_root_applies(Stalled, true, Some(LoopStop::NoCut)));
-        assert!(!closed_root_applies(Stalled, false, Some(LoopStop::Rounds)));
-        assert!(closed_root_applies(Stalled, false, None));
+        assert!(closed_root_applies(FirstRound, false, None, false));
+        assert!(closed_root_applies(
+            Stalled,
+            false,
+            Some(LoopStop::Tailoff),
+            false
+        ));
+        assert!(closed_root_applies(
+            Stalled,
+            true,
+            Some(LoopStop::NoCut),
+            false
+        ));
+        assert!(!closed_root_applies(
+            Stalled,
+            false,
+            Some(LoopStop::Rounds),
+            false
+        ));
+        assert!(closed_root_applies(Stalled, false, None, false));
+        // Under `lattice` a stalled loop lets it in only with its bound on the lattice.
+        assert!(closed_root_applies(
+            Lattice,
+            false,
+            Some(LoopStop::Tailoff),
+            true
+        ));
+        assert!(!closed_root_applies(
+            Lattice,
+            false,
+            Some(LoopStop::Tailoff),
+            false
+        ));
+        assert!(closed_root_applies(
+            Lattice,
+            true,
+            Some(LoopStop::NoCut),
+            false
+        ));
+    }
+
+    /// A bound on the lattice a whole number of steps below the incumbent, and only then.
+    #[test]
+    fn a_bound_on_the_lattice_sits_whole_steps_below_the_incumbent() {
+        use super::on_lattice_below;
+        assert!(on_lattice_below(57.0, 58.0, 1.0));
+        assert!(on_lattice_below(52_000.0, 52_600.0, 200.0));
+        assert!(!on_lattice_below(57.5, 58.0, 1.0));
+        assert!(
+            !on_lattice_below(58.0, 58.0, 1.0),
+            "no step below the incumbent"
+        );
+        assert!(!on_lattice_below(57.0, 58.0, 0.0), "no lattice");
+        assert!(!on_lattice_below(57.0, f64::INFINITY, 1.0), "no incumbent");
     }
 
     /// The capped trigger asks for a backlog only after a shipped loop that moved the bound and
@@ -9387,9 +9471,19 @@ mod tests {
         ));
         assert!(!closed_loop_probes(Stalled, false, Some(LoopStop::Tailoff)));
         // The loop without a probe, and the phase, read the first round.
-        assert!(closed_root_applies(Capped, true, Some(LoopStop::Tailoff)));
-        assert!(!closed_root_applies(Capped, false, Some(LoopStop::Tailoff)));
-        assert!(closed_root_applies(Capped, false, None));
+        assert!(closed_root_applies(
+            Capped,
+            true,
+            Some(LoopStop::Tailoff),
+            false
+        ));
+        assert!(!closed_root_applies(
+            Capped,
+            false,
+            Some(LoopStop::Tailoff),
+            false
+        ));
+        assert!(closed_root_applies(Capped, false, None, false));
     }
 
     /// A restart in the closed shape runs its root loop with no tail-off after an unmoved first

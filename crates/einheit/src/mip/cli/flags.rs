@@ -934,12 +934,13 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
-        value: Value::Choice(&["first-round", "stalled", "capped"]),
+        value: Value::Choice(&["first-round", "stalled", "capped", "lattice"]),
         group: Group::Cuts,
         help: "What lets the closed-root loop and phase run: the root cut loop's first round \
                leaving the bound unmoved; the loop ending on its stall rounds wherever its bound \
                stands; or, for the loop alone, a closed round that accepts its full cap of cuts \
-               after a loop that moved the bound and stalled.",
+               after a loop that moved the bound and stalled; or a stalled loop whose bound sits \
+               on the objective's lattice below the incumbent.",
         default: Some(|o| o.closed_root_trigger.as_str().to_owned()),
         key: Some("mip.closed_root.trigger"),
         fields: &[field!(closed_root_trigger)],
@@ -947,6 +948,7 @@ pub static FLAGS: &[Flag] = &[
             p.opts.closed_root_trigger = match v {
                 "stalled" => ClosedRootTrigger::Stalled,
                 "capped" => ClosedRootTrigger::Capped,
+                "lattice" => ClosedRootTrigger::Lattice,
                 _ => ClosedRootTrigger::FirstRound,
             };
             Ok(())

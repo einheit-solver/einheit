@@ -401,9 +401,11 @@ pub struct Options {
     pub closed_root_loop: bool,
     /// What the closed-root loop and phase read to decide whether they run
     /// ([`ClosedRootTrigger`]): the shipped loop's first round leaving the bound unmoved (the
-    /// default, the condition of ADR 0186, the closed-root loop runs by default), the shipped
-    /// loop ending on its stall rounds wherever its bound stands, or a closed round that
-    /// accepts its full cap of cuts after a loop that moved the bound and stalled.
+    /// condition of ADR 0186, the closed-root loop runs by default), the shipped loop ending on
+    /// its stall rounds wherever its bound stands, a closed round that accepts its full cap of
+    /// cuts after a loop that moved the bound and stalled, or a stalled loop whose bound sits on
+    /// the objective's lattice below the incumbent. Default **`Lattice`** (ADR 0281, the
+    /// closed-root loop also runs after a stall on a lattice bound).
     pub closed_root_trigger: ClosedRootTrigger,
     /// Under [`ClosedRootTrigger::Capped`], the stalled rounds in a row that end a closed-root
     /// loop the trigger let in. Its first round took the full cap, so its families have a
@@ -1146,8 +1148,7 @@ pub struct Options {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ClosedRootTrigger {
     /// The loop's first round left the bound where the root LP had it: the shipped families
-    /// raised nothing on this root. The default.
-    #[default]
+    /// raised nothing on this root.
     FirstRound,
     /// The loop ended on its stall rounds, wherever its bound stands: the shipped families have
     /// no more to give, and the closed shape's families take over.
@@ -1161,6 +1162,14 @@ pub enum ClosedRootTrigger {
     /// below the cap drops the loop and leaves the root as the shipped loop had it. The phase
     /// keeps the first-round condition.
     Capped,
+    /// The first round left the bound unmoved, as under [`ClosedRootTrigger::FirstRound`]; or
+    /// the loop ended on its stall rounds with the root bound on the objective's lattice
+    /// ([`prune::PruneRule`]) at least one step below the incumbent: the bound cannot rise at all
+    /// without rising a whole step, which prunes every node the step covers. The phase keeps the
+    /// first-round condition. The default (ADR 0281, the closed-root loop also runs after a
+    /// stall on a lattice bound).
+    #[default]
+    Lattice,
 }
 
 impl ClosedRootTrigger {
@@ -1171,6 +1180,7 @@ impl ClosedRootTrigger {
             ClosedRootTrigger::FirstRound => "first-round",
             ClosedRootTrigger::Stalled => "stalled",
             ClosedRootTrigger::Capped => "capped",
+            ClosedRootTrigger::Lattice => "lattice",
         }
     }
 }
@@ -1341,7 +1351,7 @@ impl Default for Options {
             closed_root: true,
             closed_root_ladder: true,
             closed_root_loop: true,
-            closed_root_trigger: ClosedRootTrigger::FirstRound,
+            closed_root_trigger: ClosedRootTrigger::Lattice,
             closed_root_capped_stall_rounds: 10,
             closed_root_unmoved_stall_rounds: 0,
             closed_root_needs_incumbent: false,
