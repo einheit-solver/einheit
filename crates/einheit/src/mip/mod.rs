@@ -932,7 +932,7 @@ pub struct Options {
     /// With [`local_mip`](Self::local_mip), the search scores its moves on the rows alone until
     /// it holds a point that meets every row, and adds the objective's term from then on, as
     /// the published method does. Off, the objective's weight counts from the start. Default
-    /// **off**.
+    /// **on** (ADR 0286, Local-MIP scores the rows alone before its first point by default).
     pub local_mip_feasible_first: bool,
     /// With [`local_mip`](Self::local_mip), the escape step at a local optimum forbids only the
     /// reverse of the move just taken, as the published method does, instead of every column's
@@ -1470,7 +1470,7 @@ impl Default for Options {
             feasible_rounding: false,
             feasible_rounding_equalities: false,
             local_mip: true,
-            local_mip_feasible_first: false,
+            local_mip_feasible_first: true,
             local_mip_escape_last: false,
             symmetry: true,
             symmetry_orbitopes: true,

@@ -205,7 +205,7 @@ default rule.
 | `feasible_rounding` | `mip.heuristics.feasible_rounding.enabled=true\|false` | <B k="off">false</B> | At the root, round the optimum of the LP over the relaxation's inner parallel set, feasible on a granular model. |
 | `feasible_rounding_equalities` | `mip.heuristics.feasible_rounding.equalities=true\|false` | <B k="off">false</B> | With feasible rounding, eliminate the integer equalities first and round in the reduced space. |
 | `local_mip` | `mip.heuristics.local_mip.enabled=true\|false` | <B k="carry">true</B> | On the heuristics worker, run an objective-driven local search with no LP: once from the bounds nearest zero before feasibility jump, then once from each new incumbent. |
-| `local_mip_feasible_first` | `mip.heuristics.local_mip.feasible_first=true\|false` | <B k="carry">false</B> | With Local-MIP, score moves on the rows alone until the search holds a feasible point. |
+| `local_mip_feasible_first` | `mip.heuristics.local_mip.feasible_first=true\|false` | <B k="carry">true</B> | With Local-MIP, score moves on the rows alone until the search holds a feasible point. |
 | `local_mip_escape_last` | `mip.heuristics.local_mip.escape_last=true\|false` | <B k="carry">false</B> | With Local-MIP, the escape step at a local optimum forbids only the reverse of the move just taken, instead of every column's tabu. |
 | `heuristics` | `mip.heuristics."<plugin>.<item>".enabled` | <B k="off">[]</B> | Plugin heuristics. |
 
