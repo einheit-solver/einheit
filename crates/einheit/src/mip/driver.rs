@@ -4441,7 +4441,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         self.root_cut_loop(&base, root.clone(), root_lp_secs, true, probes);
                     let moved = (closed.objective - lo).abs() > 1e-6 * lo.abs().max(1.0);
                     let backlog = !probes || self.root.capped_rounds > 0;
-                    match relax.filter(|_| moved && backlog) {
+                    let pruning = !self.opts.closed_root_needs_incumbent || self.has_incumbent();
+                    match relax.filter(|_| moved && backlog && pruning) {
                         Some(relax) => {
                             self.closed_loop_ran = true;
                             self.root.closed_loop = true;

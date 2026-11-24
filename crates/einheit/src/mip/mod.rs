@@ -412,6 +412,11 @@ pub struct Options {
     /// infeasible model, the bound it raises costs the tree its proof. Default **`0`**, since
     /// ADR 0272 (the closed-root loop's streak and floor are off by default).
     pub closed_root_unmoved_stall_rounds: u32,
+    /// Keep the closed-root loop's relaxation only when the search holds an incumbent as the
+    /// loop ends. A raised bound prunes nothing without one, and on a model with no integer
+    /// point it moves the root point every branching decision starts from: neos859080's short
+    /// infeasibility proof belongs to the uncut root point. Default **off**.
+    pub closed_root_needs_incumbent: bool,
     /// The least wall budget, in seconds, of the closed-root loop an unmoved first round let in.
     /// Its budget is [`submip::CLOSED_ROOT_EFFORT_LPS`] root-LP solve times within
     /// [`submip::CLOSED_ROOT_TIME_SHARE`] of the time left, so a root whose LP takes milliseconds
@@ -1325,6 +1330,7 @@ impl Default for Options {
             closed_root_trigger: ClosedRootTrigger::FirstRound,
             closed_root_capped_stall_rounds: 10,
             closed_root_unmoved_stall_rounds: 0,
+            closed_root_needs_incumbent: false,
             closed_root_floor_secs: 0.0,
             closed_root_restart_stop: ClosedRootRestart::Shipped,
             probing_cutoff: true,
@@ -1489,6 +1495,10 @@ impl std::fmt::Debug for Options {
             .field(
                 "closed_root_unmoved_stall_rounds",
                 &self.closed_root_unmoved_stall_rounds,
+            )
+            .field(
+                "closed_root_needs_incumbent",
+                &self.closed_root_needs_incumbent,
             )
             .field("closed_root_floor_secs", &self.closed_root_floor_secs)
             .field("closed_root_restart_stop", &self.closed_root_restart_stop)

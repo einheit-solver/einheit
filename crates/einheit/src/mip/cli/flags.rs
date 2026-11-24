@@ -994,6 +994,20 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
+        value: ON_OFF,
+        group: Group::Cuts,
+        help: "Keep the closed-root loop's relaxation only when the search holds an incumbent as \
+               the loop ends.",
+        default: Some(|o| on_off(o.closed_root_needs_incumbent)),
+        key: Some("mip.closed_root.needs_incumbent"),
+        fields: &[field!(closed_root_needs_incumbent)],
+        apply: |p, v| {
+            p.opts.closed_root_needs_incumbent = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
         value: Value::Text {
             metavar: "S",
             needs: "seconds, at least 0",
