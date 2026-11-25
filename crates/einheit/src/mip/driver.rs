@@ -1412,6 +1412,20 @@ fn race_on<Br: Brancher, R: Reporter>(
         floor,
         pool: carried_pool,
     } = carried;
+    // Clique strengthening rewrites the first search's root only
+    // ([`Options::clique_strengthening`]): a restarted search runs probing's rounds on the model
+    // as the restart left it, and a rewrite there cuts those rounds short (piperout-08: eight
+    // rounds and 1,881 lifted rows without it, one round and none with it).
+    let first_only;
+    let opts = if restarted && opts.clique_strengthening {
+        first_only = Options {
+            clique_strengthening: false,
+            ..opts.clone()
+        };
+        &first_only
+    } else {
+        opts
+    };
     // The rounds on probing's two-sided results ([`Options::implied_strengthening`]) run where
     // the model already holds a probe's result: in a restarted search, or when probing before
     // the search was asked for. The first search keeps the racing probe as shipped.
@@ -2452,6 +2466,11 @@ fn lattice_loop_runs_capped_streak(
 /// popso's guard for the same hand-over.
 pub const ROOT_POOL_LEAVE_SHARE: f64 = 0.2;
 
+/// The relative rise of the root LP's bound below which clique strengthening's rewrite counts as
+/// leaving it where it was ([`Options::clique_strengthening_moved`]). A tolerance on equal LP
+/// bounds, not a fitted value.
+pub const CLIQUE_MOVED_TOL: f64 = 1e-9;
+
 /// Whether the root's pool leaves the root's relaxation ([`Options::root_cut_age`],
 /// [`Options::root_cut_path_age`]): an age is set and the pool, `relax_rows − base_rows` rows over
 /// a relaxation of `base_rows`, holds at least [`ROOT_POOL_LEAVE_SHARE`] of them.
@@ -2903,6 +2922,9 @@ struct RootStats {
     prop_tightenings: u64,
     /// What clique strengthening did before the root LP ([`Options::clique_strengthening`]).
     clique: crate::mip::clique::Strengthened,
+    /// The rewrite fired and was dropped for leaving the root LP's bound where it was
+    /// ([`Options::clique_strengthening_moved`]).
+    clique_reverted: bool,
     /// The root relaxation was unbounded with indicators undecided, so the search proved
     /// nothing ([`resolve_unbounded_root`](Racer::resolve_unbounded_root)).
     unbounded: bool,
@@ -2941,6 +2963,7 @@ impl Default for RootStats {
             capped_rounds: 0,
             prop_tightenings: 0,
             clique: crate::mip::clique::Strengthened::default(),
+            clique_reverted: false,
             unbounded: false,
         }
     }
@@ -3284,6 +3307,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         clique_rows_extended: o.root.clique.rows_extended as u64,
         clique_rows_dropped: o.root.clique.rows_dropped as u64,
         clique_fixed: o.root.clique.fixed as u64,
+        clique_reverted: o.root.clique_reverted,
         prop_tightenings: o.stats.prop_tightenings,
         lexred_tightenings: o.stats.lexred_tightenings,
         orbital_fixings: o.stats.orbital_fixings,
@@ -4386,6 +4410,41 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // with its cuts and fixings.
         let offer = self.chain_to_read();
         let mut root = self.solve_root_lp(root_model, offer.map(|_| symmetry_budget(self.opts)));
+        // Under `moved` a rewrite that leaves the root LP's bound where the original model has it
+        // is dropped ([`Options::clique_strengthening_moved`]): the original's root LP, from the
+        // rewritten one's basis, is the search's root.
+        let reverted = self.opts.clique_strengthening_moved
+            && strengthened.is_some()
+            && root.status == LpStatus::Optimal
+            && {
+                let original = tightened.as_ref().unwrap_or(self.lp);
+                let mut o = self.lp_opts.clone();
+                o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
+                let plain = crate::lp::reoptimize(
+                    original,
+                    &crate::lp::WarmStart {
+                        basis: &root.var_status,
+                        bound_changes: &[],
+                    },
+                    &o,
+                );
+                self.stats.add_lp(&plain);
+                let unmoved = plain.status == LpStatus::Optimal
+                    && self.key(root.objective) - self.key(plain.objective)
+                        <= CLIQUE_MOVED_TOL * self.key(plain.objective).abs().max(1.0);
+                if unmoved {
+                    root = plain;
+                }
+                unmoved
+            };
+        if reverted {
+            self.root.clique_reverted = true;
+        }
+        let root_model: &Model = if reverted {
+            tightened.as_ref().unwrap_or(self.lp)
+        } else {
+            root_model
+        };
         let chained =
             offer.and_then(|chain| self.read_chain(chain, root_model, &mut root, root_started));
         let root_model: &Model = chained.as_ref().unwrap_or(root_model);

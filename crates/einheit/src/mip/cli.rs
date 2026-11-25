@@ -952,6 +952,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
             "stats.clique_strengthening={}/{}/{}",
             sol.clique_rows_extended, sol.clique_rows_dropped, sol.clique_fixed
         );
+        println!("stats.clique_reverted={}", u8::from(sol.clique_reverted));
         println!("stats.prop_tightenings={}", sol.prop_tightenings);
         println!("stats.prop_prunes={}", sol.prop_prunes);
         println!(

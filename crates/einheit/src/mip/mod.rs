@@ -817,9 +817,17 @@ pub struct Options {
     /// **Clique strengthening** before the root LP ([`clique::strengthen`]): each set-packing row
     /// the merged clique table holds in a larger clique is rewritten as that clique, the
     /// set-packing rows a written clique or a set-partitioning row implies are dropped, and the
-    /// literals a set-partitioning row's clique reaches past the row are fixed to 0. Default
-    /// **off**.
+    /// literals a set-partitioning row's clique reaches past the row are fixed to 0. Only the
+    /// first search rewrites: a restarted search's probing rounds read the model the restart
+    /// left. Default **off**.
     pub clique_strengthening: bool,
+    /// With [`clique_strengthening`](Self::clique_strengthening), keep the rewritten model only
+    /// when its root LP bound is above the original's: when the rewrite fires, the original's
+    /// root LP is solved too, warm-started from the rewritten one's basis (the two have the same
+    /// rows and columns), and the search goes on from the original's when the bounds are equal.
+    /// The rewrite's longer rows then cost no node LP on a root it does not move. Default
+    /// **off**.
+    pub clique_strengthening_moved: bool,
     /// Before the search, prove the model infeasible from its equations modulo 2 when they
     /// contradict each other ([`parity`]): Gaussian elimination over GF(2) on the congruences of
     /// the equations whose columns and data are all integer. A proof ends the solve `infeasible`
@@ -1449,6 +1457,7 @@ impl Default for Options {
             presolve: true,
             presolve_dominated_pairs: true,
             clique_strengthening: false,
+            clique_strengthening_moved: false,
             parity: true,
             probing: false,
             probing_budget: probing::ProbeBudget {
@@ -1630,6 +1639,10 @@ impl std::fmt::Debug for Options {
             .field("level2", &self.level2.is_some())
             .field("presolve", &self.presolve)
             .field("clique_strengthening", &self.clique_strengthening)
+            .field(
+                "clique_strengthening_moved",
+                &self.clique_strengthening_moved,
+            )
             .field("parity", &self.parity)
             .field("probing", &self.probing)
             .field("probing_budget", &self.probing_budget)
@@ -1737,6 +1750,9 @@ pub struct Solution {
     pub clique_rows_dropped: u64,
     /// Binaries clique strengthening fixed from set-partitioning rows.
     pub clique_fixed: u64,
+    /// The rewrite fired and was dropped for leaving the root LP's bound where it was
+    /// ([`Options::clique_strengthening_moved`]).
+    pub clique_reverted: bool,
     /// Bounds node propagation tightened, summed over nodes; `0` when it is off.
     pub prop_tightenings: u64,
     /// Bounds lexicographic reduction tightened at the nodes ([`Options::symmetry_lexred`]).

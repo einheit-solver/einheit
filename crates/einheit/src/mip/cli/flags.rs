@@ -2801,16 +2801,27 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
-        value: ON_OFF,
+        value: Value::Choice(&["on", "off", "moved"]),
         group: Group::Presolve,
         help: "Before the root LP, rewrite each set-packing row as the larger clique the clique \
                table holds it in, drop the set-packing rows that are then implied, and fix what a \
-               set-partitioning row's clique reaches past the row.",
-        default: Some(|o| on_off(o.clique_strengthening)),
+               set-partitioning row's clique reaches past the row. `moved` keeps the rewrite only \
+               when it raises the root LP's bound.",
+        default: Some(|o| {
+            if o.clique_strengthening && o.clique_strengthening_moved {
+                "moved".to_owned()
+            } else {
+                on_off(o.clique_strengthening)
+            }
+        }),
         key: Some("mip.presolve.clique_strengthening"),
-        fields: &[field!(clique_strengthening)],
+        fields: &[
+            field!(clique_strengthening),
+            field!(clique_strengthening_moved),
+        ],
         apply: |p, v| {
-            p.opts.clique_strengthening = v == "on";
+            p.opts.clique_strengthening = v != "off";
+            p.opts.clique_strengthening_moved = v == "moved";
             Ok(())
         },
     },

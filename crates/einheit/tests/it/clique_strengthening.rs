@@ -222,3 +222,50 @@ fn the_search_with_clique_strengthening_proves_the_enumerated_optimum() {
     assert!(fixed > 0, "no column was fixed");
     eprintln!("{extended} extended, {dropped} dropped, {fixed} fixed");
 }
+
+/// The `moved` mode ([`mip::Options::clique_strengthening_moved`]): the same enumerated optimum
+/// on the same random packing models, and the rewrite is both kept and dropped somewhere.
+#[test]
+fn the_search_with_the_rewrite_kept_only_where_it_moves_the_root_proves_the_enumerated_optimum() {
+    let mut rng = Lcg(3762);
+    let (mut fired, mut reverted) = (0u64, 0u64);
+    for model in 0..300 {
+        let n = rng.int(5, 10) as usize;
+        let m = rng.int(4, 12) as usize;
+        let lp = packing_mip(&mut rng, n, m);
+        let want = enumerated_optimum(&lp);
+        for racers in [1, 4] {
+            let got = mip::solve(
+                &lp,
+                &mip::Options {
+                    racers,
+                    // Presolve off, so the rewrite sees the rows as drawn and fires often.
+                    presolve: false,
+                    clique_strengthening: true,
+                    clique_strengthening_moved: true,
+                    node_limit: Some(50_000),
+                    ..mip::Options::default()
+                },
+            );
+            let what = format!("model {model}, {racers} racers");
+            match want {
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
+                Some(z) => {
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
+                    assert!(
+                        (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
+                        "{what}: {} against the enumerated {z}",
+                        got.objective
+                    );
+                }
+            }
+            if got.clique_rows_extended + got.clique_rows_dropped + got.clique_fixed > 0 {
+                fired += 1;
+                reverted += u64::from(got.clique_reverted);
+            }
+        }
+    }
+    eprintln!("{fired} solves fired the rewrite, {reverted} dropped it");
+    assert!(reverted > 0, "no rewrite was dropped");
+    assert!(fired > reverted, "every rewrite was dropped");
+}
