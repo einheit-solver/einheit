@@ -380,7 +380,7 @@ pub struct Options {
     /// [`submip::CLOSED_ROOT_EFFORT_LPS`] root-LP solve times; then RENS fixes at most
     /// [`submip::CLOSED_ROOT_FIXED_SHARE`] of the integer columns around that loop's point. A
     /// point it finds is verified and offered like any other. The tree keeps the root's own
-    /// relaxation. Default **on** (ADR 0185, the closed-root phase runs by default).
+    /// relaxation. Default **off** (ADR 0290, the closed-root phase is off by default).
     pub closed_root: bool,
     /// The closed-root phase's **ladder**: the phase's loop runs 1, 2, 4, ... rounds at a time,
     /// each stretch resuming from the last one's relaxation and point, and RENS runs after each
@@ -1395,7 +1395,7 @@ impl Default for Options {
             sub_mip: false,
             sub_mip_adaptive: false,
             sub_mip_time_share: submip::TIME_SHARE,
-            closed_root: true,
+            closed_root: false,
             closed_root_ladder: true,
             closed_root_loop: true,
             closed_root_trigger: ClosedRootTrigger::Lattice,
