@@ -1366,6 +1366,20 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
+        value: ON_OFF,
+        group: Group::Cuts,
+        help: "Start the tree before the closed-root loop runs: the other racers search the \
+               shipped cut loop's relaxation, and the closed loop's rows join them when it ends.",
+        default: Some(|o| on_off(o.root_tree_early)),
+        key: Some("mip.cuts.root.early_tree"),
+        fields: &[field!(root_tree_early)],
+        apply: |p, v| {
+            p.opts.root_tree_early = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
         value: Value::Text {
             metavar: "N|off",
             needs: "a count or `off`",

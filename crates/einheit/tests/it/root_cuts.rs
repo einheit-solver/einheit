@@ -1954,3 +1954,42 @@ fn the_node_cut_row_budget_binds() {
     assert_eq!(none.status, unbounded.status);
     assert!((none.objective - unbounded.objective).abs() <= 1e-9 * none.objective.abs().max(1.0));
 }
+
+/// The tree started before the closed-root loop ([`mip::Options::root_tree_early`]) proves the
+/// optimum the search without it proves, at one racer (where it never applies) and repeatedly at
+/// four, and the reported point verifies. The closed loop runs after every stalled shipped loop
+/// here, so the early tree starts on some of the battery.
+#[test]
+fn the_tree_started_before_the_closed_loop_proves_the_same_optimum() {
+    let opts = |racers, early| mip::Options {
+        racers,
+        root_tree_early: early,
+        closed_root_trigger: mip::ClosedRootTrigger::Stalled,
+        ..mip::Options::default()
+    };
+    let mut models: Vec<Model> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
+    models.extend((1..=6).map(|s| lot_sizing(3, 8, s)));
+    let mut started = 0u32;
+    for (k, lp) in models.iter().enumerate() {
+        let base = mip::solve(lp, &opts(1, false));
+        for (racers, repeats) in [(1, 1), (4, 3)] {
+            for run in 0..repeats {
+                let got = mip::solve(lp, &opts(racers, true));
+                let what = format!("model {k}, {racers} racers, run {run}");
+                assert_eq!(got.status, base.status, "{what}");
+                if base.status != mip::Status::Optimal {
+                    continue;
+                }
+                assert!(
+                    (got.objective - base.objective).abs() <= 1e-9 * base.objective.abs().max(1.0),
+                    "{what}: {} with the early tree against {}",
+                    got.objective,
+                    base.objective
+                );
+                assert_verifies(lp, &got.x, got.objective);
+                started += u32::from(got.root_tree_early);
+            }
+        }
+    }
+    assert!(started > 0, "the tree never started early on the battery");
+}

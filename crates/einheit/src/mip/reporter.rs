@@ -43,6 +43,112 @@ pub struct Workers {
     pub idle: usize,
 }
 
+/// Where the search is: the steps of a root, the tree, a restart. The lead reports each as it
+/// starts or ends ([`Reporter::on_phase`]), so the log says when the search is in the root and
+/// when the tree has started.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Phase {
+    /// A root starts: the first, or a restarted search's.
+    Root {
+        /// Whether a restart started it.
+        restarted: bool,
+    },
+    /// The root LP is solved at `bound` (model sense).
+    RootLp { bound: f64, secs: f64 },
+    /// The root's cut loop ended at `bound` after `rounds` rounds.
+    RootCuts { bound: f64, rounds: u32 },
+    /// The tree started with `racers` racers; `early` when it started while the closed-root loop
+    /// still runs.
+    Tree { racers: usize, early: bool },
+    /// The closed-root loop starts: clique and zero-half cuts beside the shipped families.
+    ClosedLoopStarts,
+    /// The closed-root loop ended at `bound`; with the tree already started, `Some` of its rows
+    /// joined the running tree.
+    ClosedLoop { bound: f64, rows: Option<u64> },
+    /// The search restarts on a model with `fixed` more integer columns fixed.
+    Restart { fixed: usize },
+}
+
+impl Phase {
+    /// Whether the search is in a root at this phase, rather than in the tree.
+    #[must_use]
+    pub fn in_root(&self) -> bool {
+        matches!(
+            self,
+            Phase::Root { .. }
+                | Phase::RootLp { .. }
+                | Phase::RootCuts { .. }
+                | Phase::ClosedLoopStarts
+                | Phase::Restart { .. }
+        )
+    }
+
+    /// One plain line for the log.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match *self {
+            Phase::Root { restarted: false } => "root: solving the root LP".to_owned(),
+            Phase::Root { restarted: true } => {
+                "root: the restarted search solves its root LP".to_owned()
+            }
+            Phase::RootLp { bound, secs } => {
+                format!("root: LP bound {} in {secs:.2}s, cutting", short(bound))
+            }
+            Phase::RootCuts { bound, rounds } => format!(
+                "root: cut loop ended at {} after {rounds} round{}",
+                short(bound),
+                if rounds == 1 { "" } else { "s" }
+            ),
+            Phase::Tree {
+                racers,
+                early: false,
+            } => format!("tree: {racers} racers search"),
+            Phase::Tree {
+                racers,
+                early: true,
+            } => format!("tree: {racers} racers search while the root's closed loop runs"),
+            Phase::ClosedLoopStarts => {
+                "root: closed-root loop, with clique and zero-half cuts".to_owned()
+            }
+            Phase::ClosedLoop { bound, rows: None } => {
+                format!("root: closed loop ended at {}", short(bound))
+            }
+            Phase::ClosedLoop {
+                bound,
+                rows: Some(0),
+            } => format!(
+                "root: closed loop ended at {}; the tree keeps its relaxation",
+                short(bound)
+            ),
+            Phase::ClosedLoop {
+                bound,
+                rows: Some(rows),
+            } => format!(
+                "root: closed loop ended at {}; {rows} rows joined the tree",
+                short(bound)
+            ),
+            Phase::Restart { fixed: 0 } => {
+                "restart: the root starts again on the probed model".to_owned()
+            }
+            Phase::Restart { fixed } => {
+                format!("restart: {fixed} columns fixed, the root starts again")
+            }
+        }
+    }
+}
+
+/// A bound for a phase line: short, with its sign.
+fn short(v: f64) -> String {
+    if v.is_finite() {
+        format!("{v:.6}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    } else {
+        format!("{v}")
+    }
+}
+
 /// The output seam. Implementations are monomorphized into the search; see the module docs for
 /// the zero-cost contract ([`Silent`]) and the hook order (racers → root → incumbents/progress →
 /// done).
@@ -61,6 +167,8 @@ pub trait Reporter {
     fn on_root(&mut self, _e: &SearchEvent) {}
     /// A new (strictly better, verified) incumbent was installed.
     fn on_incumbent(&mut self, _e: &SearchEvent) {}
+    /// The search reached `phase` at `elapsed` seconds ([`Phase`]); reported by the lead.
+    fn on_phase(&mut self, _phase: &Phase, _elapsed: f64) {}
     /// What the threads do now, handed just before each throttled progress tick.
     fn on_workers(&mut self, _w: Workers) {}
     /// A throttled progress tick (see [`Reporter::progress_due`]).
@@ -95,6 +203,10 @@ pub struct Familiar {
     ints: usize,
     last: f64,
     workers: Option<Workers>,
+    /// Whether the search is in a root, for the rows' `phase` column.
+    in_root: bool,
+    /// Whether the banner and the column header are printed: once, before the first line.
+    headed: bool,
 }
 
 /// Seconds between Familiar progress rows.
@@ -110,7 +222,33 @@ impl Familiar {
             ints: lp.num_integer_vars(),
             last: 0.0,
             workers: None,
+            in_root: true,
+            headed: false,
         }
+    }
+
+    /// The banner and the column header, once per run, before the first line under them.
+    fn head(&mut self) {
+        if self.headed {
+            return;
+        }
+        self.headed = true;
+        eprintln!(
+            "einheit mip: {} — {} rows, {} cols ({} integer)",
+            self.name, self.rows, self.cols, self.ints
+        );
+        eprintln!(
+            " {:>5} {:>11} {:>9} {:>16} {:>16} {:>8} {:>10} {:>9} {:>11}",
+            "phase",
+            "nodes",
+            "frontier",
+            "incumbent",
+            "dual bound",
+            "gap",
+            "nps",
+            "time",
+            "tree/heur/idle"
+        );
     }
 
     fn row(&self, mark: char, e: &SearchEvent) {
@@ -119,7 +257,8 @@ impl Familiar {
             |w| format!("{}/{}/{}", w.tree, w.heuristics, w.idle),
         );
         eprintln!(
-            "{mark}{:>11} {:>9} {:>16} {:>16} {:>8} {:>10} {:>8.1}s {:>11}",
+            "{mark}{:>5} {:>11} {:>9} {:>16} {:>16} {:>8} {:>10} {:>8.1}s {:>11}",
+            if self.in_root { "root" } else { "tree" },
             e.nodes,
             e.frontier,
             fmt_opt(e.incumbent),
@@ -142,18 +281,18 @@ impl Reporter for Familiar {
     const ACTIVE: bool = true;
 
     fn on_root(&mut self, e: &SearchEvent) {
-        eprintln!(
-            "einheit mip: {} — {} rows, {} cols ({} integer)",
-            self.name, self.rows, self.cols, self.ints
-        );
-        eprintln!(
-            " {:>11} {:>9} {:>16} {:>16} {:>8} {:>10} {:>9} {:>11}",
-            "nodes", "frontier", "incumbent", "dual bound", "gap", "nps", "time", "tree/heur/idle"
-        );
+        self.head();
         self.row(' ', e);
     }
 
+    fn on_phase(&mut self, phase: &Phase, elapsed: f64) {
+        self.head();
+        self.in_root = phase.in_root();
+        eprintln!("{elapsed:>8.1}s  {}", phase.describe());
+    }
+
     fn on_incumbent(&mut self, e: &SearchEvent) {
+        self.head();
         self.row('*', e);
     }
 
@@ -162,6 +301,7 @@ impl Reporter for Familiar {
     }
 
     fn on_progress(&mut self, e: &SearchEvent) {
+        self.head();
         self.row(' ', e);
     }
 
@@ -207,6 +347,8 @@ pub struct Fancy {
     racers: Option<usize>,
     /// What the threads did at the last progress tick, once [`Reporter::on_workers`] said.
     workers: Option<Workers>,
+    /// Whether the search is in a root or in the tree, once [`Reporter::on_phase`] said.
+    in_root: Option<bool>,
     /// The incumbent and the dual bound at each frame since the search began, oldest first, thinned
     /// to at most [`TRAIL_CAP`] samples.
     trail: VecDeque<Sample>,
@@ -256,6 +398,7 @@ impl Fancy {
             incumbents: 0,
             racers: None,
             workers: None,
+            in_root: None,
             trail: VecDeque::new(),
         }
     }
@@ -283,8 +426,13 @@ impl Fancy {
             Some(n) => format!(" ⚡ {n} racers"),
             None => String::new(),
         };
+        let phase = match self.in_root {
+            Some(true) => format!("   {}", self.sgr("1", "in the root")),
+            Some(false) => format!("   {}", self.sgr("1", "in the tree")),
+            None => String::new(),
+        };
         format!(
-            "\x1b[K{}{racers}   t={:>7.1}s   {} nodes per second",
+            "\x1b[K{}{racers}{phase}   t={:>7.1}s   {} nodes per second",
             self.sgr("1", "einheit mip"),
             e.elapsed,
             self.sgr("1", &format!("{:>9.0}", e.nps()))
@@ -659,6 +807,11 @@ impl Reporter for Fancy {
         self.frame(e);
     }
 
+    fn on_phase(&mut self, phase: &Phase, elapsed: f64) {
+        self.in_root = Some(phase.in_root());
+        write_note(format_args!("\x1b[K{elapsed:>8.1}s  {}", phase.describe()));
+    }
+
     fn on_workers(&mut self, w: Workers) {
         self.workers = Some(w);
     }
@@ -754,6 +907,55 @@ mod tests {
             lp_iters: 0,
             elapsed: 2.0,
         }
+    }
+
+    /// A root's steps read as the root, the tree as the tree, and each step has its own line.
+    #[test]
+    fn a_phase_says_whether_the_search_is_in_the_root() {
+        assert!(Phase::Root { restarted: false }.in_root());
+        assert!(
+            Phase::RootLp {
+                bound: 1.0,
+                secs: 0.1
+            }
+            .in_root()
+        );
+        assert!(Phase::Restart { fixed: 3 }.in_root());
+        assert!(
+            !Phase::Tree {
+                racers: 7,
+                early: true
+            }
+            .in_root()
+        );
+        assert!(
+            !Phase::ClosedLoop {
+                bound: 2.0,
+                rows: Some(5)
+            }
+            .in_root()
+        );
+        assert!(Phase::ClosedLoopStarts.in_root());
+        assert_eq!(
+            Phase::RootCuts {
+                bound: 52_000.0,
+                rounds: 1
+            }
+            .describe(),
+            "root: cut loop ended at 52000 after 1 round"
+        );
+        assert_eq!(
+            Phase::Tree {
+                racers: 7,
+                early: true
+            }
+            .describe(),
+            "tree: 7 racers search while the root's closed loop runs"
+        );
+        assert_eq!(
+            Phase::Restart { fixed: 0 }.describe(),
+            "restart: the root starts again on the probed model"
+        );
     }
 
     #[test]

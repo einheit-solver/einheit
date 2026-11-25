@@ -473,6 +473,9 @@ pub(crate) struct Shared<'a> {
     /// bounds alone (`-inf` when a bound the objective reads is infinite): an incumbent at it is
     /// optimal ([`Self::offer`]).
     floor_key: f64,
+    /// Whether this search restarts an earlier one, whose root bound raised the floor
+    /// ([`Self::with_floor`]).
+    restarted: bool,
     /// Set when the search halts, for the lead's root LP to stop on ([`Self::halted_flag`]).
     halted_flag: Arc<AtomicBool>,
     /// Whether the incumbent is feasibility jump's, which reads no objective
@@ -759,6 +762,7 @@ impl<'a> Shared<'a> {
             probe_racing: AtomicBool::new(false),
             probe_restarts: Arc::new(AtomicBool::new(false)),
             floor_key: floor_key(orig, dir),
+            restarted: false,
             halted_flag: Arc::new(AtomicBool::new(false)),
             fj_incumbent: AtomicBool::new(false),
             probe_bounds: OnceLock::new(),
@@ -1113,8 +1117,21 @@ impl<'a> Shared<'a> {
     pub(crate) fn with_floor(mut self, key: Option<f64>) -> Self {
         if let Some(key) = key {
             self.floor_key = self.floor_key.max(key);
+            self.restarted = true;
         }
         self
+    }
+
+    /// The same state for a search that restarts an earlier one, when `restarted`.
+    pub(crate) fn with_restarted(mut self, restarted: bool) -> Self {
+        self.restarted |= restarted;
+        self
+    }
+
+    /// Whether this search restarts an earlier one ([`Self::with_restarted`]; a restart also
+    /// hands it the earlier root's bound as its floor, [`Self::with_floor`]).
+    pub(crate) fn restarted(&self) -> bool {
+        self.restarted
     }
 
     /// The neighbourhood a node job searches next among those `available`

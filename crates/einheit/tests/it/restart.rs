@@ -1312,3 +1312,117 @@ fn the_restart_rules_keep_the_enumerated_optimum() {
         "the rules held no restart: {off_restarts} with them, {on_restarts} without"
     );
 }
+
+/// Counts the restarts the progress log reports ([`mip::reporter::Phase::Restart`]) and the roots
+/// it calls restarted.
+#[derive(Default)]
+struct RestartLines(u32, u32);
+
+impl mip::reporter::Reporter for RestartLines {
+    const ACTIVE: bool = true;
+
+    fn on_phase(&mut self, phase: &mip::reporter::Phase, _elapsed: f64) {
+        match phase {
+            mip::reporter::Phase::Restart { .. } => self.0 += 1,
+            mip::reporter::Phase::Root { restarted: true } => self.1 += 1,
+            _ => {}
+        }
+    }
+}
+
+/// The progress log reports every restart: the root fixing's, decided at the root, and the
+/// racing probe's, decided at a checkpoint in the tree. On the knapsacks of arms 3 and 4 the
+/// count of restart lines is the search's count of restarts, no first root is called restarted,
+/// and both ways restart somewhere.
+#[test]
+fn the_log_reports_every_restart_at_the_root_and_from_the_tree() {
+    let mut rng = Lcg(91);
+    let mut at_root = 0;
+    for model in 0..20 {
+        let lp = knapsack(&mut rng, 40);
+        let mut lines = RestartLines::default();
+        let sol = mip::solve_reported(
+            &lp,
+            &mip::Options {
+                racers: 1,
+                restart: true,
+                restart_min_fixed_share: 1e-9,
+                node_limit: Some(50_000),
+                ..mip::Options::default()
+            },
+            &mut lines,
+        );
+        assert_eq!(lines.0, sol.restarts, "model {model}: the root's restarts");
+        assert!(
+            lines.1 <= sol.restarts,
+            "model {model}: a first root called restarted"
+        );
+        at_root += sol.restarts;
+    }
+    let mut rng = Lcg(77);
+    let mut from_tree = 0;
+    for model in 0..20 {
+        let lp = knapsack_with_a_probe_fixing(&mut rng, 40);
+        let mut lines = RestartLines::default();
+        let sol = mip::solve_reported(
+            &lp,
+            &mip::Options {
+                // A racer probes beside the root, and its fixing restarts the search from the
+                // tree's checkpoint, as in arm 4.
+                racers: 3,
+                presolve: false,
+                clique_cuts: false,
+                closed_root: false,
+                restart: false,
+                probing_restart_min_fixed_share: 1e-9,
+                node_limit: Some(50_000),
+                ..mip::Options::default()
+            },
+            &mut lines,
+        );
+        assert_eq!(lines.0, sol.restarts, "model {model}: the probe's restarts");
+        assert!(
+            lines.1 <= sol.restarts,
+            "model {model}: a first root called restarted"
+        );
+        from_tree += sol.restarts;
+    }
+    // The root fixing decided at a better incumbent in the tree: no heuristic offers a point at
+    // the root, so the root's restart waits for the tree's first incumbent.
+    let mut rng = Lcg(2025);
+    let mut deferred = 0;
+    for model in 0..20 {
+        let lp = knapsack(&mut rng, 30);
+        let mut lines = RestartLines::default();
+        let sol = mip::solve_reported(
+            &lp,
+            &mip::Options {
+                racers: 1,
+                presolve: false,
+                root_cuts: false,
+                fix_propagate: false,
+                pumps: vec![],
+                feasibility_jump: false,
+                local_mip: false,
+                // The closed-root phase (off by default) holds the lone racer's root heuristics
+                // back, so the restart is decided at the tree's first incumbent.
+                closed_root: true,
+                restart: true,
+                restart_min_fixed_share: 1e-9,
+                node_limit: Some(50_000),
+                ..mip::Options::default()
+            },
+            &mut lines,
+        );
+        assert_eq!(lines.0, sol.restarts, "model {model}: the tree's restarts");
+        assert!(
+            lines.1 <= sol.restarts,
+            "model {model}: a first root called restarted"
+        );
+        deferred += sol.restarts;
+    }
+    assert!(
+        at_root > 0 && from_tree > 0 && deferred > 0,
+        "root {at_root}, probe {from_tree}, deferred {deferred}"
+    );
+}

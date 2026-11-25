@@ -596,6 +596,16 @@ pub struct Options {
     /// propagation keeps reading every pool row. `0` keeps the pool for the whole search.
     /// Default **`0`**; no value is fitted yet.
     pub root_cut_age: u64,
+    /// With [`root_cuts`](Self::root_cuts), [`closed_root_loop`](Self::closed_root_loop) and more
+    /// than one racer, the tree starts before the closed-root loop runs: the root's point after
+    /// the shipped loop is branched over the shipped loop's relaxation, its tree is handed to the
+    /// other racers, and the lead runs the closed-root loop alone; its rows then join the running
+    /// search as live rows, the lead reads the root's point over the newest relaxation, and a
+    /// bound that reached the cutoff proves the incumbent. Node bounds without the rows are
+    /// valid, only looser, until a node is solved with them. Not with
+    /// [`root_cut_age`](Self::root_cut_age), the search paths, or indicator sides. Default
+    /// **on** (ADR 0291, the tree starts before the closed-root loop).
+    pub root_tree_early: bool,
     /// The root's frozen cut pool leaves and returns per search path: a pool row leaves the node
     /// LPs below a node once this many node LPs in a row on the path had it slack, and comes back
     /// at a node whose point violates it, which is then solved again with it. Each distinct set of
@@ -1429,6 +1439,7 @@ impl Default for Options {
             node_cut_rows_share: 1.0,
             node_cut_age: 4000,
             root_cut_age: 0,
+            root_tree_early: true,
             root_cut_path_age: 0,
             node_cut_backoff: true,
             aggregation_cuts: true,
@@ -1612,6 +1623,7 @@ impl std::fmt::Debug for Options {
             .field("node_cut_rows_share", &self.node_cut_rows_share)
             .field("node_cut_age", &self.node_cut_age)
             .field("root_cut_age", &self.root_cut_age)
+            .field("root_tree_early", &self.root_tree_early)
             .field("root_cut_path_age", &self.root_cut_path_age)
             .field("node_cut_backoff", &self.node_cut_backoff)
             .field("aggregation_cuts", &self.aggregation_cuts)
@@ -2043,6 +2055,9 @@ pub struct Solution {
     /// Rows of the root's frozen pool that joined the tree as live rows, which leave by age
     /// ([`Options::root_cut_age`]); `0` when the pool stayed part of the root's relaxation.
     pub root_rows_live: u64,
+    /// Whether the tree started over the shipped loop's relaxation before the closed-root loop ran
+    /// ([`Options::root_tree_early`]).
+    pub root_tree_early: bool,
     /// What building the clique table did ([`Options::clique_cuts`]); all zero when it was
     /// not built.
     pub clique_table: clique::CliqueStats,

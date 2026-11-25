@@ -55,7 +55,7 @@ use crate::mip::propagate::{Infeasible, NodeBox, Propagator, RowView, Tolerances
 use crate::mip::prune::{self, PruneRule};
 use crate::mip::pump::EventPump;
 use crate::mip::redcost::Certificate;
-use crate::mip::reporter::{Reporter, SearchEvent, Silent};
+use crate::mip::reporter::{Phase, Reporter, SearchEvent, Silent};
 use crate::mip::restart;
 use crate::mip::schedule;
 use crate::mip::spill::{Batch, SpillStats};
@@ -775,6 +775,10 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     else {
         return sol;
     };
+    // Every way a search restarts, at its root or from the tree, ends here.
+    if R::ACTIVE {
+        rep.on_phase(&Phase::Restart { fixed }, start.elapsed().as_secs_f64());
+    }
     // A search whose root adopted the closed-root loop ([`Options::closed_root_loop`]) restarts
     // in its shape: clique and zero-half cuts, no bound tail-off, the binding freeze. Where the
     // adopted loop followed a shipped loop that had moved the bound, the restarted loop stops
@@ -1366,6 +1370,7 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
         None,
         false,
         false,
+        false,
         opts,
         brancher,
         rep,
@@ -1714,6 +1719,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         carried_root_time,
         restart_spent,
         floor,
+        restarted,
         allow_restart,
         probe_race,
         opts,
@@ -2094,6 +2100,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     root_time: Option<Duration>,
     restart_spent: bool,
     floor: Option<f64>,
+    restarted: bool,
     allow_restart: bool,
     probe_race: bool,
     opts: &Options,
@@ -2160,6 +2167,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     .with_root_time(root_time)
     .with_restart_spent(restart_spent)
     .with_floor(floor)
+    .with_restarted(restarted)
     .with_seed_key(
         seed.as_ref()
             .map_or(f64::INFINITY, |inc| dir * inc.objective),
@@ -2467,6 +2475,28 @@ fn lattice_loop_runs_capped_streak(
 ) -> bool {
     trigger == ClosedRootTrigger::Lattice
         && (!first_round_unmoved || (lattice_first_round && on_lattice))
+}
+
+/// Whether the tree starts from the root's LP point before the root's cut loops run
+/// ([`Options::root_tree_early`]): the setting is on, there are racers to take the tree, the root
+/// is not already proved or walked, the model has no indicator sides (whose slack the root's
+/// processing reads), its point is fractional, and the root's pool stays in the relaxation
+/// (neither [`Options::root_cut_age`] nor the search paths take it).
+fn root_tree_early_applies(
+    opts: &Options,
+    racers: usize,
+    proved_or_walked: bool,
+    indicators: bool,
+    fractional: bool,
+) -> bool {
+    opts.root_tree_early
+        && opts.root_cuts
+        && racers > 1
+        && !proved_or_walked
+        && !indicators
+        && fractional
+        && opts.root_cut_age == 0
+        && !path_rows_on(opts)
 }
 
 /// The share of the model's rows the root's cut pool must hold for its rows to join the tree as
@@ -2921,6 +2951,9 @@ struct RootStats {
     closed_rounds: u32,
     /// Whether the root adopted the closed-root loop ([`Options::closed_root_loop`]).
     closed_loop: bool,
+    /// Whether the tree started from the root's LP point before its cut loops
+    /// ([`Options::root_tree_early`]).
+    tree_early: bool,
     closed_found: bool,
     /// Why the cut loop ended; `None` when it did not run.
     cut_stop: Option<cuts::LoopStop>,
@@ -2961,6 +2994,7 @@ impl Default for RootStats {
             cuts_zero_half: 0,
             cuts_dual_free: 0,
             rows_live: 0,
+            tree_early: false,
             cuts_plugin: 0,
             clique_table: crate::mip::clique::CliqueStats::default(),
             cut_nnz: 0,
@@ -3450,6 +3484,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         root_cuts_zerohalf: o.root.cuts_zero_half,
         root_cuts_dual_free: o.root.cuts_dual_free,
         root_rows_live: o.root.rows_live,
+        root_tree_early: o.root.tree_early,
         clique_table: o.root.clique_table,
         last_root: crate::mip::LastRoot {
             cut_bound: o.root.cut_bound,
@@ -4388,6 +4423,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // Until it concludes, the root is the node in flight and its bound is unknown: a stop now
         // proves nothing.
         self.in_flight = f64::NEG_INFINITY;
+        if R::ACTIVE {
+            let restarted = self.shared.restarted();
+            self.rep
+                .on_phase(&Phase::Root { restarted }, self.elapsed());
+        }
         // Root propagation tightens the model's own bounds before the root LP: the root LP, the
         // cut loop and the tree all solve the tightened model, which holds every
         // integer-feasible point of the original.
@@ -4526,6 +4566,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 );
                 self.root.lp_bound = root.objective;
                 self.root.cut_bound = root.objective;
+                if R::ACTIVE {
+                    let phase = Phase::RootLp {
+                        bound: root.objective,
+                        secs: root_lp_secs,
+                    };
+                    self.rep.on_phase(&phase, self.elapsed());
+                }
                 if let Some(r) = self.probe_checkpoint() {
                     return self.restart_outcome(r);
                 }
@@ -4550,7 +4597,15 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 // A point that prunes the root ends the search there, so no cut can matter.
                 let proved = walked.as_ref().is_some_and(|w| self.prunes_root(w, &root));
                 let (root, cut_relax) = if self.opts.root_cuts && !proved {
-                    self.root_cut_loop(root_model, root, root_lp_secs, false, false)
+                    let out = self.root_cut_loop(root_model, root, root_lp_secs, false, false);
+                    if R::ACTIVE {
+                        let phase = Phase::RootCuts {
+                            bound: out.0.objective,
+                            rounds: self.root.cut_rounds,
+                        };
+                        self.rep.on_phase(&phase, self.elapsed());
+                    }
+                    out
                 } else {
                     (root, None)
                 };
@@ -4570,20 +4625,86 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     self.root.first_round_unmoved,
                     self.root.cut_stop,
                 );
-                let (root, cut_relax) = if self.opts.closed_root_loop
+                let closed_runs = self.opts.closed_root_loop
                     && self.opts.root_cuts
                     && separates
                     && !proved
-                    && (self.root_loop_stalled() || probes)
-                {
+                    && (self.root_loop_stalled() || probes);
+                // The tree starts while the closed-root loop runs ([`Options::root_tree_early`]):
+                // the root's point after the shipped loop is branched now over the shipped loop's
+                // relaxation and the whole tree is handed to the other racers; the closed loop's
+                // rows join the running search as live rows when it ends
+                // ([`root_tree_early_applies`]).
+                let shipped_relax: &Model = cut_relax.as_ref().unwrap_or(root_model);
+                let early = closed_runs
+                    && root_tree_early_applies(
+                        self.opts,
+                        self.shared.racers(),
+                        walked.is_some(),
+                        self.shared.sides().is_some(),
+                        fractional(shipped_relax, &root.x, self.opts.int_tol),
+                    );
+                if early {
+                    if !std::ptr::eq(shipped_relax, self.lp) {
+                        self.shared.set_relaxation(shipped_relax.clone());
+                    }
+                    self.shared
+                        .publish_root(&root.var_status, self.stats.lp_iters - self.stats.sb_iters);
+                    if self.opts.reduced_cost_fixing {
+                        self.certify_root(&root);
+                    }
+                    if R::ACTIVE {
+                        let e = self.event();
+                        self.rep.on_root(&e);
+                    }
+                    if let Some(stop) = self.process_solved(None, 0, &[], &root, &[]) {
+                        self.in_flight = f64::INFINITY;
+                        return match stop {
+                            Stop::Restart => match self.pending_restart.take() {
+                                Some((model, fixed, prepared)) => Outcome {
+                                    restart: Some((model, fixed, prepared)),
+                                    ..self.outcome(Status::Unknown, f64::NAN)
+                                },
+                                None => self.end_race(stop),
+                            },
+                            _ => self.end_race(stop),
+                        };
+                    }
+                    self.in_flight = f64::INFINITY;
+                    self.root.tree_early = true;
+                    self.hand_over_tree();
+                    if R::ACTIVE {
+                        let phase = Phase::Tree {
+                            racers: self.shared.racers(),
+                            early: true,
+                        };
+                        self.rep.on_phase(&phase, self.elapsed());
+                    }
+                }
+                // The root's point over the relaxation the racers search: the closed loop's rows
+                // reach them as live rows, so after it the lead's point is read over the newest
+                // relaxation ([`Racer::root_over_newest`]).
+                let uncut = early.then(|| root.clone());
+                let early_base_rows = shipped_relax.num_rows();
+                let (root, cut_relax) = if closed_runs {
                     let base = cut_relax.clone().unwrap_or_else(|| root_model.clone());
                     let lo = root.objective;
                     // Whether the shipped loop had moved the bound, read before the closed loop
                     // overwrites the root's statistics.
                     let after_move = !self.root.first_round_unmoved;
                     let shipped = probes.then(|| (self.root, self.root_cliques.take()));
+                    if R::ACTIVE && !early {
+                        self.rep.on_phase(&Phase::ClosedLoopStarts, self.elapsed());
+                    }
                     let (closed, relax) =
                         self.root_cut_loop(&base, root.clone(), root_lp_secs, true, probes);
+                    if R::ACTIVE && !early {
+                        let phase = Phase::ClosedLoop {
+                            bound: closed.objective,
+                            rows: None,
+                        };
+                        self.rep.on_phase(&phase, self.elapsed());
+                    }
                     let moved = (closed.objective - lo).abs() > 1e-6 * lo.abs().max(1.0);
                     let backlog = !probes || self.root.capped_rounds > 0;
                     let pruning = !self.opts.closed_root_needs_incumbent || self.has_incumbent();
@@ -4604,66 +4725,109 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 } else {
                     (root, cut_relax)
                 };
-                // The cut loops raised the root's bound.
-                self.in_flight = self.key(root.objective);
-                // With the root's pool to leave by age, the relaxation without it: the model
-                // the root's cut loop started from.
-                let leaving = ((self.opts.root_cut_age > 0 || path_rows_on(self.opts))
-                    && cut_relax.is_some())
-                .then(|| root_model.clone());
-                if let Some(relax) = cut_relax.or(chained).or(strengthened).or(tightened) {
-                    debug_assert_eq!(root.var_status.len(), relax.num_cols() + relax.num_rows());
-                    match leaving.filter(|base| {
-                        root_pool_leaves(self.opts, base.num_rows(), relax.num_rows())
-                    }) {
-                        Some(base) if path_rows_on(self.opts) => {
-                            // The root's pool leaves and returns per search path
-                            // ([`Options::root_cut_path_age`]): version 0 is `relax` row for row,
-                            // and the lead goes to it, so the root's point is processed over the
-                            // relaxation it was solved on.
-                            let cuts = cut_rows(&relax, base.num_rows());
-                            let pool = cuts.len();
-                            self.shared.hand_root_pool_to_paths(base, cuts);
-                            self.enter_path(None);
-                            self.root.rows_live = pool as u64;
-                        }
-                        Some(base) => {
-                            // The root's pool joins the tree as live rows that leave by age
-                            // ([`Options::root_cut_age`]): the first version is `relax` row for
-                            // row, and the lead goes to it, so the root's point is processed over
-                            // the relaxation it was solved on.
-                            let cuts = cut_rows(&relax, base.num_rows());
-                            self.shared
-                                .hand_root_pool_to_tree(base, &cuts, self.opts.root_cut_age);
-                            if let Some(first) = self.shared.live() {
-                                self.use_version(first);
+                // The cut loops raised the root's bound. A root the tree started from early is
+                // processed already: its rows join the running search, the lead takes the newest
+                // relaxation, and the root's point over it (the uncut basis with every row added
+                // since basic) is what the root's heuristics and the restart decision read.
+                let root = match uncut {
+                    Some(uncut) => {
+                        if let Some(relax) = &cut_relax {
+                            let cuts = cut_rows(relax, early_base_rows);
+                            if !cuts.is_empty() {
+                                self.shared.add_live_rows(self.base(), &cuts, 0);
+                                self.root.rows_live = cuts.len() as u64;
                             }
-                            self.root.rows_live = cuts.len() as u64;
                         }
-                        None => self.shared.set_relaxation(relax),
+                        if R::ACTIVE {
+                            let phase = Phase::ClosedLoop {
+                                bound: root.objective,
+                                rows: Some(self.root.rows_live),
+                            };
+                            self.rep.on_phase(&phase, self.elapsed());
+                        }
+                        let root = self.root_over_newest(uncut);
+                        // A closed loop that lifted the root's bound to the cutoff proves the
+                        // incumbent, whatever the open nodes' older bounds say.
+                        self.sync_cutoff();
+                        if root.status == LpStatus::Optimal
+                            && self.key(root.objective) >= self.cutoff_key
+                        {
+                            self.shared.halt(Halt::Proven);
+                        }
+                        root
                     }
-                }
-                self.shared
-                    .publish_root(&root.var_status, self.stats.lp_iters - self.stats.sb_iters);
-                if self.opts.reduced_cost_fixing {
-                    self.certify_root(&root);
-                }
-                // The root event goes out before the root's point is processed: an integral root
-                // becomes the incumbent inside `process_solved`, and the hook order is root, then
-                // incumbents, then the end.
-                if R::ACTIVE {
-                    let e = self.event();
-                    self.rep.on_root(&e);
-                }
-                if let Some(pump) = &self.shared.pump {
-                    pump.root(self.event());
-                }
-                if let Some(point) = walked {
-                    self.offer_walk(point);
-                }
-                let processed = self.process_solved(None, 0, &[], &root, &[]);
-                // Processed: the root is closed or its children are stored.
-                self.in_flight = f64::INFINITY;
+                    None => root,
+                };
+                let processed = if early {
+                    None
+                } else {
+                    self.in_flight = self.key(root.objective);
+                    // With the root's pool to leave by age, the relaxation without it: the model
+                    // the root's cut loop started from.
+                    let leaving = ((self.opts.root_cut_age > 0 || path_rows_on(self.opts))
+                        && cut_relax.is_some())
+                    .then(|| root_model.clone());
+                    if let Some(relax) = cut_relax.or(chained).or(strengthened).or(tightened) {
+                        debug_assert_eq!(
+                            root.var_status.len(),
+                            relax.num_cols() + relax.num_rows()
+                        );
+                        match leaving.filter(|base| {
+                            root_pool_leaves(self.opts, base.num_rows(), relax.num_rows())
+                        }) {
+                            Some(base) if path_rows_on(self.opts) => {
+                                // The root's pool leaves and returns per search path
+                                // ([`Options::root_cut_path_age`]): version 0 is `relax` row for row,
+                                // and the lead goes to it, so the root's point is processed over the
+                                // relaxation it was solved on.
+                                let cuts = cut_rows(&relax, base.num_rows());
+                                let pool = cuts.len();
+                                self.shared.hand_root_pool_to_paths(base, cuts);
+                                self.enter_path(None);
+                                self.root.rows_live = pool as u64;
+                            }
+                            Some(base) => {
+                                // The root's pool joins the tree as live rows that leave by age
+                                // ([`Options::root_cut_age`]): the first version is `relax` row for
+                                // row, and the lead goes to it, so the root's point is processed over
+                                // the relaxation it was solved on.
+                                let cuts = cut_rows(&relax, base.num_rows());
+                                self.shared.hand_root_pool_to_tree(
+                                    base,
+                                    &cuts,
+                                    self.opts.root_cut_age,
+                                );
+                                if let Some(first) = self.shared.live() {
+                                    self.use_version(first);
+                                }
+                                self.root.rows_live = cuts.len() as u64;
+                            }
+                            None => self.shared.set_relaxation(relax),
+                        }
+                    }
+                    self.shared
+                        .publish_root(&root.var_status, self.stats.lp_iters - self.stats.sb_iters);
+                    if self.opts.reduced_cost_fixing {
+                        self.certify_root(&root);
+                    }
+                    // The root event goes out before the root's point is processed: an integral root
+                    // becomes the incumbent inside `process_solved`, and the hook order is root, then
+                    // incumbents, then the end.
+                    if R::ACTIVE {
+                        let e = self.event();
+                        self.rep.on_root(&e);
+                    }
+                    if let Some(pump) = &self.shared.pump {
+                        pump.root(self.event());
+                    }
+                    if let Some(point) = walked {
+                        self.offer_walk(point);
+                    }
+                    let processed = self.process_solved(None, 0, &[], &root, &[]);
+                    // Processed: the root is closed or its children are stored.
+                    self.in_flight = f64::INFINITY;
+                    processed
+                };
                 match processed {
                     Some(stop) => stop,
                     None => {
@@ -4727,7 +4891,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                             .or_else(|| self.cutoff_probe())
                         {
                             Some(r) => return self.restart_outcome(r),
-                            None => self.main_loop(),
+                            None => {
+                                if R::ACTIVE && !early {
+                                    let phase = Phase::Tree {
+                                        racers: self.shared.racers(),
+                                        early: false,
+                                    };
+                                    self.rep.on_phase(&phase, self.elapsed());
+                                }
+                                self.main_loop()
+                            }
                         }
                     }
                 }
@@ -4745,6 +4918,36 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             };
         }
         self.end_race(stop)
+    }
+
+    /// The root's point over the newest relaxation, after the tree started from the root early
+    /// ([`Options::root_tree_early`]): the lead takes the newest version of the running search's
+    /// relaxation and solves it from `uncut`'s basis, every row added since the root basic. An LP
+    /// that does not end optimal leaves `uncut`, over the relaxation without the rows.
+    fn root_over_newest(&mut self, uncut: LpSolution) -> LpSolution {
+        let Some(version) = self.shared.live() else {
+            return uncut;
+        };
+        self.use_version(version);
+        let relax = self.relax();
+        let mut basis = uncut.var_status.clone();
+        basis.resize(relax.num_cols() + relax.num_rows(), BasisStatus::Basic);
+        let mut o = self.lp_opts.clone();
+        o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
+        let sol = crate::lp::reoptimize(
+            relax,
+            &crate::lp::WarmStart {
+                basis: &basis,
+                bound_changes: &[],
+            },
+            &o,
+        );
+        self.stats.add_lp(&sol);
+        if sol.status == LpStatus::Optimal {
+            sol
+        } else {
+            uncut
+        }
     }
 
     /// The outcome of a restart decision: the search ends to restart on the model, or ends
@@ -11401,6 +11604,27 @@ mod tests {
             false
         ));
         assert_eq!(none.halt_reason(), None);
+    }
+
+    /// A restarted search is one whether or not the search it restarts reached a root bound: a
+    /// racing probe can restart a search while its root LP still runs (ex10), and the restarted
+    /// root then carries no floor. Its progress line must still say it restarted.
+    #[test]
+    fn a_restart_without_a_root_bound_is_still_a_restart() {
+        let mut b = ModelBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 1.0);
+        b.add_constraint("r", &[(x, 1.0)], 0.0, 1.0);
+        let lp = b.build().unwrap();
+        let opts = Options::default();
+        let first = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none()).with_floor(None);
+        assert!(!first.restarted());
+        let floorless = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none())
+            .with_floor(None)
+            .with_restarted(true);
+        assert!(floorless.restarted());
+        let floored =
+            Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none()).with_floor(Some(0.0));
+        assert!(floored.restarted());
     }
 
     /// The restarted model with no point at all: the seed is the answer, and the search reports
