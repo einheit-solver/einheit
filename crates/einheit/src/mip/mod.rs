@@ -978,6 +978,12 @@ pub struct Options {
     /// the root: the cuts where they move the root LP's bound, orbital fixing where they do not.
     /// [`symmetry_lexred`](Self::symmetry_lexred) wins when both are set. Default **on**.
     pub symmetry_orbital: bool,
+    /// With [`symmetry_orbital`](Self::symmetry_orbital), the orbits at a node whose 1-branchings
+    /// are all binaries also read the original generators that map those columns onto themselves
+    /// as a set: elements of the setwise stabiliser the pointwise one leaves out, whose orbits
+    /// fix more (Ostrowski et al. 2011, Theorem 3). Default **on** (ADR 0287, orbital fixing
+    /// reads the generators that keep the path's 1-branchings as a set).
+    pub symmetry_orbital_setwise: bool,
     /// With [`symmetry`](Self::symmetry), generators that move a column that is not binary (a
     /// continuous or general integer column, as the swaps of interchangeable blocks that each
     /// carry a load do) get a Schreier–Sims chain whose leaders are those columns: the cuts
@@ -1485,6 +1491,7 @@ impl Default for Options {
             symmetry_orbitopes: true,
             symmetry_lexred: None,
             symmetry_orbital: true,
+            symmetry_orbital_setwise: true,
             symmetry_leaders_not_binary: true,
             symmetry_leaders_with_objective: false,
             implied_integers: true,
@@ -1656,6 +1663,7 @@ impl std::fmt::Debug for Options {
             .field("symmetry_orbitopes", &self.symmetry_orbitopes)
             .field("symmetry_lexred", &self.symmetry_lexred)
             .field("symmetry_orbital", &self.symmetry_orbital)
+            .field("symmetry_orbital_setwise", &self.symmetry_orbital_setwise)
             .field(
                 "symmetry_leaders_not_binary",
                 &self.symmetry_leaders_not_binary,

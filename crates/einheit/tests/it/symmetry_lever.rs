@@ -680,3 +680,72 @@ fn orbital_fixing_keeps_the_optimum_over_symmetric_general_integers() {
     assert!(orbital > 0, "no model's generators went to orbital fixing");
     assert!(fixed > 0, "orbital fixing fixed no column");
 }
+
+/// Orbital fixing that also reads the generators keeping the path's 1-branchings as a set
+/// ([`mip::Options::symmetry_orbital_setwise`]) keeps the optimum: over random bin-packing
+/// models whose bins are binaries, with and without it, at one racer and three and under two
+/// branching rules, the optimum is the one without symmetry handling, and the setwise arm fixes
+/// columns.
+#[test]
+fn setwise_orbital_fixing_keeps_the_optimum_over_symmetric_binaries() {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut draw = |k: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % k
+    };
+    let (mut pointwise, mut setwise) = (0u64, 0u64);
+    for model in 0..40 {
+        let items = 5 + draw(3) as usize;
+        let sizes: Vec<f64> = (0..items).map(|_| 1.0 + draw(5) as f64).collect();
+        let mut lp = modules(&sizes, 4, 6.0 + draw(4) as f64);
+        let n = lp.num_cols();
+        for j in n - 4..n {
+            lp.col_type[j] = VarType::Binary;
+            lp.col_upper[j] = 1.0;
+        }
+        let off = mip::solve(&lp, &opts(1, false));
+        for racers in [1, 3] {
+            for most_fractional in [false, true] {
+                for sw in [false, true] {
+                    let mut o = mip::Options {
+                        symmetry_leaders_not_binary: false,
+                        symmetry_orbital_setwise: sw,
+                        ..chain_or_orbital(racers)
+                    };
+                    if most_fractional {
+                        o = o.with_brancher(mip::BranchingRule::most_fractional());
+                    }
+                    let on = mip::solve(&lp, &o);
+                    let what = format!("model {model}, {racers} racers, setwise {sw}, {sizes:?}");
+                    assert_eq!(on.status, off.status, "{what}");
+                    if off.status != mip::Status::Optimal {
+                        continue;
+                    }
+                    assert!(
+                        (on.objective - off.objective).abs() < 1e-6,
+                        "{what}: {} against {}",
+                        on.objective,
+                        off.objective
+                    );
+                    assert!(
+                        incumbent::verify(&lp, &on.x, 1e-6, 1e-6).is_some(),
+                        "{what}"
+                    );
+                    if sw {
+                        setwise += on.orbital_fixings;
+                    } else {
+                        pointwise += on.orbital_fixings;
+                    }
+                }
+            }
+        }
+    }
+    // The two arms' trees differ, so their fixing counts do not compare; the unit tests pin a
+    // fixing only the setwise generators find. Here the arm has to have run.
+    assert!(
+        setwise > 0,
+        "the setwise arm fixed no column (pointwise {pointwise})"
+    );
+}

@@ -1146,6 +1146,14 @@ impl<'r> Propagator<'r> {
         self
     }
 
+    /// The same, with orbital fixing also reading the generators that keep the path's
+    /// 1-branchings as a set ([`OrbitalKind::with_setwise`]).
+    #[must_use]
+    pub fn with_orbital_setwise(mut self, setwise: bool) -> Self {
+        self.orbital = self.orbital.map(|k| k.with_setwise(setwise));
+        self
+    }
+
     /// The columns the path to the node being propagated branched on, root first, for
     /// lexicographic reduction's dynamic order ([`LexRedKind::set_branched`]) and for orbital
     /// fixing's stabiliser ([`OrbitalKind::set_branched`]).

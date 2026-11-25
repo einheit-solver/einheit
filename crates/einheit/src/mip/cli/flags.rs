@@ -3132,6 +3132,20 @@ pub static FLAGS: &[Flag] = &[
         name: "",
         value: ON_OFF,
         group: Group::Presolve,
+        help: "With orbital fixing, at a node whose 1-branchings are all binaries also read the \
+               generators that map those columns onto themselves as a set.",
+        default: Some(|o| on_off(o.symmetry_orbital_setwise)),
+        key: Some("mip.presolve.symmetry.orbital_setwise"),
+        fields: &[field!(symmetry_orbital_setwise)],
+        apply: |p, v| {
+            p.opts.symmetry_orbital_setwise = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Presolve,
         help: "Generators that move a column that is not binary get Schreier-Sims cuts that order those columns, and no other handling.",
         default: Some(|o| on_off(o.symmetry_leaders_not_binary)),
         key: Some("mip.presolve.symmetry.leaders_not_binary"),

@@ -5636,6 +5636,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         };
         let prop = if self.opts.symmetry_orbital {
             prop.with_orbital(self.shared.orbital(), n)
+                .with_orbital_setwise(self.opts.symmetry_orbital_setwise)
         } else {
             prop
         };
@@ -13079,6 +13080,9 @@ mod tests {
             reduced_cost_fixing: false,
             // The stages without spilling: a reading at 90 % would move nodes to disk instead.
             spill: false,
+            // Symmetry handling closes this tree inside the node limit on some boxes (its
+            // stabiliser steps run on a wall budget), and the test needs nodes left open there.
+            symmetry: false,
             ..Options::default()
         };
         let bases = |memory| {

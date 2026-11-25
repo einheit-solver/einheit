@@ -22,6 +22,14 @@
 //! node sharing a prefix of `B₁` with the last node propagated reuses them. Each step is bounded,
 //! and a truncated step generates a subgroup, which keeps every fixing valid.
 //!
+//! **Generators that keep `B₁` as a set** ([`OrbitalKind::with_setwise`]): when every held column
+//! is a binary at 1, a generator of the group or of a shallower stabiliser of the chain that maps
+//! `B₁` onto itself lies in the setwise stabiliser, so the orbits are read over the pointwise
+//! stabiliser's generators and those. The
+//! group they generate is still a subgroup of the theorem's, its orbits coarser than the pointwise
+//! stabiliser's, and every fixing it finds stays valid. A held general integer keeps the kind on
+//! the pointwise stabiliser: a permutation that moves it does not keep its range.
+//!
 //! The handling is dynamic: it reads the path, not a fixed order, so it is never combined with
 //! the static Schreier–Sims cuts on the same generators ([`crate::mip::symmetry`] gives a
 //! component to one handling only).
@@ -60,6 +68,11 @@ pub struct OrbitalKind<'r> {
     generation: u64,
     /// Whether the next pass runs whatever the node.
     pending: bool,
+    /// Whether the orbits also read the original generators that keep the held columns as a set
+    /// ([`with_setwise`](Self::with_setwise)).
+    setwise: bool,
+    /// Scratch: whether a column is held at the node being propagated.
+    held_mark: Vec<bool>,
     /// Columns fixed to 0 by this kind over its life, and nodes it proved empty.
     pub fixings: u64,
     pub prunes: u64,
@@ -87,9 +100,20 @@ impl<'r> OrbitalKind<'r> {
             zero_orbit: vec![false; n],
             generation: u64::MAX,
             pending: true,
+            setwise: false,
+            held_mark: vec![false; n],
             fixings: 0,
             prunes: 0,
         }
+    }
+
+    /// The same kind, reading also the original generators that map the held columns onto
+    /// themselves when every held column is a binary at 1 (the module's § Generators that keep
+    /// `B₁` as a set).
+    #[must_use]
+    pub fn with_setwise(mut self, setwise: bool) -> Self {
+        self.setwise = setwise;
+        self
     }
 
     /// The columns the search branched on along the path to the node being propagated, root
@@ -171,7 +195,42 @@ impl<'r> OrbitalKind<'r> {
             Some(g) => g,
             None => self.gens,
         };
-        if group.is_empty() {
+        // Only an orbit holding a 0-branching is fixed: a node with none has nothing to read.
+        if !self
+            .branched
+            .iter()
+            .any(|&j| zero(j) && self.member[j as usize])
+        {
+            return Ok(());
+        }
+        // The generators that keep the held columns as a set, when every held column is a binary
+        // at 1: elements of the setwise stabiliser the pointwise one leaves out.
+        let mut setwise: Vec<&Vec<u32>> = Vec::new();
+        if self.setwise && !self.held.is_empty() {
+            let at_one =
+                |j: u32| lo[j as usize] >= 1.0 - tol.int && hi[j as usize] <= 1.0 + tol.int;
+            if self.held.iter().all(|&j| at_one(j)) {
+                for &j in &self.held {
+                    self.held_mark[j as usize] = true;
+                }
+                // The original generators and those of every shallower stabiliser of the chain:
+                // each that maps the held columns into themselves keeps them as a set.
+                let shallower = self.stab.len().saturating_sub(1);
+                let candidates = self
+                    .gens
+                    .iter()
+                    .chain(self.stab[..shallower].iter().flatten());
+                setwise.extend(candidates.filter(|g| {
+                    self.held
+                        .iter()
+                        .all(|&j| self.held_mark[g[j as usize] as usize])
+                }));
+                for &j in &self.held {
+                    self.held_mark[j as usize] = false;
+                }
+            }
+        }
+        if group.is_empty() && setwise.is_empty() {
             return Ok(());
         }
         // The group's orbits, as a union-find over the columns its generators move.
@@ -187,7 +246,7 @@ impl<'r> OrbitalKind<'r> {
             }
             v
         }
-        for g in group {
+        for g in group.iter().chain(setwise.iter().copied()) {
             for (j, &k) in g.iter().enumerate() {
                 if j != k as usize {
                     let (a, b) = (find(&mut self.parent, j as u32), find(&mut self.parent, k));
@@ -293,6 +352,49 @@ mod tests {
         assert_eq!(nb.lower(), &[1.0, 0.0, 0.0, 0.0]);
         assert_eq!(nb.upper(), &[1.0, 0.0, 0.0, 1.0]);
         assert_eq!((kind.fixings, kind.held.len()), (1, 1));
+    }
+
+    /// x0 and x1 branched to 1, x2 to 0, under the generator that swaps x0 with x1 and x2 with
+    /// x3: the pointwise stabiliser of {x0, x1} leaves it out, so x3 stays free; the generator
+    /// keeps {x0, x1} as a set, and with it read x3 lies in x2's orbit and is fixed to 0.
+    #[test]
+    fn a_generator_keeping_the_one_branchings_as_a_set_fixes_more() {
+        let lp = binaries(4);
+        let mut g: Vec<u32> = (0..4).collect();
+        g.swap(0, 1);
+        g.swap(2, 3);
+        let gens = vec![g];
+        let load = [(0, 1.0, 1.0), (1, 1.0, 1.0), (2, 0.0, 0.0)];
+        let mut pointwise = OrbitalKind::new(&gens, 4);
+        let mut nb = NodeBox::new(&lp);
+        nb.load(&load);
+        pointwise.set_branched(&[0, 1, 2]);
+        pointwise.propagate(&mut nb, tol()).unwrap();
+        assert_eq!(nb.upper()[3], 1.0, "the pointwise stabiliser fixes nothing");
+        let mut setwise = OrbitalKind::new(&gens, 4).with_setwise(true);
+        let mut nb = NodeBox::new(&lp);
+        nb.load(&load);
+        setwise.set_branched(&[0, 1, 2]);
+        setwise.propagate(&mut nb, tol()).unwrap();
+        assert_eq!(nb.upper()[3], 0.0);
+        assert_eq!(setwise.fixings, 1);
+    }
+
+    /// A generator that maps a held column outside the held set is not read.
+    #[test]
+    fn a_generator_moving_a_one_branching_out_of_the_set_is_not_read() {
+        let lp = binaries(4);
+        let mut g: Vec<u32> = (0..4).collect();
+        g.swap(0, 3);
+        g.swap(1, 2);
+        let gens = vec![g];
+        let mut kind = OrbitalKind::new(&gens, 4).with_setwise(true);
+        let mut nb = NodeBox::new(&lp);
+        nb.load(&[(0, 1.0, 1.0), (1, 0.0, 0.0)]);
+        kind.set_branched(&[0, 1]);
+        kind.propagate(&mut nb, tol()).unwrap();
+        assert_eq!(nb.upper(), &[1.0, 0.0, 1.0, 1.0]);
+        assert_eq!(kind.fixings, 0);
     }
 
     #[test]
