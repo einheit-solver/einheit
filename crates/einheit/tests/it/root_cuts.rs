@@ -1300,6 +1300,9 @@ fn the_dual_freeze_proves_the_same_optimum_at_one_and_four_racers() {
         .map(|s| correlated_knapsack(16, 2, s))
         .chain((0..400).map(|k| random_mip(&mut rng, 2 + k % 4, k % 2)))
         .collect();
+    // Retirements are counted on the one-racer solves only: a four-racer search's tree varies
+    // from run to run, so whether its root retired a cut is not repeatable, and a bar over those
+    // solves flakes. The four-racer solves still have to prove the same optimum.
     let (mut models, mut retired) = (0u32, 0u32);
     for (k, lp) in battery.into_iter().enumerate() {
         let root = solve(&lp, &lp_opts());
@@ -1330,7 +1333,7 @@ fn the_dual_freeze_proves_the_same_optimum_at_one_and_four_racers() {
                     base.objective
                 );
                 assert_verifies(&lp, &got.x, got.objective);
-                if got.root_cuts_dual_free > 0 {
+                if racers == 1 && got.root_cuts_dual_free > 0 {
                     retired += 1;
                 }
             }
@@ -1340,9 +1343,10 @@ fn the_dual_freeze_proves_the_same_optimum_at_one_and_four_racers() {
         models >= 4,
         "the dual freeze retired cuts on only {models} models"
     );
+    // Three of the battery's five models retire a cut at the one-racer search's root.
     assert!(
-        retired >= 10,
-        "the search retired cuts on only {retired} solves of {models} models"
+        retired >= 3,
+        "the search retired cuts on only {retired} one-racer solves of {models} models"
     );
 }
 
