@@ -696,6 +696,15 @@ pub struct Options {
     /// [`propagation`](Self::propagation) on the rows propagate from them. Default **on** (ADR
     /// 0151, reduced-cost fixing runs by default); `false` (`mip.search.reduced_cost_fixing=false`) skips it.
     pub reduced_cost_fixing: bool,
+    /// **The certified node bound**: a node LP's objective is checked against the Lagrangian
+    /// bound of its own duals over the node's box, summed compensated on the model's data
+    /// ([`redcost::Certificate`]; Neumaier & Shcherbina 2004). Where the certified bound is lower
+    /// than the LP objective by more than a relative `1e-6`, it is the node's bound: a node the
+    /// LP objective would prune stays open, and its children carry the lower bound. A dual
+    /// infeasibility inside the LP's tolerance, on a column with a wide box, is what makes the
+    /// two differ. Default **off** (the LP objective alone) until the benchmark ladder decides it;
+    /// `true` (`mip.search.certified_node_bound=true`) turns it on.
+    pub certified_node_bound: bool,
     /// **Conflict analysis** ([`conflict`]): a node LP that is infeasible, or whose bound reaches
     /// the cutoff, leaves a dual proof, a linear row aggregated from the relaxation's rows that the
     /// node's box breaks. The rows are shared by the racers and propagated at every node with
@@ -1436,6 +1445,7 @@ impl Default for Options {
             strong_branching_parallel_root: false,
             propagation: true,
             reduced_cost_fixing: true,
+            certified_node_bound: false,
             conflict_analysis: true,
             conflict_shorten: true,
             restart: true,
@@ -1621,6 +1631,7 @@ impl std::fmt::Debug for Options {
             )
             .field("propagation", &self.propagation)
             .field("reduced_cost_fixing", &self.reduced_cost_fixing)
+            .field("certified_node_bound", &self.certified_node_bound)
             .field("conflict_analysis", &self.conflict_analysis)
             .field("conflict_shorten", &self.conflict_shorten)
             .field("restart", &self.restart)
@@ -1787,6 +1798,12 @@ pub struct Solution {
     /// Node LPs whose duals could not bound the node's box (a dual on a side the box leaves
     /// unbounded), so no reduced-cost fixing ran there.
     pub rcf_refusals: u64,
+    /// Nodes whose LP objective reached the cutoff but whose certified bound did not
+    /// ([`Options::certified_node_bound`]): kept open instead of pruned.
+    pub certified_bound_kept: u64,
+    /// Nodes whose certified bound sat below their LP objective, below the cutoff: their
+    /// children carry the certified bound ([`Options::certified_node_bound`]).
+    pub certified_bound_lowered: u64,
     /// Root LP re-solves the root restart's repeated reduced-cost fixing took
     /// ([`Options::restart_rcf_until_stable`]).
     pub restart_rcf_rounds: u64,

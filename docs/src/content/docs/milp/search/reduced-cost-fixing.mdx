@@ -28,6 +28,20 @@ the incumbent. A dual or reduced cost on an infinite bound is not used.
   node's own bound changes, and its children inherit them. If they cut off the node's own LP point,
   the node is solved again.
 
+## The certified node bound
+
+With `certified_node_bound` on, the same bound also checks each node LP's objective. The LP declares optimality when every reduced
+cost is within its optimality tolerance of the right sign, so a reduced cost of `-1e-7` on a column
+whose box is `1e6` wide leaves the LP objective `0.1` above what the node can hold. The bound summed
+from the duals over the node's box includes that term. Where it sits more than `1e-6` (relative) below
+the LP objective, it becomes the node's bound: a node whose LP objective reaches the incumbent but
+whose certified bound does not is kept open, and the children of any node carry the lower bound.
+
+The bound is taken once per node: for a node below the incumbent it is the one reduced-cost fixing
+already computed, and for a node the LP objective would prune it is computed for that check. A
+certified bound below the LP objective can leave a gap the search reports instead of closing it, so a
+solve may end `gaplimit` where the LP objective alone would have claimed `optimal`.
+
 ## When it matters
 
 On models with many binaries and a good incumbent, most columns cannot change value without pushing
@@ -40,6 +54,12 @@ over the columns per LP, and the better the incumbent, the more it fixes.
 
 Fix from reduced costs at the root and at nodes. `stats.rcf_root_tightenings`,
 `stats.rcf_tightenings`, `stats.rcf_prunes` and `stats.rcf_refusals` report what it did.
+
+### `certified_node_bound` <B k="carry">false</B> · `mip.search.certified_node_bound=true|false`
+
+Use the certified bound as a node's bound where it is lower than the LP objective.
+`stats.certified_bound_kept` counts nodes kept open that the LP objective would have pruned, and
+`stats.certified_bound_lowered` nodes whose children carry the lower bound.
 
 ## Examples
 
@@ -71,3 +91,6 @@ Fix from reduced costs at the root and at nodes. `stats.rcf_root_tightenings`,
   Operations Research 31 (1983), doi:10.1287/opre.31.5.803 — reduced-cost fixing.
 - G. L. Nemhauser, L. A. Wolsey, *Integer and Combinatorial Optimization*, Wiley (1988),
   doi:10.1002/9781118627372 — the Lagrangian bound over the box.
+- A. Neumaier, O. Shcherbina, *Safe bounds in linear and mixed-integer linear programming*,
+  Mathematical Programming 99 (2004), doi:10.1007/s10107-003-0433-3 — a node bound certified from
+  approximate duals.

@@ -1915,6 +1915,21 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "--certified-node-bound",
+        value: ON_OFF,
+        group: Group::Search,
+        help: "Check each node LP's bound against the Lagrangian bound of its own duals over the \
+               node's box, and use the lower one, so a dual infeasibility inside the LP's \
+               tolerance cannot prune a node.",
+        default: Some(|o| on_off(o.certified_node_bound)),
+        key: Some("mip.search.certified_node_bound"),
+        fields: &[field!(certified_node_bound)],
+        apply: |p, v| {
+            p.opts.certified_node_bound = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "",
         value: ON_OFF,
         group: Group::Search,

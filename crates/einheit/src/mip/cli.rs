@@ -41,6 +41,8 @@
 //! stats.rcf_tightenings=0   # --stats: bounds node LPs' reduced costs tightened, over all nodes
 //! stats.rcf_prunes=0        # --stats: nodes reduced-cost fixing closed
 //! stats.rcf_refusals=0      # --stats: LP solutions whose duals could not bound their box
+//! stats.certified_bound_kept=0 # --stats: nodes the certified bound kept open past the cutoff
+//! stats.certified_bound_lowered=0 # --stats: nodes whose children carry a lower certified bound
 //! stats.restart_rcf_rounds=0 # --stats: root LP re-solves of the restart's repeated fixing
 //! stats.heur_jobs=0         # --stats: points the heuristics queue ran
 //! stats.fj_stop=not-run     # --stats: why feasibility jump ended (not-run|found|work|stopped)
@@ -343,6 +345,7 @@
 //!   a node whose box a row proves empty is pruned without an LP solve. Default `on` (ADR 0137,
 //!   domain propagation runs by default); `stats.prop_*` report it.
 //! - `mip.search.reduced_cost_fixing=true|false`: once an incumbent exists, bound columns by LP reduced costs
+//! - `mip.search.certified_node_bound=true|false`: a node's bound is the LP objective or, where lower, the Lagrangian bound of its duals
 //!   — globally from the root LP's, re-derived at every better incumbent, and for each node's
 //!   subtree from its own LP's. Default `on` (ADR 0151, reduced-cost fixing runs by default);
 //!   `stats.rcf_*` report it.
@@ -963,6 +966,11 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.rcf_tightenings={}", sol.rcf_tightenings);
         println!("stats.rcf_prunes={}", sol.rcf_prunes);
         println!("stats.rcf_refusals={}", sol.rcf_refusals);
+        println!("stats.certified_bound_kept={}", sol.certified_bound_kept);
+        println!(
+            "stats.certified_bound_lowered={}",
+            sol.certified_bound_lowered
+        );
         println!("stats.restart_rcf_rounds={}", sol.restart_rcf_rounds);
         println!("stats.heur_jobs={}", sol.heur_jobs);
         println!("stats.heur_pool_joins={}", sol.heur_pool_joins);

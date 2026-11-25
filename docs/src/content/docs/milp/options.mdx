@@ -218,6 +218,7 @@ default rule.
 | --- | --- | --- | --- |
 | `racers` | `--racers N\|auto`, `mip.racers` | <B k="carry">physical_cores()</B> | Racers, each on its own thread. |
 | `reduced_cost_fixing` | `mip.search.reduced_cost_fixing=true\|false` | <B k="carry">true</B> | Tighten bounds from LP reduced costs once an integer point is known. |
+| `certified_node_bound` | `mip.search.certified_node_bound=true\|false` | <B k="carry">false</B> | Use the Lagrangian bound of a node LP's duals over the node's box where it is below the LP objective, so a dual infeasibility inside the LP's tolerance cannot prune a node. |
 | `conflict_analysis` | `mip.search.conflict.enabled=true\|false` | <B k="carry">true</B> | Learn a row from each node LP that is infeasible or reaches the cutoff, and a clause from each node proved empty, and propagate them at every node. Needs `mip.presolve.propagation`. |
 | `conflict_shorten` | `mip.search.conflict.shorten=true\|false` | <B k="carry">true</B> | With conflict analysis, shorten a learned row that is too long to the columns whose bounds its node changed, and refuse it only when still too long. |
 | `restart` | `mip.restart.enabled=true\|false` | <B k="carry">true</B> | Restart the search after the root when enough integer columns are fixed. |

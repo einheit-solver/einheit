@@ -1198,6 +1198,8 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.orbital_prunes += first.orbital_prunes;
     later.conflict.add(&first.conflict);
     later.rcf_refusals += first.rcf_refusals;
+    later.certified_bound_kept += first.certified_bound_kept;
+    later.certified_bound_lowered += first.certified_bound_lowered;
     later.restart_rcf_rounds += first.restart_rcf_rounds;
     later.postsolve_rejects += first.postsolve_rejects;
     later.postsolve_repairs += first.postsolve_repairs;
@@ -2278,6 +2280,13 @@ fn race_shared<Br: Brancher, R: Reporter>(
     (sol, restart)
 }
 
+/// How far below a node LP's objective its certified bound must sit before it replaces the
+/// objective as the node's bound ([`Options::certified_node_bound`]), relative to
+/// `max(1, |objective|)`: the same relative `1e-6` the search allows a node bound against the
+/// cutoff elsewhere, so a certificate that differs from the LP only by summation order changes
+/// nothing.
+const CERTIFIED_BOUND_TOL: f64 = 1e-6;
+
 /// Solve one node LP: a dual warm start from `warm`, and, when that start fails numerically
 /// or stalls rather than ending on the clock, the same node solved cold (the model with the
 /// node's bounds applied). The second `bool` says whether the cold solve ran.
@@ -2826,6 +2835,10 @@ struct RacerStats {
     rcf_prunes: u64,
     /// LP solutions whose duals could not bound their box.
     rcf_refusals: u64,
+    /// Nodes the certified bound kept open where the LP objective would have pruned them.
+    certified_bound_kept: u64,
+    /// Nodes whose children carry a certified bound below the LP objective.
+    certified_bound_lowered: u64,
     restart_rcf_rounds: u64,
     /// Integral points split on an indicator's column ([`Branching::Indicator`]).
     indicator_branches: u64,
@@ -3178,6 +3191,8 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.rcf_tightenings += h.stats.rcf_tightenings;
         o.stats.rcf_prunes += h.stats.rcf_prunes;
         o.stats.rcf_refusals += h.stats.rcf_refusals;
+        o.stats.certified_bound_kept += h.stats.certified_bound_kept;
+        o.stats.certified_bound_lowered += h.stats.certified_bound_lowered;
         o.stats.restart_rcf_rounds += h.stats.restart_rcf_rounds;
         o.stats.indicator_branches += h.stats.indicator_branches;
         o.stats.sb_probes += h.stats.sb_probes;
@@ -3319,6 +3334,8 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         rcf_tightenings: o.stats.rcf_tightenings,
         rcf_prunes: o.stats.rcf_prunes,
         rcf_refusals: o.stats.rcf_refusals,
+        certified_bound_kept: o.stats.certified_bound_kept,
+        certified_bound_lowered: o.stats.certified_bound_lowered,
         restart_rcf_rounds: o.stats.restart_rcf_rounds,
         restarts: 0,
         restart_fixed: 0,
@@ -3528,6 +3545,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The node LP's reduced-cost certificate ([`Options::reduced_cost_fixing`]), one buffer
     /// the racer reuses.
     cert: Certificate,
+    /// The certified bound reduced-cost fixing took from the node LP just solved, read (and
+    /// cleared) by the node's bound ([`Options::certified_node_bound`]).
+    node_cert: Option<f64>,
     /// Derives conflict analysis's proofs from node LPs ([`Options::conflict_analysis`]).
     analyzer: Analyzer,
     /// Resolves a proof of a node's emptiness to a clause ([`Options::conflict_analysis`]).
@@ -3834,6 +3854,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             handle,
             prop: None,
             cert: Certificate::new(),
+            node_cert: None,
             analyzer: {
                 let mut analyzer = Analyzer::new();
                 analyzer.shorten = opts.conflict_shorten;
@@ -7450,6 +7471,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                             (self.key(sol.objective) - nbound).max(0.0),
                         );
                     }
+                    self.node_cert = None;
                     if self.opts.reduced_cost_fixing
                         && self.fix_node(&mut trail, own_from, &sol).is_err()
                     {
@@ -7619,6 +7641,54 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         Ok(())
     }
 
+    /// The bound the solved LP `sol` of node `id` (the root when `None`) gives its subtree, as an
+    /// objective key: the LP
+    /// objective, or the Lagrangian bound of the LP's own duals over the node's box where that is
+    /// lower by more than [`CERTIFIED_BOUND_TOL`] ([`Options::certified_node_bound`]).
+    ///
+    /// The certificate is the one [`fix_node`](Self::fix_node) already took when the node's LP
+    /// objective sits below the cutoff, so a node that branches pays nothing more. A node whose
+    /// LP objective reaches the cutoff is certified here, once: the LP's prune claim is the one a
+    /// dual infeasibility inside its tolerance can make wrong, and a wrong prune loses the
+    /// optimum. A certificate that cannot bound the box (a dual on a side the box leaves
+    /// unbounded), or duals of another relaxation than the one the nodes solve, leave the LP's
+    /// claim standing. The box is the node's, or the relaxation's own before the first node has
+    /// made one.
+    fn certified_bound(&mut self, id: Option<NodeId>, sol: &LpSolution) -> f64 {
+        let lp_key = self.key(sol.objective);
+        let taken = self.node_cert.take().filter(|_| id.is_some());
+        if !self.opts.certified_node_bound || !lp_key.is_finite() {
+            return lp_key;
+        }
+        if lp_key < self.cutoff_key {
+            return match taken {
+                Some(bound) if bound < lp_key - CERTIFIED_BOUND_TOL * lp_key.abs().max(1.0) => {
+                    self.stats.certified_bound_lowered += 1;
+                    bound
+                }
+                _ => lp_key,
+            };
+        }
+        let relax = self.relax();
+        let opt_tol = self.lp_opts.optimality_tol;
+        let (lo, hi) = match self.prop.as_ref() {
+            Some(prop) if id.is_some() => (prop.nb.lower(), prop.nb.upper()),
+            _ => (relax.col_lower.as_slice(), relax.col_upper.as_slice()),
+        };
+        if !self
+            .cert
+            .certify(relax, self.dir, &sol.row_duals, &sol.x, lo, hi, opt_tol)
+        {
+            return lp_key;
+        }
+        let bound = self.cert.bound();
+        if bound < self.cutoff_key - CERTIFIED_BOUND_TOL * self.cutoff_key.abs().max(1.0) {
+            self.stats.certified_bound_kept += 1;
+            return bound;
+        }
+        lp_key
+    }
+
     /// Reduced-cost fixing at a solved node ([`Options::reduced_cost_fixing`]): once an
     /// incumbent exists, the node LP's duals are certified over the node's box — the box its LP
     /// solved, loaded by [`prepare_node`](Self::prepare_node) — and the columns they bound are
@@ -7660,6 +7730,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.stats.rcf_refusals += 1;
             return Ok(());
         }
+        self.node_cert = Some(self.cert.bound());
         let moved = self.cert.fix(&mut prop.nb, self.cutoff_key, tol)?;
         if moved == 0 {
             return Ok(());
@@ -8233,7 +8304,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     .age_live_rows(self.base(), version, &sol.var_status[first..], age);
             }
         }
-        let bound_key = self.key(sol.objective);
+        let bound_key = self.certified_bound(id, sol);
         // On a search path ([`Options::root_cut_path_age`]): pool rows the point violates come
         // back and the node is solved again with them; otherwise the path's rows age and the
         // children's version is chosen.
@@ -9843,6 +9914,110 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; 2];
         lp
+    }
+
+    /// Two binaries that must cover one unit at a cost of 10 each, and a continuous `y` in
+    /// `[0, 1e4]` priced at `y_cost`. Minimizing.
+    fn cover_with_a_wide_column(y_cost: f64) -> Model {
+        let mut b = ModelBuilder::new();
+        let b1 = b.add_var("b1", 10.0, 0.0, 1.0);
+        let b2 = b.add_var("b2", 10.0, 0.0, 1.0);
+        let y = b.add_var("y", y_cost, 0.0, 1e4);
+        b.add_constraint("cover", &[(b1, 1.0), (b2, 1.0)], 1.0, f64::INFINITY);
+        b.add_constraint("cap", &[(y, 1.0)], f64::NEG_INFINITY, 1e4);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary, VarType::Binary, VarType::Continuous];
+        lp
+    }
+
+    /// A node LP whose duals leave `y`'s reduced cost at `-1e-4`, inside a loose optimality
+    /// tolerance, on a box `1e4` wide: its objective 10 overstates what the node holds by 1. The
+    /// solution is the one the model with `y` free of cost has, which is that LP's answer, so the
+    /// duals are a real LP's.
+    fn overstated_node_lp() -> (Model, LpSolution) {
+        let priced = cover_with_a_wide_column(-1e-4);
+        let sol = crate::lp::solve(
+            &cover_with_a_wide_column(0.0),
+            &LpOptions {
+                presolve: crate::lp::PresolveMode::Off,
+                ..LpOptions::default()
+            },
+        );
+        assert_eq!(sol.status, LpStatus::Optimal);
+        assert!((sol.objective - 10.0).abs() < 1e-9);
+        assert!(sol.x[2].abs() < 1e-9, "y sits at its lower bound");
+        (priced, sol)
+    }
+
+    /// The certified node bound ([`Options::certified_node_bound`]): a node whose LP objective
+    /// reaches the cutoff but whose duals certify less stays open at the certified bound; with
+    /// the option off it is pruned on the LP objective.
+    #[test]
+    fn a_node_the_lp_objective_would_prune_stays_open_at_its_certified_bound() {
+        let (lp, sol) = overstated_node_lp();
+        let opts = Options {
+            certified_node_bound: true,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        racer.cutoff_key = 9.5;
+        let bound = racer.certified_bound(Some(1), &sol);
+        assert!((bound - 9.0).abs() < 1e-9, "certified bound {bound}");
+        assert!(bound < racer.cutoff_key, "the node is not pruned");
+        assert_eq!(racer.stats.certified_bound_kept, 1);
+
+        let off = Options {
+            certified_node_bound: false,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &off, 1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &off, &shared, 0, MostFractional, &mut quiet);
+        racer.cutoff_key = 9.5;
+        assert_eq!(
+            racer.certified_bound(Some(1), &sol),
+            10.0,
+            "pruned on the LP objective"
+        );
+        assert_eq!(racer.stats.certified_bound_kept, 0);
+    }
+
+    /// A node LP whose duals certify its objective is pruned as before, and a certificate
+    /// reduced-cost fixing took below the cutoff lowers the children's bound only by more than
+    /// the tolerance.
+    #[test]
+    fn a_certified_lp_objective_stands() {
+        let lp = cover_with_a_wide_column(0.0);
+        let (_, sol) = overstated_node_lp();
+        let opts = Options {
+            certified_node_bound: true,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        racer.cutoff_key = 9.5;
+        assert_eq!(racer.certified_bound(Some(1), &sol), 10.0);
+        assert_eq!(racer.stats.certified_bound_kept, 0);
+
+        // Below the cutoff: the bound reduced-cost fixing certified is read, once.
+        racer.cutoff_key = 20.0;
+        racer.node_cert = Some(9.0);
+        assert_eq!(racer.certified_bound(Some(1), &sol), 9.0);
+        assert_eq!(racer.stats.certified_bound_lowered, 1);
+        assert_eq!(
+            racer.certified_bound(Some(1), &sol),
+            10.0,
+            "the certificate was taken"
+        );
+        racer.node_cert = Some(10.0 - 1e-9);
+        assert_eq!(
+            racer.certified_bound(Some(1), &sol),
+            10.0,
+            "inside the tolerance"
+        );
     }
 
     /// A racing probe restarts the search on its fixings at the share, or on conflicts the root's
