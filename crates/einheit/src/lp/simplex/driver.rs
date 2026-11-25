@@ -276,6 +276,11 @@ impl<'a> Solver<'a> {
         // Phase 2: optimize the true objective from a feasible basis.
         self.progress_phase(Some(ProgressPhase::PrimalPhase2));
         let snap = self.phase_snap();
+        if self.core.opts.primal_perturb_at_entry {
+            // widen the basics' bounds before the first pivot rather than after a stall; phase 2
+            // takes them back once it prices nothing (`Options::primal_perturb_at_entry`).
+            self.perturb_stall_bounds();
+        }
         let status = self.phase2();
         self.core.phases.primal2 = self.phase_delta(snap);
         self.finish(status)

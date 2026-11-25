@@ -1907,6 +1907,14 @@ pub(crate) static FLAGS: &[Flag] = &[
         opts.primal_fixed_screen
     ),
     toggle!(
+        "primal-perturb-at-entry",
+        Some("lp.simplex.method.primal.perturb_at_entry"),
+        group::CHUZR,
+        "Widen the primal simplex's basic bounds when phase 2 starts, not only after a \
+         degenerate stall",
+        opts.primal_perturb_at_entry
+    ),
+    toggle!(
         "primal-price-maintained",
         Some("lp.simplex.method.primal.price_maintained"),
         group::CHUZR,

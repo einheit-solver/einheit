@@ -200,6 +200,7 @@ explicit setting beats that in both directions, and a pin on the knob a route *d
 | Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
 | `start_crash` | `lp.simplex.method.primal.start_crash` | <B k="off">false</B> | Replace the all-logical starting basis with a structural crash basis (network spanning forest + singleton cascade). **Primal driver only**; the dual ignores it. |
+| `primal_perturb_at_entry` | `lp.simplex.method.primal.perturb_at_entry` | <B k="carry">true</B> | **Primal driver only.** Widen every basic variable's finite bounds by a small random amount when phase 2 starts, so a degenerate vertex gives the ratio test a strict step from the first pivot. Off, the primal widens them only after a run of zero steps as long as the basis. Either way the true bounds come back before the answer is read. |
 | `primal_ratio_test` | `lp.simplex.method.primal.ratio_test.use` | <B k="carry">harris</B> | The ratio test of the primal loops, under either driver: the dual hands its basis to the primal for a cleanup once it has concluded. `harris` takes the largest pivot among the rows that block within the feasibility tolerance of the first; `standard` takes the exact minimum ratio. |
 | `method_by_shape` | `lp.simplex.method.use = "by_shape"` | <B k="off">false</B> | Scan the model for network-likeness and route it to primal + crash, everything else to the default dual configuration. When on it **overrides** `lp.simplex.method.use` / `lp.simplex.method.primal.start_crash` per instance. |
 

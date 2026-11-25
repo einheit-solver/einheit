@@ -1390,6 +1390,15 @@ pub struct Options {
     // form this is the carry's cost perturbation seen from the other side. The small-basis child
     // hands the base computed from the primal (`reopt_dual_perturb`).
     pub primal_rhs_perturb_base: f64,
+    /// **The primal simplex widens its basic bounds at phase-2 entry.** On (the default): the
+    /// standalone primal widens every basic variable's finite bounds by a small random amount
+    /// when phase 2 starts, so a degenerate vertex gives the ratio test a strict step from the
+    /// first pivot, as the bound perturbation of other primal simplex codes does by default. Off:
+    /// it widens them only once it stalls at a degenerate vertex (as many zero steps in a row as
+    /// the basis has rows). Either way the true bounds come back once pricing finds no entering
+    /// variable, and a point outside them goes through phase 1. The dual's primal cleanup is not
+    /// affected.
+    pub primal_perturb_at_entry: bool,
     /// **Exact primal steepest-edge pricing** in the maintained primal loop. Off (the default): the
     /// pricer's own frame (Devex). On: the entering variable is chosen by `d_k² / γ_k` with `γ_k`
     /// maintained exactly by the Forrest–Goldfarb recurrence — the pivot row already formed, one
@@ -3065,6 +3074,7 @@ impl Default for Options {
             primal_long_step: false,
             primal_inherit_weights: false,
             primal_rhs_perturb_base: 0.0,
+            primal_perturb_at_entry: true,
             primal_steepest_edge: false,
             reopt_dual_form: ReoptDualForm::Auto,
             reopt_dual_long_step: true,
@@ -3330,6 +3340,7 @@ mod tests {
             primal_long_step,
             primal_inherit_weights,
             primal_rhs_perturb_base,
+            primal_perturb_at_entry,
             primal_steepest_edge,
             reopt_dual_form,
             reopt_dual_long_step,
@@ -3478,6 +3489,9 @@ mod tests {
         // small-basis child hands the base it computes from the primal, and its own switch
         // defaults to on (inert while the form is off).
         assert_eq!(primal_rhs_perturb_base, 0.0);
+        // the primal's bound widening at phase-2 entry — on (ADR 0289, the primal widens its basic
+        // bounds at phase-2 entry by default); the stall widening stays for a later stall.
+        assert!(primal_perturb_at_entry);
         assert!(reopt_dual_perturb);
         // exact primal steepest edge — off on the carry (the primal cleanup prices on Devex), and
         // off inside the small-basis child too: refused at rung 0, kept as a race arm.

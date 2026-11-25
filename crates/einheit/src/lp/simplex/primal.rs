@@ -422,7 +422,9 @@ impl<'a> Solver<'a> {
         // Pivots in a row whose step was within the feasibility tolerance, and whether this call
         // already perturbed the bounds.
         let mut stalled = 0usize;
-        let mut stall_perturbed = false;
+        // bounds already widened (at phase-2 entry) count as this call's one widening: a second
+        // would record the widened bounds as the true ones.
+        let mut stall_perturbed = !self.primal.stall_bounds.is_empty();
         self.cycle_reset();
         loop {
             if self.core.singular_basis {
@@ -573,7 +575,7 @@ impl<'a> Solver<'a> {
     /// [`PERTURB_SCALE`], `r` uniform on `[0, 1)` from the cost perturbation's generator, keeping
     /// the true bounds in [`PrimalSimplex::stall_bounds`]. A fixed variable is left as it is. The
     /// basic values do not move, so the point stays feasible.
-    fn perturb_stall_bounds(&mut self) {
+    pub(super) fn perturb_stall_bounds(&mut self) {
         let mut state: u64 = PERTURB_SEED;
         let mut next_rand = || {
             state ^= state << 13;
