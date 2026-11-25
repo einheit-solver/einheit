@@ -70,6 +70,11 @@ pub struct ProbeBudget {
     ///
     /// [`Options::probing_both_orders`]: crate::mip::Options::probing_both_orders
     pub partition_rows: bool,
+    /// With [`partition_rows`](Self::partition_rows), a row's branches share the propagation of
+    /// the zeros they have in common: the live members split in halves, one half is set to 0
+    /// and propagated once for every branch in the other, recursively, so a member is set to 0
+    /// in about `log₂ n` boxes in place of `n − 1`. Default off.
+    pub partition_shared: bool,
 }
 
 impl Default for ProbeBudget {
@@ -80,6 +85,7 @@ impl Default for ProbeBudget {
             stall: None,
             fewest_rows_first: false,
             partition_rows: true,
+            partition_shared: false,
         }
     }
 }
@@ -556,6 +562,7 @@ fn probe_with(
     let stall_limit = budget.stall;
     let fewest_rows_first = budget.fewest_rows_first;
     let partition_rows = budget.partition_rows;
+    let partition_shared = budget.partition_shared;
     let mut budget = ((budget.total_passes * nnz).ceil() as u64).max(WORK_FLOOR);
     let mut prop = Propagator::new(lp, &rows);
 
@@ -589,6 +596,7 @@ fn probe_with(
             lp,
             &rows,
             tol,
+            partition_shared,
             side_work,
             &mut budget,
             &mut lo,
@@ -774,6 +782,7 @@ fn probe_partitions(
     lp: &Model,
     rows: &RowView,
     tol: Tolerances,
+    shared: bool,
     side_work: u64,
     budget: &mut u64,
     lo: &mut [f64],
@@ -819,18 +828,31 @@ fn probe_partitions(
         report.partition_rows += 1;
         let mut alive = 0u32;
         let mut cut_short = false;
-        for &j in &members {
-            if hi[j] == 0.0 {
-                continue;
-            }
-            if *budget == 0 || stop() {
-                // A row whose branches were not all taken holds no union; the members already
-                // proved impossible stay fixed.
-                cut_short = true;
-                break;
-            }
-            if !side(prop, lp, j, 1.0, tol, side_work, budget, &mut branch) {
-                // Setting it to 1 is impossible: the member is 0.
+        if shared {
+            let live: Vec<usize> = members.iter().copied().filter(|&j| hi[j] != 0.0).collect();
+            let mut acc = Union {
+                count: &mut count,
+                ulo: &mut ulo,
+                uhi: &mut uhi,
+                touched: &mut touched,
+                alive: 0,
+                impossible: Vec::new(),
+            };
+            prop.load(&[]);
+            prop.keep_undo();
+            let mut walk = SharedZeros {
+                lp,
+                tol,
+                side_work,
+                budget: &mut *budget,
+                stop,
+                lo,
+                hi,
+            };
+            cut_short = walk.split(prop, &live, false, &mut acc).is_err();
+            prop.drop_undo();
+            alive = acc.alive;
+            for j in acc.impossible {
                 lo[j] = 0.0;
                 hi[j] = 0.0;
                 prop.set_base(j, 0.0, 0.0);
@@ -838,24 +860,46 @@ fn probe_partitions(
                 report.fixed += 1;
                 report.partition_found += 1;
                 found += 1;
-                continue;
             }
-            // The branch's own fixing of `j` is not in its tightenings; record it as one.
-            branch.push((j, 1.0, 1.0));
-            for &(k, l, h) in &branch {
-                if count[k] == alive {
-                    if count[k] == 0 {
-                        touched.push(k);
-                        ulo[k] = l;
-                        uhi[k] = h;
-                    } else {
-                        ulo[k] = ulo[k].min(l);
-                        uhi[k] = uhi[k].max(h);
-                    }
-                    count[k] += 1;
+        } else {
+            for &j in &members {
+                if hi[j] == 0.0 {
+                    continue;
                 }
+                if *budget == 0 || stop() {
+                    // A row whose branches were not all taken holds no union; the members already
+                    // proved impossible stay fixed.
+                    cut_short = true;
+                    break;
+                }
+                if !side(prop, lp, j, 1.0, tol, side_work, budget, &mut branch) {
+                    // Setting it to 1 is impossible: the member is 0.
+                    lo[j] = 0.0;
+                    hi[j] = 0.0;
+                    prop.set_base(j, 0.0, 0.0);
+                    next.moved(j);
+                    report.fixed += 1;
+                    report.partition_found += 1;
+                    found += 1;
+                    continue;
+                }
+                // The branch's own fixing of `j` is not in its tightenings; record it as one.
+                branch.push((j, 1.0, 1.0));
+                for &(k, l, h) in &branch {
+                    if count[k] == alive {
+                        if count[k] == 0 {
+                            touched.push(k);
+                            ulo[k] = l;
+                            uhi[k] = h;
+                        } else {
+                            ulo[k] = ulo[k].min(l);
+                            uhi[k] = uhi[k].max(h);
+                        }
+                        count[k] += 1;
+                    }
+                }
+                alive += 1;
             }
-            alive += 1;
         }
         if cut_short {
             for &k in &touched {
@@ -892,6 +936,143 @@ fn probe_partitions(
         next.recount(rows, lo, hi);
     }
     Ok(found)
+}
+
+/// One partition row's branches under way: per column, in how many surviving branches it was
+/// tightened and the union of those boxes (`touched` lists the columns with a count), how many
+/// branches survived, and the members whose branch proved the box empty.
+struct Union<'a> {
+    count: &'a mut [u32],
+    ulo: &'a mut [f64],
+    uhi: &'a mut [f64],
+    touched: &'a mut Vec<usize>,
+    alive: u32,
+    impossible: Vec<usize>,
+}
+
+impl Union<'_> {
+    /// A surviving branch's box: `tight` holds every column it moved off the global box.
+    fn add(&mut self, tight: &[(usize, f64, f64)]) {
+        for &(k, l, h) in tight {
+            if self.count[k] == self.alive {
+                if self.count[k] == 0 {
+                    self.touched.push(k);
+                    self.ulo[k] = l;
+                    self.uhi[k] = h;
+                } else {
+                    self.ulo[k] = self.ulo[k].min(l);
+                    self.uhi[k] = self.uhi[k].max(h);
+                }
+                self.count[k] += 1;
+            }
+        }
+        self.alive += 1;
+    }
+}
+
+/// The branches of one partition row taken with their zeros shared
+/// ([`ProbeBudget::partition_shared`]). Every branch of the row sets its member to 1 and the
+/// others to 0, so two branches differ in one zero. The live members split in halves `L` and
+/// `R`: `R` is set to 0 and propagated once, and every branch whose 1 is in `L` starts from that
+/// box, recursively; then the same with the halves swapped. A box proved empty proves every
+/// branch under it empty. Propagation only tightens, so a branch ends in the box its own
+/// propagation reaches, up to where a work cap stops a propagation.
+struct SharedZeros<'a> {
+    lp: &'a Model,
+    tol: Tolerances,
+    side_work: u64,
+    budget: &'a mut u64,
+    stop: &'a dyn Fn() -> bool,
+    /// The global box.
+    lo: &'a [f64],
+    hi: &'a [f64],
+}
+
+/// The row's branches were not all taken: the budget ran out or the caller asked to stop.
+struct CutShort;
+
+impl SharedZeros<'_> {
+    /// Propagate the box's changes since the last propagation, charging the budget. `Err` when
+    /// the box is empty; `Ok(true)` when the work cap stopped the propagation with rows left.
+    fn propagate(&mut self, prop: &mut Propagator<'_>) -> Result<bool, Infeasible> {
+        let mut work = self.side_work.min(*self.budget);
+        let given = work;
+        let stops = prop.budget_stops();
+        let result = prop
+            .linear
+            .propagate(self.lp, &mut prop.nb, self.tol, &mut work);
+        *self.budget -= given - work;
+        result.map(|()| prop.budget_stops() > stops)
+    }
+
+    /// Set every column of `cols` to `v` and propagate. After a box whose propagation the work
+    /// cap stopped (`stale`), the propagation also starts from every column the box moved off
+    /// the global one, so the rows that propagation left are read. `Err` when the box is empty;
+    /// `Ok(true)` when the work cap stopped this propagation.
+    fn set(
+        &mut self,
+        prop: &mut Propagator<'_>,
+        cols: &[usize],
+        v: f64,
+        stale: bool,
+    ) -> Result<bool, Infeasible> {
+        for &j in cols {
+            prop.nb.tighten(j, v, v, self.tol)?;
+        }
+        if stale {
+            let mut moved = Vec::new();
+            prop.own_tightenings(&mut moved);
+            for (k, l, h) in moved {
+                if l > self.lo[k] || h < self.hi[k] {
+                    prop.seed_column(k);
+                }
+            }
+        }
+        self.propagate(prop)
+    }
+
+    /// Take the branches of `live` from the current box, in which every other live member of
+    /// the row is 0; `stale` says the work cap stopped a propagation of the box.
+    fn split(
+        &mut self,
+        prop: &mut Propagator<'_>,
+        live: &[usize],
+        stale: bool,
+        acc: &mut Union<'_>,
+    ) -> Result<(), CutShort> {
+        if live.is_empty() {
+            return Ok(());
+        }
+        if *self.budget == 0 || (self.stop)() {
+            return Err(CutShort);
+        }
+        if let [j] = *live {
+            let mark = prop.undo_mark();
+            if self.set(prop, &[j], 1.0, stale).is_ok() {
+                let mut tight = Vec::new();
+                prop.own_tightenings(&mut tight);
+                tight.retain(|&(k, l, h)| l > self.lo[k] || h < self.hi[k]);
+                acc.add(&tight);
+            } else {
+                acc.impossible.push(j);
+            }
+            prop.undo_to(mark);
+            return Ok(());
+        }
+        let (left, right) = live.split_at(live.len() / 2);
+        for (keep, zero) in [(left, right), (right, left)] {
+            let mark = prop.undo_mark();
+            if let Ok(cut) = self.set(prop, zero, 0.0, stale) {
+                let done = self.split(prop, keep, stale || cut, acc);
+                prop.undo_to(mark);
+                done?;
+            } else {
+                acc.impossible.extend_from_slice(keep);
+                prop.undo_to(mark);
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The order [`probe_partitions`] takes its rows in: the row with the fewest live members (not
@@ -1185,6 +1366,178 @@ mod tests {
     /// x₁ + x₂ + x₃ = 1 over binaries, and z ∈ [0, 10] with z + 6x_j ≤ 10 for each j: whichever
     /// member is 1 caps z at 4, so every point has z ≤ 4. Binary probing cannot see it: x_j = 0
     /// leaves the other two free and z at 10. Probing the partition row's three branches can.
+    /// A partition row's branches taken with their zeros shared reach the box taking each
+    /// branch on its own does: on random pure-integer models with set-partitioning rows over
+    /// overlapping members and knapsack rows beside them, probing ends in the same bounds (or
+    /// proves the model infeasible) either way, and the partition rows find something on enough
+    /// of them that the comparison is not vacuous. The budgets never stop a propagation here:
+    /// where a work cap stops one, the two orders stop at different rows and may end in
+    /// different (valid) boxes.
+    #[test]
+    fn shared_zeros_reach_the_box_each_branch_reaches_alone() {
+        let mut rng = 0x5eed_u64;
+        let mut next = |k: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng % k
+        };
+        let mut found_some = 0;
+        for _ in 0..300 {
+            let n = 8 + next(10) as usize;
+            let mut b = ModelBuilder::new();
+            let x: Vec<_> = (0..n)
+                .map(|j| b.add_var(format!("x{j}"), next(7) as f64 - 3.0, 0.0, 1.0))
+                .collect();
+            let g = b.add_var("g", 1.0, 0.0, 6.0);
+            for r in 0..2 + next(3) {
+                let len = 3 + next(5) as usize;
+                let mut members: Vec<usize> = (0..n).collect();
+                for k in 0..len.min(n) {
+                    let pick = k + next((n - k) as u64) as usize;
+                    members.swap(k, pick);
+                }
+                let terms: Vec<_> = members[..len.min(n)].iter().map(|&j| (x[j], 1.0)).collect();
+                b.add_constraint(format!("p{r}"), &terms, 1.0, 1.0);
+            }
+            for r in 0..2 + next(4) {
+                let mut terms = vec![(g, 1.0 + next(2) as f64)];
+                for &xj in &x {
+                    if next(3) == 0 {
+                        terms.push((xj, 1.0 + next(5) as f64));
+                    }
+                }
+                b.add_constraint(
+                    format!("k{r}"),
+                    &terms,
+                    f64::NEG_INFINITY,
+                    4.0 + next(6) as f64,
+                );
+            }
+            let mut lp = b.build().unwrap();
+            lp.col_type = vec![VarType::Binary; n];
+            lp.col_type.push(VarType::Integer);
+            let each = ProbeBudget {
+                side_passes: 1000.0,
+                total_passes: 1e6,
+                ..ProbeBudget::default()
+            };
+            let shared = ProbeBudget {
+                partition_shared: true,
+                ..each
+            };
+            let (mut r_each, mut r_shared) = (ProbeReport::OFF, ProbeReport::OFF);
+            let a = probe(&lp, TOL, &each, &mut r_each);
+            let s = probe(&lp, TOL, &shared, &mut r_shared);
+            match (a, s) {
+                (Err(Infeasible), Err(Infeasible)) => {}
+                (Ok(a), Ok(s)) => {
+                    let bounds = |m: Option<Model>| {
+                        m.map_or((lp.col_lower.clone(), lp.col_upper.clone()), |m| {
+                            (m.col_lower, m.col_upper)
+                        })
+                    };
+                    assert_eq!(bounds(a), bounds(s));
+                    assert_eq!(r_each.partition_found, r_shared.partition_found);
+                    found_some += usize::from(r_shared.partition_found > 0);
+                }
+                (a, s) => panic!("each {:?}, shared {:?}", a.is_ok(), s.is_ok()),
+            }
+        }
+        assert!(
+            found_some >= 30,
+            "the partition rows found something on {found_some} models"
+        );
+    }
+
+    /// Under the shipped work caps, which stop propagations on these models, the shared
+    /// branches still cut off no feasible point: every integer point of 150 random models that
+    /// meets every row lies in the box probing ends in.
+    #[test]
+    fn shared_zeros_under_tight_work_caps_keep_every_feasible_point() {
+        let mut rng = 0x5eed_u64;
+        let mut next = |k: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng % k
+        };
+        let mut found_some = 0;
+        for _ in 0..150 {
+            let n = 6 + next(6) as usize;
+            let mut b = ModelBuilder::new();
+            let x: Vec<_> = (0..n)
+                .map(|j| b.add_var(format!("x{j}"), next(7) as f64 - 3.0, 0.0, 1.0))
+                .collect();
+            let g = b.add_var("g", 1.0, 0.0, 6.0);
+            for r in 0..2 + next(3) {
+                let len = 3 + next(5) as usize;
+                let mut members: Vec<usize> = (0..n).collect();
+                for k in 0..len.min(n) {
+                    let pick = k + next((n - k) as u64) as usize;
+                    members.swap(k, pick);
+                }
+                let terms: Vec<_> = members[..len.min(n)].iter().map(|&j| (x[j], 1.0)).collect();
+                b.add_constraint(format!("p{r}"), &terms, 1.0, 1.0);
+            }
+            for r in 0..2 + next(4) {
+                let mut terms = vec![(g, 1.0 + next(2) as f64)];
+                for &xj in &x {
+                    if next(3) == 0 {
+                        terms.push((xj, 1.0 + next(5) as f64));
+                    }
+                }
+                b.add_constraint(
+                    format!("k{r}"),
+                    &terms,
+                    f64::NEG_INFINITY,
+                    4.0 + next(6) as f64,
+                );
+            }
+            let mut lp = b.build().unwrap();
+            lp.col_type = vec![VarType::Binary; n];
+            lp.col_type.push(VarType::Integer);
+            // One pass of the matrix a side, as shipped: on these models it stops propagations.
+            let shared = ProbeBudget {
+                partition_shared: true,
+                ..ProbeBudget::default()
+            };
+            let mut report = ProbeReport::OFF;
+            let Ok(Some(m)) = probe(&lp, TOL, &shared, &mut report) else {
+                continue;
+            };
+            found_some += usize::from(report.partition_found > 0);
+            let rows = RowView::new(&lp);
+            for bits in 0u32..1 << n {
+                for gv in 0..=6 {
+                    let mut x: Vec<f64> = (0..n).map(|j| f64::from((bits >> j) & 1)).collect();
+                    x.push(f64::from(gv));
+                    let feasible = (0..lp.num_rows()).all(|i| {
+                        let (cols, vals) = rows.row(i);
+                        let a: f64 = cols
+                            .iter()
+                            .zip(vals)
+                            .map(|(&j, &v)| v * x[j as usize])
+                            .sum();
+                        a >= lp.row_lower[i] - 1e-9 && a <= lp.row_upper[i] + 1e-9
+                    });
+                    if feasible {
+                        for (j, &v) in x.iter().enumerate() {
+                            assert!(
+                                v >= m.col_lower[j] && v <= m.col_upper[j],
+                                "a feasible point leaves the probed box at column {j}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            found_some >= 10,
+            "the partition rows found something on {found_some} models"
+        );
+    }
+
     #[test]
     fn a_partition_rows_branches_bound_what_no_single_binary_does() {
         let mut b = ModelBuilder::new();

@@ -575,6 +575,12 @@ impl NodeBox {
         self.undo.clear();
     }
 
+    /// Stop keeping the undo trail ([`keep_undo`](Self::keep_undo)) and drop it.
+    pub fn drop_undo(&mut self) {
+        self.keep_undo = false;
+        self.undo.clear();
+    }
+
     /// The box as it stands, as a position on the undo trail for [`undo_to`](Self::undo_to).
     #[must_use]
     pub fn undo_mark(&self) -> usize {
@@ -1225,6 +1231,11 @@ impl<'r> Propagator<'r> {
     /// Keep an undo trail ([`NodeBox::keep_undo`]).
     pub fn keep_undo(&mut self) {
         self.nb.keep_undo();
+    }
+
+    /// Stop keeping the undo trail ([`NodeBox::drop_undo`]).
+    pub fn drop_undo(&mut self) {
+        self.nb.drop_undo();
     }
 
     /// Propagations of the linear rows that stopped on their work budget

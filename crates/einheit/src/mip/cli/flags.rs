@@ -3048,6 +3048,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "A set-partitioning row's branches share the propagation of the zeros they have in \
+               common: the live members split in halves, recursively.",
+        default: Some(|o| on_off(o.probing_budget.partition_shared)),
+        key: Some("mip.probing.partitions_shared"),
+        fields: &[field!(probing_budget.partition_shared)],
+        apply: |p, v| {
+            p.opts.probing_budget.partition_shared = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--probing-both-orders",
         value: ON_OFF,
         group: Group::Presolve,
