@@ -922,6 +922,21 @@ fn outer_halted(outer: Option<&OuterHalt<'_>>) -> bool {
     outer.is_some_and(OuterHalt::halted)
 }
 
+/// Whether a point another component found ends a Local-MIP search, with `incumbent` the search's
+/// incumbent key, `best` the key of the search's own best point (`+inf` while it has none) and
+/// `own` the key of the last incumbent the search installed. While the search has no point, any
+/// incumbent ends it, and so does a point queued for the worker. Once it has one, only an
+/// incumbent better than both its point and its own installed incumbent does: the search's point
+/// is polished before it is installed, so its incumbent can beat the point it came from, and that
+/// incumbent is still the search's own.
+fn other_point_ends_search(incumbent: f64, best: f64, own: f64, job_waiting: bool) -> bool {
+    if !best.is_finite() {
+        return incumbent.is_finite() || job_waiting;
+    }
+    let mine = best.min(own);
+    incumbent < mine - 1e-6 * mine.abs().max(1.0)
+}
+
 /// A search's request to restart: the model to restart on, the integer columns the root fixing
 /// fixed, and the pairs of literals probing proved conflicting, for the restarted search's clique
 /// table.
@@ -5082,10 +5097,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// zero while there is no incumbent, and once per incumbent another component found, before
     /// the worker's next queued point (`runs` holds the incumbent key it last started from). It
     /// stops at its work budget, when the search halts, or when another component finds a point
-    /// better than its own, and the worker's next turn starts again from that one. A search
-    /// from an incumbent that finds nothing halves the next one's stall, down to a sixteenth;
-    /// one that finds a point restores it. The points it hands over are polished, verified and
-    /// offered like any heuristic's.
+    /// better than its own, and the worker's next turn starts again from that one. The search
+    /// from the bounds nearest zero may go [`Options::local_mip_first_stall_passes`] without
+    /// improving; a search from an incumbent that finds nothing halves the next one's stall, down
+    /// to a sixteenth, and one that finds a point restores it. The points it hands over are
+    /// polished, verified and offered like any heuristic's; a polished point is still the
+    /// search's own, and does not end it ([`other_point_ends_search`]).
     fn local_mip(&mut self, runs: &mut LocalRuns) {
         let shared = self.shared;
         let key = shared.incumbent_key();
@@ -5112,13 +5129,19 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return;
         }
         runs.searched = key;
-        let stall = local_mip::STALL_PASSES / f64::from(1u32 << runs.fruitless.min(4));
+        let stall = if key.is_finite() {
+            local_mip::STALL_PASSES / f64::from(1u32 << runs.fruitless.min(4))
+        } else {
+            self.opts.local_mip_first_stall_passes
+        };
         let seed = local_mip::SEED ^ self.stats.local_mip_runs;
         let rows = RowView::new(lp);
         let rule = self.rule;
         let (feas_tol, int_tol, min_step) =
             (self.opts.feas_tol, self.opts.int_tol, self.opts.mip_gap);
         let mut installed = 0u64;
+        // The key of the last incumbent the search installed: its own point after polishing.
+        let own = std::cell::Cell::new(f64::INFINITY);
         let began = Instant::now();
         let out = local_mip::local_mip(
             lp,
@@ -5141,20 +5164,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         self.offer_incumbent(inc, Found::LocalMip)
                 {
                     installed += 1;
+                    own.set(shared.incumbent_key());
                 }
             },
-            // Another component's point ends the search only when it beats the search's own.
-            // While the search has none, any point does, and so does a point queued for the
-            // worker.
             &|best| {
-                if shared.halted() {
-                    return true;
-                }
-                if best.is_finite() {
-                    shared.incumbent_key() < best - 1e-6 * best.abs().max(1.0)
-                } else {
-                    shared.incumbent_key().is_finite() || shared.job_waiting()
-                }
+                shared.halted()
+                    || other_point_ends_search(
+                        shared.incumbent_key(),
+                        best,
+                        own.get(),
+                        shared.job_waiting(),
+                    )
             },
         );
         if key.is_finite() {
@@ -9901,6 +9921,28 @@ fn with_bounds(lp: &Model, bounds: &[(usize, f64, f64)]) -> Model {
 
 #[cfg(test)]
 mod tests {
+    /// A Local-MIP search's own incumbent, polished below the point it came from, does not end
+    /// the search; another component's incumbent below both does, and so does any incumbent or
+    /// queued point while the search has no point.
+    #[test]
+    fn a_local_mip_search_is_not_ended_by_its_own_polished_point() {
+        use super::other_point_ends_search;
+        let inf = f64::INFINITY;
+        // The search's point is at 100; its polished incumbent at 60 is the incumbent.
+        assert!(!other_point_ends_search(60.0, 100.0, 60.0, false));
+        // Another component's 50 beats both.
+        assert!(other_point_ends_search(50.0, 100.0, 60.0, false));
+        // Its own point improved past its incumbent: an incumbent above it does not end it.
+        assert!(!other_point_ends_search(60.0, 40.0, 60.0, false));
+        // Nothing installed yet: an incumbent below the search's point ends it.
+        assert!(other_point_ends_search(90.0, 100.0, inf, false));
+        assert!(!other_point_ends_search(100.0, 100.0, inf, true));
+        // No point yet: any incumbent, or a point queued for the worker.
+        assert!(other_point_ends_search(1e9, inf, inf, false));
+        assert!(other_point_ends_search(inf, inf, inf, true));
+        assert!(!other_point_ends_search(inf, inf, inf, false));
+    }
+
     /// The closed-root trigger: under the default, only a first round that left the bound unmoved
     /// lets the closed shape in; under `stalled`, so does a loop that ended on its stall rounds
     /// with a moved bound; a loop that never ran left the bound where the root LP had it and lets

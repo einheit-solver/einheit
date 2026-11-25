@@ -980,6 +980,12 @@ pub struct Options {
     /// reverse of the move just taken, as the published method does, instead of every column's
     /// tabu, so the search always moves when a candidate exists. Default **off**.
     pub local_mip_escape_last: bool,
+    /// With [`local_mip`](Self::local_mip), the work the search from every column's bound
+    /// nearest zero may spend since it last improved, in passes over the nonzeros. Searches from
+    /// an incumbent keep [`local_mip::STALL_PASSES`]. Default [`local_mip::PASSES`], the search's
+    /// whole budget, so the first search runs until its budget (ADR 0297, the first Local-MIP
+    /// search runs until its budget by default).
+    pub local_mip_first_stall_passes: f64,
     /// Before the search, find the model's symmetries and add Schreier–Sims cuts ([`symmetry`]):
     /// for a leader column and its orbit, `x_leader ≥ x_j` on every other member, down a chain of
     /// stabilizers. Where a row forbids a member and its leader at 1 together, the member is fixed
@@ -1539,6 +1545,7 @@ impl Default for Options {
             local_mip: true,
             local_mip_feasible_first: true,
             local_mip_escape_last: false,
+            local_mip_first_stall_passes: local_mip::PASSES,
             symmetry: true,
             symmetry_orbitopes: true,
             symmetry_lexred: None,

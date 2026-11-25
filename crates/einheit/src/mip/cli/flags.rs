@@ -2664,6 +2664,29 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "P",
+            needs: "a positive number of passes",
+        },
+        group: Group::Heuristics,
+        help: "With Local-MIP, the work the search from every column's bound nearest zero may \
+               spend since it last improved, in passes over the nonzeros.",
+        default: Some(|o| o.local_mip_first_stall_passes.to_string()),
+        key: Some("mip.heuristics.local_mip.first_stall_passes"),
+        fields: &[field!(local_mip_first_stall_passes)],
+        apply: |p, v| {
+            let f: f64 = count("`mip.heuristics.local_mip.first_stall_passes`", v)?;
+            if !(f > 0.0 && f.is_finite()) {
+                return Err(format!(
+                    "`mip.heuristics.local_mip.first_stall_passes` must be positive, got {v}"
+                ));
+            }
+            p.opts.local_mip_first_stall_passes = f;
+            Ok(())
+        },
+    },
+    Flag {
         name: "--sb-parallel-root",
         value: ON_OFF,
         group: Group::Branching,
