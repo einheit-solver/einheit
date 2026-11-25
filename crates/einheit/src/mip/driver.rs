@@ -13072,9 +13072,12 @@ mod tests {
     fn tight_memory_stops_new_children_carrying_a_basis_and_the_search_goes_on() {
         let lp = multi_knapsack();
         // One racer and a node limit: both runs stop at the same point of a deterministic search.
+        // The tree closes near 290 nodes on paths the heuristics' wall budgets pick on a loaded
+        // box, so the limit sits well below that: at 300 a search could prove the optimum first
+        // and leave no node open.
         let capped = Options {
             racers: 1,
-            node_limit: Some(300),
+            node_limit: Some(100),
             // Reduced-cost fixing off: it proves this tree inside the node limit, and the test
             // needs nodes left open there.
             reduced_cost_fixing: false,
