@@ -2962,6 +2962,9 @@ struct RootStats {
     /// Whether the tree started from the root's LP point before its cut loops
     /// ([`Options::root_tree_early`]).
     tree_early: bool,
+    /// Whether the tree started before the root's heuristics
+    /// ([`Options::root_heuristics_beside_tree`]).
+    heuristics_beside: bool,
     closed_found: bool,
     /// Why the cut loop ended; `None` when it did not run.
     cut_stop: Option<cuts::LoopStop>,
@@ -3003,6 +3006,7 @@ impl Default for RootStats {
             cuts_dual_free: 0,
             rows_live: 0,
             tree_early: false,
+            heuristics_beside: false,
             cuts_plugin: 0,
             clique_table: crate::mip::clique::CliqueStats::default(),
             cut_nnz: 0,
@@ -3493,6 +3497,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         root_cuts_dual_free: o.root.cuts_dual_free,
         root_rows_live: o.root.rows_live,
         root_tree_early: o.root.tree_early,
+        root_heuristics_beside: o.root.heuristics_beside,
         clique_table: o.root.clique_table,
         last_root: crate::mip::LastRoot {
             cut_bound: o.root.cut_bound,
@@ -4857,6 +4862,23 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                             point
                         });
                         let from = reduced.as_ref().unwrap_or(&root);
+                        // The other racers search the root's children while the lead runs the
+                        // root's heuristics and the closed-root phase ([`Options::
+                        // root_heuristics_beside_tree`]); the early tree handed them over already.
+                        let beside = !early
+                            && self.opts.root_heuristics_beside_tree
+                            && self.shared.racers() > 1;
+                        if beside {
+                            self.root.heuristics_beside = true;
+                            self.hand_over_tree();
+                            if R::ACTIVE {
+                                let phase = Phase::Tree {
+                                    racers: self.shared.racers(),
+                                    early: false,
+                                };
+                                self.rep.on_phase(&phase, self.elapsed());
+                            }
+                        }
                         self.root_heuristics(&from.var_status, &from.x, worker);
                         if self.opts.closed_root
                             && self.lead()
@@ -4900,7 +4922,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         {
                             Some(r) => return self.restart_outcome(r),
                             None => {
-                                if R::ACTIVE && !early {
+                                if R::ACTIVE && !early && !beside {
                                     let phase = Phase::Tree {
                                         racers: self.shared.racers(),
                                         early: false,

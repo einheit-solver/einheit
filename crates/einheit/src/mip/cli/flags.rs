@@ -1380,6 +1380,20 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "Start the tree before the root's heuristics run: the other racers search while \
+               the lead runs fix-and-propagate and the closed-root phase from the root's point.",
+        default: Some(|o| on_off(o.root_heuristics_beside_tree)),
+        key: Some("mip.heuristics.root_beside_tree"),
+        fields: &[field!(root_heuristics_beside_tree)],
+        apply: |p, v| {
+            p.opts.root_heuristics_beside_tree = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
         value: Value::Text {
             metavar: "N|off",
             needs: "a count or `off`",

@@ -66,6 +66,7 @@
 //!                           #          (mip.cuts.root.freeze=dual, the default)
 //! stats.root_rows_live=0    # --stats: pool rows that joined the tree to leave by age
 //! stats.root_tree_early=0   # --stats: 1 when the tree started before the closed-root loop
+//! stats.root_heuristics_beside=0 # --stats: 1 when the tree started before the root's heuristics
 //!                           #          (mip.cuts.root.age)
 //! stats.path_versions=0     # --stats: versions of the relaxation the search paths made, one
 //!                           #          per set of pool rows (mip.cuts.root.path_age)
@@ -1029,6 +1030,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.root_cuts_dual_free={}", sol.root_cuts_dual_free);
         println!("stats.root_rows_live={}", sol.root_rows_live);
         println!("stats.root_tree_early={}", u8::from(sol.root_tree_early));
+        println!(
+            "stats.root_heuristics_beside={}",
+            u8::from(sol.root_heuristics_beside)
+        );
         println!("stats.root_cuts_plugin={}", sol.root_cuts_plugin);
         println!("stats.node_cuts={}", sol.node_cuts);
         println!("stats.node_cut_loops={}", sol.node_cut_loops);

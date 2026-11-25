@@ -606,6 +606,14 @@ pub struct Options {
     /// [`root_cut_age`](Self::root_cut_age), the search paths, or indicator sides. Default
     /// **on** (ADR 0291, the tree starts before the closed-root loop).
     pub root_tree_early: bool,
+    /// With more than one racer, the tree starts before the root's heuristics run: the lead
+    /// hands the root's children to the other racers, then runs fix-and-propagate from the root's
+    /// point, the inline plugin heuristics and the closed-root phase while they search. The
+    /// heuristics' points join the search as any incumbent does. When the early tree
+    /// ([`root_tree_early`](Self::root_tree_early)) already started the tree, this changes
+    /// nothing. Default **off** (phase 2 of ADR 0288, the root is a task pool, and the tree is
+    /// the race).
+    pub root_heuristics_beside_tree: bool,
     /// The root's frozen cut pool leaves and returns per search path: a pool row leaves the node
     /// LPs below a node once this many node LPs in a row on the path had it slack, and comes back
     /// at a node whose point violates it, which is then solved again with it. Each distinct set of
@@ -1448,6 +1456,7 @@ impl Default for Options {
             node_cut_age: 4000,
             root_cut_age: 0,
             root_tree_early: true,
+            root_heuristics_beside_tree: false,
             root_cut_path_age: 0,
             node_cut_backoff: true,
             aggregation_cuts: true,
@@ -1633,6 +1642,10 @@ impl std::fmt::Debug for Options {
             .field("node_cut_age", &self.node_cut_age)
             .field("root_cut_age", &self.root_cut_age)
             .field("root_tree_early", &self.root_tree_early)
+            .field(
+                "root_heuristics_beside_tree",
+                &self.root_heuristics_beside_tree,
+            )
             .field("root_cut_path_age", &self.root_cut_path_age)
             .field("node_cut_backoff", &self.node_cut_backoff)
             .field("aggregation_cuts", &self.aggregation_cuts)
@@ -2068,6 +2081,9 @@ pub struct Solution {
     /// Whether the tree started over the shipped loop's relaxation before the closed-root loop ran
     /// ([`Options::root_tree_early`]).
     pub root_tree_early: bool,
+    /// Whether the tree started before the root's heuristics ran
+    /// ([`Options::root_heuristics_beside_tree`]).
+    pub root_heuristics_beside: bool,
     /// What building the clique table did ([`Options::clique_cuts`]); all zero when it was
     /// not built.
     pub clique_table: clique::CliqueStats,

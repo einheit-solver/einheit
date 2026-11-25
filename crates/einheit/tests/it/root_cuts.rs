@@ -1993,3 +1993,47 @@ fn the_tree_started_before_the_closed_loop_proves_the_same_optimum() {
     }
     assert!(started > 0, "the tree never started early on the battery");
 }
+
+/// Phase 2 of ADR 0288 (the root is a task pool, and the tree is the race): the tree started
+/// before the root's heuristics proves the optimum the search proves without it. The early tree
+/// is off so the root's heuristics hand the tree over;
+/// over the same knapsack and lot-sizing battery, at one racer and at four, every answer matches
+/// one racer without it, the reported point verifies, and the tree starts beside the heuristics
+/// on some of the battery.
+#[test]
+fn the_tree_started_before_the_root_heuristics_proves_the_same_optimum() {
+    let opts = |racers, beside| mip::Options {
+        racers,
+        root_tree_early: false,
+        root_heuristics_beside_tree: beside,
+        ..mip::Options::default()
+    };
+    let mut models: Vec<Model> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
+    models.extend((1..=6).map(|s| lot_sizing(3, 8, s)));
+    let mut started = 0u32;
+    for (k, lp) in models.iter().enumerate() {
+        let base = mip::solve(lp, &opts(1, false));
+        for (racers, repeats) in [(1, 1), (4, 3)] {
+            for run in 0..repeats {
+                let got = mip::solve(lp, &opts(racers, true));
+                let what = format!("model {k}, {racers} racers, run {run}");
+                assert_eq!(got.status, base.status, "{what}");
+                if base.status != mip::Status::Optimal {
+                    continue;
+                }
+                assert!(
+                    (got.objective - base.objective).abs() <= 1e-9 * base.objective.abs().max(1.0),
+                    "{what}: {} with the tree beside the heuristics against {}",
+                    got.objective,
+                    base.objective
+                );
+                assert_verifies(lp, &got.x, got.objective);
+                started += u32::from(got.root_heuristics_beside);
+            }
+        }
+    }
+    assert!(
+        started > 0,
+        "the tree never started beside the root's heuristics"
+    );
+}
