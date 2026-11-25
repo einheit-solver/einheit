@@ -10,8 +10,8 @@
 //! * [`Familiar`] — a HiGHS-flavored progress log: banner, column header, a throttled table row
 //!   per progress tick, a `*` row per new incumbent, a summary block at the end.
 //! * [`Fancy`] — a live ANSI HUD redrawn in place: the racers, nodes per second, the
-//!   incumbent/dual-bound race, a gap bar, and a plot of the incumbent and the dual bound closing
-//!   in since the solve began, on a log scale centred on their midpoint. For understanding, not
+//!   incumbent/dual-bound race, a gap bar, and two plots of the incumbent and the dual bound: an
+//!   overview of the whole solve and a zoom on its last quarter. For understanding, not
 //!   production; it assumes an ANSI terminal. The CLI's default, `--output auto`, runs it when
 //!   stderr is a terminal.
 //!
@@ -334,8 +334,8 @@ impl Reporter for Familiar {
 // ---------------------------------------------------------------------------------------------
 
 /// Live in-place HUD on stderr (ANSI terminal assumed): the racers and nodes per second, the
-/// incumbent↔bound race, a gap bar, and a plot of the incumbent and the dual bound closing in over
-/// the whole run. Redrawn at ~10 Hz; a probe of the racing identity, not a production
+/// incumbent↔bound race, a gap bar, and two plots of the incumbent and the dual bound: the whole
+/// run, and a zoom on its last quarter. Redrawn at ~10 Hz; a probe of the racing identity, not a production
 /// log. Without colour ([`Fancy::with_colour`]) it draws the same frame with no SGR codes; the
 /// cursor movement that redraws it stays.
 pub struct Fancy {
@@ -349,6 +349,8 @@ pub struct Fancy {
     workers: Option<Workers>,
     /// Whether the search is in a root or in the tree, once [`Reporter::on_phase`] said.
     in_root: Option<bool>,
+    /// When the tree last started, in seconds since the search began; the time axes mark it.
+    tree_at: Option<f64>,
     /// The incumbent and the dual bound at each frame since the search began, oldest first, thinned
     /// to at most [`TRAIL_CAP`] samples.
     trail: VecDeque<Sample>,
@@ -370,18 +372,23 @@ const BAR: usize = 48;
 /// The most samples the plot's trail keeps. Past it every other sample is dropped, so a long run
 /// costs a bounded redraw; the samples left are still several per dot column.
 const TRAIL_CAP: usize = 4096;
-/// How far from the midpoint, in units of the current half-gap, the log scale turns from linear
-/// to logarithmic: the current incumbent and bound sit at `log10(1 + 10)` either side of the
-/// centre, and a value a thousand half-gaps away at `log10(1 + 10⁴)`.
-const LOG_KNEE: f64 = 10.0;
 /// The frame's width in cells: the axis labels (2 + 12), the tick (1) and the plot.
 const FRAME_WIDTH: usize = 2 + 12 + 1 + PLOT_COLS;
-/// The plot's size in terminal cells. Each cell is a braille character holding 2×4 dots, so the
+/// The plots' width in terminal cells. Each cell is a braille character holding 2×4 dots, so the
 /// curves are drawn at twice the width and four times the height in dots.
 const PLOT_COLS: usize = 56;
-const PLOT_ROWS: usize = 8;
 const DOTS_X: usize = PLOT_COLS * 2;
-const DOTS_Y: usize = PLOT_ROWS * 4;
+/// The overview's height in cells: the whole run on one linear scale.
+const OVERVIEW_ROWS: usize = 4;
+/// The zoom's height in cells: the last [`ZOOM_SHARE`] of the run, fitted to what the curves did
+/// there.
+const ZOOM_ROWS: usize = 8;
+/// The share of the run, counted back from now, that the zoom shows.
+const ZOOM_SHARE: f64 = 0.25;
+/// The space the zoom leaves above and below the values it shows, as a share of their range.
+const ZOOM_MARGIN: f64 = 0.1;
+/// One plot row's braille dots, a byte of bits per cell.
+type Cells = [u8; PLOT_COLS];
 /// The braille bit of the dot at (row, column) inside one cell (Unicode's dot numbering).
 const BRAILLE: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
 /// The incumbent's colour (green) and the dual bound's (cyan), as in the lines above the plot.
@@ -399,6 +406,7 @@ impl Fancy {
             racers: None,
             workers: None,
             in_root: None,
+            tree_at: None,
             trail: VecDeque::new(),
         }
     }
@@ -509,23 +517,112 @@ impl Fancy {
         lines
     }
 
-    /// The plot: the incumbent and the dual bound as step curves from 0 s to `now`, then the time
-    /// axis and a legend. A cell both curves pass through is drawn bold in the default colour.
+    /// The plots under the gap bar: an overview of the whole run, then a zoom on its last
+    /// [`ZOOM_SHARE`], each a pair of step curves (the incumbent and the dual bound) on its own
+    /// linear scale and time axis. A cell both curves pass through is drawn bold.
     ///
-    /// With both values known the vertical scale is centred on their current midpoint and is
-    /// logarithmic in the distance from it ([`Scale`]), so the curves stay apart as the gap
-    /// closes and the run reads as a funnel narrowing to the centre line. Before the first
-    /// incumbent the scale is linear, fitted to the bound's values.
+    /// The overview is fitted to every value the run has shown, so a poor early incumbent keeps
+    /// its true proportions there. The zoom is fitted to the values in its own window with a
+    /// [`ZOOM_MARGIN`] above and below, so the current gap and the latest steps fill it however
+    /// far away the run started. The overview marks the rows the zoom covers in its axis column
+    /// (`┃`) and the time it covers on its axis (`═`); both axes mark where the tree started (`┴`).
     fn plot(&self, now: f64) -> Vec<String> {
         let span = now.max(FANCY_PERIOD);
-        let dt = span / DOTS_X as f64;
-        // Each dot column holds the curves' values at its right edge: the last sample at or
-        // before that time.
+        let from = span * (1.0 - ZOOM_SHARE);
+        let (o_incumbent, o_bound) = self.columns(0.0, span);
+        let (z_incumbent, z_bound) = self.columns(from, span);
+        let overview = Span::fit(o_incumbent.iter().chain(&o_bound).flatten().copied(), 0.0);
+        let zoom = Span::fit(
+            z_incumbent.iter().chain(&z_bound).flatten().copied(),
+            ZOOM_MARGIN,
+        );
+        let mut lines = Vec::with_capacity(OVERVIEW_ROWS + ZOOM_ROWS + 4);
+
+        // The overview: its extremes on its top and bottom rows, the zoom's rows ticked.
+        let mut labels = vec![Label::default(); OVERVIEW_ROWS];
+        if let Some(o) = overview {
+            labels[0].text = fmt_axis(o.hi);
+            labels[OVERVIEW_ROWS - 1].text = fmt_axis(o.lo);
+            if let Some(z) = zoom {
+                let dots = OVERVIEW_ROWS * 4;
+                let (top, bottom) = (o.row(z.hi, dots) / 4, o.row(z.lo, dots) / 4);
+                for label in &mut labels[top..=bottom] {
+                    label.tick = '┃';
+                    label.tick_style = Some("1");
+                }
+            }
+        }
+        lines.extend(self.rows(&o_incumbent, &o_bound, overview, &labels));
+        lines.push(self.axis(0.0, span, Some(from)));
+
+        // How much the zoom magnifies, and the time it covers.
+        let factor = match (overview, zoom) {
+            (Some(o), Some(z)) => ((o.hi - o.lo) / (z.hi - z.lo)).max(1.0),
+            _ => 1.0,
+        };
+        let factor = if factor >= 10.0 {
+            format!("{factor:.0}")
+        } else {
+            format!("{factor:.1}")
+        };
+        lines.push(format!(
+            "\x1b[K  {:>12} ▼ zoom ×{factor} on the last quarter: {} to {}",
+            "",
+            fmt_secs(from),
+            fmt_secs(span)
+        ));
+
+        // The zoom: its edges on its top and bottom rows, and the current incumbent and bound in
+        // their colours on the rows they fall in, over any other label there (the incumbent's
+        // wins a row both fall in).
+        let mut labels = vec![Label::default(); ZOOM_ROWS];
+        if let Some(z) = zoom {
+            labels[0].text = fmt_axis(z.hi);
+            labels[ZOOM_ROWS - 1].text = fmt_axis(z.lo);
+            if let Some(latest) = self.trail.back() {
+                for (v, colour) in [
+                    (latest.bound, BOUND_COLOUR),
+                    (latest.incumbent, INCUMBENT_COLOUR),
+                ] {
+                    if let Some(v) = v {
+                        let label = &mut labels[z.row(v, ZOOM_ROWS * 4) / 4];
+                        label.text = fmt_axis(v);
+                        label.style = Some(colour);
+                    }
+                }
+            }
+        }
+        lines.extend(self.rows(&z_incumbent, &z_bound, zoom, &labels));
+        lines.push(self.axis(from, span, None));
+        let (left, right) = (fmt_secs(from), fmt_secs(span));
+        let legend = "⣿ incumbent  ⣿ dual bound";
+        let room =
+            (PLOT_COLS + 1).saturating_sub(left.len() + right.len() + legend.chars().count());
+        let (before, after) = (room / 2, room - room / 2);
+        lines.push(format!(
+            "\x1b[K  {:>12} {left}{}{} incumbent  {} dual bound{}{right}",
+            "",
+            " ".repeat(before),
+            self.sgr(INCUMBENT_COLOUR, "⣿"),
+            self.sgr(BOUND_COLOUR, "⣿"),
+            " ".repeat(after),
+        ));
+        lines
+    }
+
+    /// The curves' values at each dot column of a plot from `from` to `to` seconds: a column holds
+    /// the last sample at or before its right edge, the last column the latest sample.
+    fn columns(&self, from: f64, to: f64) -> ([Option<f64>; DOTS_X], [Option<f64>; DOTS_X]) {
+        let dt = (to - from) / DOTS_X as f64;
         let mut incumbent = [None; DOTS_X];
         let mut bound = [None; DOTS_X];
         let mut k = 0;
         for j in 0..DOTS_X {
-            let at = (j + 1) as f64 * dt;
+            let at = if j + 1 == DOTS_X {
+                to
+            } else {
+                from + (j + 1) as f64 * dt
+            };
             while k + 1 < self.trail.len() && self.trail[k + 1].t <= at {
                 k += 1;
             }
@@ -534,57 +631,40 @@ impl Fancy {
                 bound[j] = s.bound;
             }
         }
+        (incumbent, bound)
+    }
 
-        let latest = self.trail.back();
-        let scale = Scale::new(
-            latest.and_then(|s| s.incumbent.zip(s.bound)),
-            incumbent.iter().chain(&bound).flatten().copied(),
-        );
-        let row_of = |v: f64| -> usize {
-            let Some(scale) = &scale else { return 0 };
-            let (lo, hi) = (scale.y(scale.lo), scale.y(scale.hi));
-            (((hi - scale.y(v)) / (hi - lo) * (DOTS_Y - 1) as f64).round() as usize).min(DOTS_Y - 1)
-        };
-        let mut incumbent_dots = [[0u8; PLOT_COLS]; PLOT_ROWS];
-        let mut bound_dots = [[0u8; PLOT_COLS]; PLOT_ROWS];
-        if scale.is_some() {
-            draw(&incumbent, &row_of, &mut incumbent_dots);
-            draw(&bound, &row_of, &mut bound_dots);
+    /// The rows of one plot, one per label: the label and its tick, then both curves on `span`.
+    fn rows(
+        &self,
+        incumbent: &[Option<f64>; DOTS_X],
+        bound: &[Option<f64>; DOTS_X],
+        span: Option<Span>,
+        labels: &[Label],
+    ) -> Vec<String> {
+        let rows = labels.len().min(ZOOM_ROWS);
+        let mut incumbent_dots = [[0u8; PLOT_COLS]; ZOOM_ROWS];
+        let mut bound_dots = [[0u8; PLOT_COLS]; ZOOM_ROWS];
+        if let Some(span) = span {
+            let row_of = |v: f64| span.row(v, rows * 4);
+            draw(incumbent, &row_of, &mut incumbent_dots[..rows]);
+            draw(bound, &row_of, &mut bound_dots[..rows]);
         }
-
-        // The centred scale labels its centre too, on the row its midpoint falls in.
-        let centre_row = scale
-            .as_ref()
-            .and_then(|s| s.centre.map(|c| (c, row_of(c) / 4)));
-        // The current incumbent and bound are labelled in their colours on the rows they fall in,
-        // over any other label there; the incumbent's wins a row both fall in.
-        let mut current: [Option<(f64, &str)>; PLOT_ROWS] = [None; PLOT_ROWS];
-        if let Some(latest) = latest.filter(|_| scale.is_some()) {
-            for (v, colour) in [
-                (latest.bound, BOUND_COLOUR),
-                (latest.incumbent, INCUMBENT_COLOUR),
-            ] {
-                if let Some(v) = v {
-                    current[row_of(v) / 4] = Some((v, colour));
-                }
-            }
-        }
-        let mut lines = Vec::with_capacity(PLOT_ROWS + 2);
-        for r in 0..PLOT_ROWS {
-            let (label, tick) = match (&scale, centre_row) {
-                (Some(s), _) if r == 0 => (fmt_axis(s.hi), '┤'),
-                (Some(s), _) if r == PLOT_ROWS - 1 => (fmt_axis(s.lo), '┤'),
-                (_, Some((c, row))) if r == row => (fmt_axis(c), '┼'),
-                _ => (String::new(), '│'),
+        let mut lines = Vec::with_capacity(rows);
+        for (r, label) in labels.iter().take(rows).enumerate() {
+            let text = format!("{:>12}", label.text);
+            let text = label
+                .style
+                .map_or_else(|| text.clone(), |s| self.sgr(s, &text));
+            let tick = if label.tick == '│' && !label.text.is_empty() {
+                '┤'
+            } else {
+                label.tick
             };
-            let (label, tick) = match current[r] {
-                Some((v, colour)) => (
-                    self.sgr(colour, &format!("{:>12}", fmt_axis(v))),
-                    if tick == '┼' { tick } else { '┤' },
-                ),
-                None => (format!("{label:>12}"), tick),
-            };
-            let mut line = format!("\x1b[K  {label} {tick}");
+            let tick = label
+                .tick_style
+                .map_or_else(|| tick.to_string(), |s| self.sgr(s, &tick.to_string()));
+            let mut line = format!("\x1b[K  {text} {tick}");
             for c in 0..PLOT_COLS {
                 let (a, b) = (incumbent_dots[r][c], bound_dots[r][c]);
                 let glyph = char::from_u32(0x2800 + u32::from(a | b)).unwrap_or(' ');
@@ -601,21 +681,27 @@ impl Fancy {
             }
             lines.push(line);
         }
-        lines.push(format!("\x1b[K  {:>12} └{}", "", "─".repeat(PLOT_COLS)));
-        let (left, right) = ("0s".to_owned(), format!("{now:.0}s"));
-        let legend = "⣿ incumbent  ⣿ dual bound";
-        let room =
-            (PLOT_COLS + 1).saturating_sub(left.len() + right.len() + legend.chars().count());
-        let (before, after) = (room / 2, room - room / 2);
-        lines.push(format!(
-            "\x1b[K  {:>12} {left}{}{} incumbent  {} dual bound{}{right}",
-            "",
-            " ".repeat(before),
-            self.sgr(INCUMBENT_COLOUR, "⣿"),
-            self.sgr(BOUND_COLOUR, "⣿"),
-            " ".repeat(after),
-        ));
         lines
+    }
+
+    /// A time axis from `from` to `to` seconds: `┴` in the cell where the tree started, when it
+    /// started inside the span, and from `band` seconds to the end `═` in bold.
+    fn axis(&self, from: f64, to: f64, band: Option<f64>) -> String {
+        let cell = |t: f64| {
+            let c = ((t - from) / (to - from) * PLOT_COLS as f64).floor();
+            c.clamp(0.0, (PLOT_COLS - 1) as f64) as usize
+        };
+        let tree = self.tree_at.filter(|&t| (from..=to).contains(&t)).map(cell);
+        let band = band.map_or(PLOT_COLS, cell);
+        let glyph = |c: usize, line: char| if Some(c) == tree { '┴' } else { line };
+        let plain: String = (0..band).map(|c| glyph(c, '─')).collect();
+        let bold: String = (band..PLOT_COLS).map(|c| glyph(c, '═')).collect();
+        let bold = if bold.is_empty() {
+            bold
+        } else {
+            self.sgr("1", &bold)
+        };
+        format!("\x1b[K  {:>12} └{plain}{bold}", "")
     }
 
     fn frame(&mut self, e: &SearchEvent) {
@@ -692,11 +778,7 @@ pub(crate) use note;
 
 /// Sets the dots of one step curve: a dot per column at its value's row, and a vertical run
 /// joining a column to the one before it where the value moved, so a jump reads as a step.
-fn draw(
-    values: &[Option<f64>; DOTS_X],
-    row_of: &impl Fn(f64) -> usize,
-    dots: &mut [[u8; PLOT_COLS]; PLOT_ROWS],
-) {
+fn draw(values: &[Option<f64>; DOTS_X], row_of: &impl Fn(f64) -> usize, dots: &mut [Cells]) {
     let mut prev: Option<usize> = None;
     for (x, v) in values.iter().enumerate() {
         let Some(v) = *v else {
@@ -712,67 +794,70 @@ fn draw(
     }
 }
 
-/// The plot's vertical scale: the values its top and bottom rows stand for and, once there is a
-/// gap, the midpoint it is centred on.
-struct Scale {
+/// A plot's vertical scale: linear from `lo` on its bottom dot row to `hi` on its top one.
+#[derive(Clone, Copy, Debug)]
+struct Span {
     lo: f64,
     hi: f64,
-    /// The current midpoint of incumbent and bound, and the distance one unit of the log scale
-    /// starts at (the half-gap over [`LOG_KNEE`]). `None` while there is no incumbent: linear.
-    centre: Option<f64>,
-    unit: f64,
 }
 
-impl Scale {
-    /// The scale for the `shown` values, centred on the midpoint of `gap` (the latest incumbent
-    /// and bound) when there is one. `None` when nothing is shown.
-    fn new(gap: Option<(f64, f64)>, shown: impl Iterator<Item = f64> + Clone) -> Option<Scale> {
-        let (lo, hi) = shown
-            .clone()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-                (lo.min(v), hi.max(v))
-            });
+impl Span {
+    /// The span of `values`, widened by `margin` of its range above and below; a single value
+    /// gets a relative hair either side, so it is a flat line in the middle. `None` when there is
+    /// no value.
+    fn fit(values: impl Iterator<Item = f64>, margin: f64) -> Option<Span> {
+        let (lo, hi) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(v), hi.max(v))
+        });
         if lo > hi {
             return None;
         }
-        let Some((incumbent, bound)) = gap else {
-            // Linear, fitted to the values; one value is a flat line in the middle.
-            let pad = if hi - lo <= 1e-9 * hi.abs().max(1.0) {
-                1e-6 * hi.abs().max(1.0)
-            } else {
-                0.0
-            };
-            return Some(Scale {
-                lo: lo - pad,
-                hi: hi + pad,
-                centre: None,
-                unit: 1.0,
-            });
+        let pad = if hi - lo <= 1e-9 * hi.abs().max(1.0) {
+            1e-6 * hi.abs().max(1.0)
+        } else {
+            margin * (hi - lo)
         };
-        let centre = 0.5 * (incumbent + bound);
-        // A closed gap has no half-gap to measure by: a relative hair stands in for it.
-        let half = (0.5 * (incumbent - bound).abs()).max(1e-9 * centre.abs().max(1.0));
-        let unit = half / LOG_KNEE;
-        // Symmetric about the centre, wide enough for the farthest value shown.
-        let reach = shown.map(|v| (v - centre).abs()).fold(half, f64::max);
-        Some(Scale {
-            lo: centre - reach,
-            hi: centre + reach,
-            centre: Some(centre),
-            unit,
+        Some(Span {
+            lo: lo - pad,
+            hi: hi + pad,
         })
     }
 
-    /// Where `v` sits on the plot's vertical axis, before it is fitted to the rows: `v` itself on
-    /// a linear scale, its signed log distance from the centre on a centred one.
-    fn y(&self, v: f64) -> f64 {
-        match self.centre {
-            None => v,
-            Some(c) => {
-                let d = v - c;
-                d.signum() * (d.abs() / self.unit).ln_1p()
-            }
+    /// The dot row `v` falls in on a plot `dots` rows tall, row 0 at the top; a value outside the
+    /// span is pinned to the nearer edge.
+    fn row(&self, v: f64, dots: usize) -> usize {
+        let f = (self.hi - v) / (self.hi - self.lo) * (dots - 1) as f64;
+        (f.round().max(0.0) as usize).min(dots - 1)
+    }
+}
+
+/// One plot row's axis label: its text and SGR style, and the tick beside it (`│` turns `┤` under
+/// a label).
+#[derive(Clone, Debug)]
+struct Label {
+    text: String,
+    style: Option<&'static str>,
+    tick: char,
+    tick_style: Option<&'static str>,
+}
+
+impl Default for Label {
+    fn default() -> Self {
+        Label {
+            text: String::new(),
+            style: None,
+            tick: '│',
+            tick_style: None,
         }
+    }
+}
+
+/// Seconds for a time axis: one decimal below 10 s, whole seconds from there.
+fn fmt_secs(t: f64) -> String {
+    if t < 10.0 {
+        format!("{t:.1}s")
+    } else {
+        format!("{t:.0}s")
     }
 }
 
@@ -809,6 +894,9 @@ impl Reporter for Fancy {
 
     fn on_phase(&mut self, phase: &Phase, elapsed: f64) {
         self.in_root = Some(phase.in_root());
+        if let Phase::Tree { .. } = phase {
+            self.tree_at = Some(elapsed);
+        }
         write_note(format_args!("\x1b[K{elapsed:>8.1}s  {}", phase.describe()));
     }
 
@@ -1046,91 +1134,105 @@ mod tests {
         e
     }
 
-    /// The plot's first line in a frame: below the three status lines and the gap bar's three.
-    const PLOT: usize = 6;
+    /// Where each part of the plots sits in a frame, below the three status lines and the gap
+    /// bar's three: the overview, its axis, the caption, the zoom, its axis, the time labels.
+    const OVERVIEW: usize = 6;
+    const OVERVIEW_AXIS: usize = OVERVIEW + OVERVIEW_ROWS;
+    const CAPTION: usize = OVERVIEW_AXIS + 1;
+    const ZOOM: usize = CAPTION + 1;
+    const ZOOM_AXIS: usize = ZOOM + ZOOM_ROWS;
+    const TIMES: usize = ZOOM_AXIS + 1;
+    /// The characters before an axis's first cell: the indent, the label column, a space, `└`.
+    const AXIS_LEAD: usize = 2 + 12 + 1 + 1;
 
+    /// Feeds a minimizing search with a poor first incumbent: 1000 until 1 s, then 110, while the
+    /// bound rises from 90 at 0 s to 95 at 20 s; one frame every 0.1 s up to `stop` seconds.
+    fn poor_first(hud: &mut Fancy, stop: u32) -> SearchEvent {
+        let mut e = at(0.0, None, 90.0);
+        for i in 0..=stop * 10 {
+            let t = f64::from(i) / 10.0;
+            let incumbent = if t < 1.0 { 1000.0 } else { 110.0 };
+            e = at(t, Some(incumbent), 90.0 + 5.0 * t / 20.0);
+            hud.record(&e);
+        }
+        e
+    }
+
+    /// The overview keeps the run's true proportions, so the poor first incumbent squeezes the
+    /// current gap into one row there; the zoom, fitted to the last quarter alone, spreads it over
+    /// the plot.
     #[test]
-    fn the_plot_spans_the_run_from_zero_and_funnels_to_the_midpoint() {
+    fn the_overview_spans_the_run_and_the_zoom_its_last_quarter() {
         let mut hud = Fancy::new();
-        // Stop short of meeting: at 18 s of 20 the incumbent is 110 and the bound 90.
-        let e = closing_to(&mut hud, 20.0, 18.0);
+        let e = poor_first(&mut hud, 20);
         let lines = hud.lines(&e);
-        assert_eq!(lines.len(), PLOT + PLOT_ROWS + 2);
-        let plot = &lines[PLOT..PLOT + PLOT_ROWS];
+        assert_eq!(lines.len(), TIMES + 1);
         let text = plain(&lines);
-        // The scale is centred on the midpoint, 100, and symmetric about it: the run's farthest
-        // values, 200 and 0, are its top and bottom.
-        let (top, bottom) = (label(&text[PLOT]), label(&text[PLOT + PLOT_ROWS - 1]));
-        assert!((top - 200.0).abs() < 2.0, "the top label: {}", text[PLOT]);
+        // The overview: the poor incumbent on top, the root's bound at the bottom.
         assert!(
-            bottom.abs() < 2.0,
-            "the bottom label: {}",
-            text[PLOT + PLOT_ROWS - 1]
-        );
-        let centre = (1..PLOT_ROWS - 1)
-            .find(|&r| text[PLOT + r].contains('┼'))
-            .expect("a centre row");
-        assert!(
-            (label(&text[PLOT + centre]) - 100.0).abs() < 1e-9,
+            (label(&text[OVERVIEW]) - 1000.0).abs() < 1e-9,
             "{}",
-            text[PLOT + centre]
-        );
-        // The incumbent starts at the top (green) and the bound at the bottom (cyan).
-        assert!(
-            plot[0].contains("\x1b[32m") && !plot[0].contains("\x1b[36m"),
-            "{}",
-            plot[0]
+            text[OVERVIEW]
         );
         assert!(
-            plot[PLOT_ROWS - 1].contains("\x1b[36m"),
+            (label(&text[OVERVIEW_AXIS - 1]) - 90.0).abs() < 0.1,
             "{}",
-            plot[PLOT_ROWS - 1]
+            text[OVERVIEW_AXIS - 1]
         );
-        // At the right edge the gap is a tenth of the run's widest, yet on the log scale the two
-        // curves are still well apart: the incumbent above the centre row, the bound below it.
-        let last_cell = |row: &String| row.chars().last().unwrap_or(' ');
-        let right: Vec<usize> = (0..PLOT_ROWS)
-            .filter(|&r| last_cell(&text[PLOT + r]) != ' ')
+        // The zoom covers the overview's bottom row only, and that row is ticked.
+        let ticked: Vec<usize> = (0..OVERVIEW_ROWS)
+            .filter(|&r| text[OVERVIEW + r].contains('┃'))
             .collect();
-        assert!(right.len() >= 2, "both curves at the right edge: {right:?}");
+        assert_eq!(ticked, [OVERVIEW_ROWS - 1], "{text:#?}");
+        // The overview's axis marks the zoom's quarter of the run.
+        let axis = &text[OVERVIEW_AXIS];
+        assert_eq!(axis.chars().filter(|&c| c == '═').count(), PLOT_COLS / 4);
+        assert!(axis.ends_with('═'), "{axis}");
         assert!(
-            right[0] < centre && *right.last().unwrap() >= centre,
-            "{right:?} about {centre}"
+            text[CAPTION].contains("zoom ×") && text[CAPTION].ends_with("15s to 20s"),
+            "{}",
+            text[CAPTION]
         );
-        // The time axis runs from 0 s to now, and the plot is filled to its right edge.
-        let axis = &text[PLOT + PLOT_ROWS + 1];
-        assert!(axis.contains(" 0s") && axis.ends_with("18s"), "{axis}");
+        // In the zoom the incumbent is in the top row and the bound near the bottom.
+        let zoom = &lines[ZOOM..ZOOM + ZOOM_ROWS];
+        assert!(zoom[0].contains("\x1b[32m"), "{}", zoom[0]);
+        let bound: Vec<usize> = (0..ZOOM_ROWS)
+            .filter(|&r| zoom[r].contains("\x1b[36m"))
+            .collect();
         assert!(
-            axis.contains("incumbent") && axis.contains("dual bound"),
-            "{axis}"
+            bound.iter().all(|&r| r >= ZOOM_ROWS - 3),
+            "the bound's rows: {bound:?}"
+        );
+        // The zoom's time axis runs over the last quarter of the run.
+        let times = &text[TIMES];
+        assert!(times.contains(" 15s ") && times.ends_with("20s"), "{times}");
+        assert!(
+            times.contains("incumbent") && times.contains("dual bound"),
+            "{times}"
         );
     }
 
     #[test]
-    fn the_axis_ticks_the_current_incumbent_and_bound_in_their_colours() {
+    fn the_zoom_ticks_the_current_incumbent_and_bound_in_their_colours() {
         let mut hud = Fancy::new();
-        // At 18 s of 20 the incumbent is 110 and the bound 90.
-        let e = closing_to(&mut hud, 20.0, 18.0);
+        let e = poor_first(&mut hud, 20);
         let lines = hud.lines(&e);
         let text = plain(&lines);
-        for (value, colour) in [(110.0, INCUMBENT_COLOUR), (90.0, BOUND_COLOUR)] {
-            let r = (0..PLOT_ROWS)
-                .find(|&r| (label(&text[PLOT + r]) - value).abs() < 1e-6)
+        for (value, colour) in [(110.0, INCUMBENT_COLOUR), (95.0, BOUND_COLOUR)] {
+            let r = (ZOOM..ZOOM + ZOOM_ROWS)
+                .find(|&r| (label(&text[r]) - value).abs() < 1e-6)
                 .unwrap_or_else(|| panic!("no row labelled {value}: {text:#?}"));
             assert!(
-                lines[PLOT + r].starts_with(&format!("\x1b[K  \x1b[{colour}m")),
+                lines[r].starts_with(&format!("\x1b[K  \x1b[{colour}m")),
                 "{}",
-                lines[PLOT + r]
+                lines[r]
             );
-            assert!(text[PLOT + r].contains('┤'), "{}", text[PLOT + r]);
+            assert!(text[r].contains('┤'), "{}", text[r]);
         }
-        // The run's extremes and the midpoint keep their rows.
-        assert!((label(&text[PLOT]) - 200.0).abs() < 2.0, "{}", text[PLOT]);
-        assert!(text.iter().any(|l| l.contains('┼')), "a centre row");
     }
 
     #[test]
-    fn the_time_axis_grows_with_the_run_and_a_long_run_is_thinned() {
+    fn the_time_axes_grow_with_the_run_and_a_long_run_is_thinned() {
         let mut hud = Fancy::new();
         let e = closing(&mut hud, 600.0);
         // 6,000 frames recorded, at most TRAIL_CAP kept, the first and the latest among them.
@@ -1139,31 +1241,53 @@ mod tests {
         assert!(hud.trail[0].t == 0.0);
         assert!((hud.trail.back().unwrap().t - e.elapsed).abs() < 1e-9);
         let text = plain(&hud.lines(&e));
-        let axis = &text[PLOT + PLOT_ROWS + 1];
-        assert!(axis.contains(" 0s") && axis.ends_with("600s"), "{axis}");
+        let times = &text[TIMES];
+        assert!(
+            times.contains(" 450s ") && times.ends_with("600s"),
+            "{times}"
+        );
         // Each plot row is the same width whatever the curves do.
-        let widths: Vec<usize> = text[PLOT..PLOT + PLOT_ROWS]
-            .iter()
-            .map(|l| l.chars().count())
+        let widths: Vec<usize> = (OVERVIEW..OVERVIEW_AXIS)
+            .chain(ZOOM..ZOOM_AXIS)
+            .map(|r| text[r].chars().count())
             .collect();
         assert!(widths.iter().all(|&w| w == widths[0]), "{widths:?}");
     }
 
     #[test]
-    fn a_closed_gap_is_a_line_on_the_centre_row() {
+    fn a_closed_gap_ends_as_one_bold_line_in_the_zoom() {
         let mut hud = Fancy::new();
         let e = closing(&mut hud, 20.0);
-        let text = plain(&hud.lines(&e));
-        let centre = (1..PLOT_ROWS - 1)
-            .find(|&r| text[PLOT + r].contains('┼'))
-            .expect("a centre row");
-        assert!((label(&text[PLOT + centre]) - 100.0).abs() < 1e-9);
         let lines = hud.lines(&e);
-        // Where the curves meet they share the cell, drawn bold, on the centre row.
+        // Where the curves meet they share the cell, drawn bold.
         assert!(
-            lines[PLOT + centre].contains("\x1b[1m"),
-            "{}",
-            lines[PLOT + centre]
+            lines[ZOOM..ZOOM_AXIS].iter().any(|l| l.contains("\x1b[1m")),
+            "{:#?}",
+            &lines[ZOOM..ZOOM_AXIS]
+        );
+    }
+
+    #[test]
+    fn the_time_axes_mark_where_the_tree_started() {
+        let tree_cell = |hud: &Fancy, e: &SearchEvent, row: usize| {
+            plain(&hud.lines(e))[row]
+                .chars()
+                .position(|c| c == '┴')
+                .map(|p| p - AXIS_LEAD)
+        };
+        let mut hud = Fancy::new();
+        let e = poor_first(&mut hud, 20);
+        assert_eq!(tree_cell(&hud, &e, OVERVIEW_AXIS), None, "no tree yet");
+        // The tree at 5 s of 20: a quarter along the overview, before the zoom's window.
+        hud.tree_at = Some(5.0);
+        assert_eq!(tree_cell(&hud, &e, OVERVIEW_AXIS), Some(PLOT_COLS / 4));
+        assert_eq!(tree_cell(&hud, &e, ZOOM_AXIS), None);
+        // The tree at 17 s: inside the zoom's window, two fifths along it.
+        hud.tree_at = Some(17.0);
+        assert_eq!(tree_cell(&hud, &e, ZOOM_AXIS), Some(PLOT_COLS * 2 / 5));
+        assert_eq!(
+            tree_cell(&hud, &e, OVERVIEW_AXIS),
+            Some(PLOT_COLS * 17 / 20)
         );
     }
 
@@ -1189,29 +1313,33 @@ mod tests {
     }
 
     #[test]
-    fn a_plot_with_no_incumbent_draws_the_bound_alone_and_a_flat_value_is_centred() {
+    fn a_plot_with_no_incumbent_draws_the_bound_alone_and_a_flat_value_in_the_middle() {
         let mut hud = Fancy::new();
         for i in 0..50 {
             hud.record(&at(f64::from(i) * 0.1, None, 42.0));
         }
         let lines = hud.lines(&at(4.9, None, 42.0));
-        let plot = &lines[PLOT..PLOT + PLOT_ROWS];
-        assert!(
-            plot.iter().all(|l| !l.contains("\x1b[32m")),
-            "no incumbent curve"
-        );
-        assert!(
-            plain(&lines).iter().all(|l| !l.contains('┼')),
-            "no centre without a gap"
-        );
-        let rows: Vec<usize> = (0..PLOT_ROWS)
-            .filter(|&r| plot[r].contains("\x1b[36m"))
+        let rows_with = |from: usize, to: usize, colour: &str| -> Vec<usize> {
+            (from..to)
+                .filter(|&r| lines[r].contains(&format!("\x1b[{colour}m")))
+                .map(|r| r - from)
+                .collect()
+        };
+        assert!(rows_with(OVERVIEW, OVERVIEW_AXIS, INCUMBENT_COLOUR).is_empty());
+        assert!(rows_with(ZOOM, ZOOM_AXIS, INCUMBENT_COLOUR).is_empty());
+        let overview = rows_with(OVERVIEW, OVERVIEW_AXIS, BOUND_COLOUR);
+        assert_eq!(overview.len(), 1, "a flat bound is one row: {overview:?}");
+        assert!((1..=2).contains(&overview[0]), "{overview:?}");
+        // The zoom labels the bound in its colour too, so look at the dots alone.
+        let zoom: Vec<usize> = (ZOOM..ZOOM_AXIS)
+            .filter(|&r| {
+                let dots = lines[r].rsplit('┤').next().unwrap_or("");
+                dots.rsplit('│').next().unwrap_or("").contains("\x1b[36m")
+            })
+            .map(|r| r - ZOOM)
             .collect();
-        assert_eq!(rows.len(), 1, "a flat bound is one row");
-        assert!(
-            (PLOT_ROWS / 2 - 1..=PLOT_ROWS / 2).contains(&rows[0]),
-            "{rows:?}"
-        );
+        assert_eq!(zoom.len(), 1, "a flat bound is one row: {zoom:?}");
+        assert!((3..=4).contains(&zoom[0]), "{zoom:?}");
     }
 
     #[test]
