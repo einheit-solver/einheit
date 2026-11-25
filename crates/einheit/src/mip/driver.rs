@@ -10172,6 +10172,59 @@ mod tests {
         );
     }
 
+    /// max 10a + 9b + 8c + d  s.t.  a + b + c + d ≤ 2, binary — optimum 19 at a = b = 1.
+    fn pick_two() -> Model {
+        let mut b = ModelBuilder::new();
+        b.sense(Sense::Maximize);
+        let cols: Vec<_> = [10.0, 9.0, 8.0, 1.0]
+            .iter()
+            .enumerate()
+            .map(|(j, &c)| b.add_var(format!("x{j}"), c, 0.0, 1.0))
+            .collect();
+        let row: Vec<_> = cols.iter().map(|&c| (c, 1.0)).collect();
+        b.add_constraint("cap", &row, f64::NEG_INFINITY, 2.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 4];
+        lp
+    }
+
+    /// The cutoff probe keeps the bounds its probes derive ([`Options::probing_cutoff_fixings`]):
+    /// against a cutoff of 18.5, setting `c` or `d` to 1 leaves at most 18 and 11, and setting `a`
+    /// or `b` to 0 at most 17 and 18, so `a = b = 1` and `c = d = 0` are published for the nodes;
+    /// the relaxation under those fixings still reaches 19, so the probe proves nothing. Deterministic, unlike a count over racing searches, whose
+    /// probes depend on when the incumbent lands.
+    #[test]
+    fn the_cutoff_probe_publishes_the_bounds_its_probes_fix() {
+        let lp = pick_two();
+        // The objective key of a maximization is −objective; points keyed below the cutoff are
+        // wanted, so a cutoff of −18.5 asks for an objective above 18.5.
+        let cutoff = -18.5;
+        let opts = Options {
+            probing_cutoff_fixings: true,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let (proves, _) = cutoff_proves(&lp, -1.0, cutoff, &opts, &shared);
+        assert!(!proves, "a = b = 1 still beats the cutoff");
+        assert_eq!(shared.cutoff_bounds_version(), 1);
+        let mut kept = shared.cutoff_bounds().as_ref().clone();
+        kept.sort_by_key(|&(j, ..)| j);
+        assert_eq!(
+            kept,
+            vec![(0, 1.0, 1.0), (1, 1.0, 1.0), (2, 0.0, 0.0), (3, 0.0, 0.0)]
+        );
+
+        // With the bounds not kept, the same probe publishes nothing.
+        let off = Options {
+            probing_cutoff_fixings: false,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &off, -1.0, 1, MemoryWatch::none());
+        let (proves, _) = cutoff_proves(&lp, -1.0, cutoff, &off, &shared);
+        assert!(!proves);
+        assert_eq!(shared.cutoff_bounds_version(), 0);
+    }
+
     /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — optimum 3 at (1, 0).
     fn binary_knapsack() -> Model {
         let mut b = ModelBuilder::new();
