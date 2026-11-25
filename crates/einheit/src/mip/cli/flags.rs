@@ -1893,6 +1893,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Cuts,
+        help: "Separate implied-bound cuts below the root: the bound a row holding one binary \
+               puts on each of its other columns at either value of the binary.",
+        default: Some(|o| on_off(o.implied_bound_cuts)),
+        key: Some("mip.cuts.implied_bound.enabled"),
+        fields: &[field!(implied_bound_cuts)],
+        apply: |p, v| {
+            p.opts.implied_bound_cuts = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--cmir-f0-max",
         value: Value::Text {
             metavar: "F",

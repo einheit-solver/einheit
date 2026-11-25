@@ -1213,6 +1213,12 @@ pub struct Options {
     // the MILP gate decides (lever-promotion protocol). [`Solution::root_cuts_zerohalf`]
     // counts them.
     pub zero_half_cuts: bool,
+    /// Separate **implied-bound cuts** below the root: the variable bounds the model's rows
+    /// imply, `x ≤ u₀ + (u₁ − u₀)·y` for a row holding one binary `y`
+    /// ([`cuts::implbd::VarBounds`]), offered to the node cut loop
+    /// ([`node_cut_every`](Self::node_cut_every)) beside its other families. The root's loops do
+    /// not read them. Default **off**.
+    pub implied_bound_cuts: bool,
     /// Racers in the search, each on its own thread: they share the incumbent, and a racer that
     /// runs out of nodes is fed nodes the others donate. The default is [`physical_cores`], one
     /// racer per physical core the process may run on; `1` is one racer on the calling thread.
@@ -1568,6 +1574,7 @@ impl Default for Options {
             clique_cuts: false,
             clique_paired_rows: false,
             zero_half_cuts: false,
+            implied_bound_cuts: false,
             racers: cores::physical_cores(),
         }
     }
@@ -1713,6 +1720,7 @@ impl std::fmt::Debug for Options {
             .field("clique_cuts", &self.clique_cuts)
             .field("clique_paired_rows", &self.clique_paired_rows)
             .field("zero_half_cuts", &self.zero_half_cuts)
+            .field("implied_bound_cuts", &self.implied_bound_cuts)
             .field("symmetry", &self.symmetry)
             .field("symmetry_orbitopes", &self.symmetry_orbitopes)
             .field("symmetry_lexred", &self.symmetry_lexred)

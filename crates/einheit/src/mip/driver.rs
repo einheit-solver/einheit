@@ -9059,6 +9059,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             cmir: self.opts.cmir_cuts,
             gmi: false,
             zero_half: self.opts.zero_half_cuts,
+            implied_bounds: self
+                .opts
+                .implied_bound_cuts
+                .then(|| self.shared.var_bounds(self.lp)),
             node_bounds: trail,
             ..RootCutParams::default()
         };

@@ -85,6 +85,7 @@ use crate::lp::{
     reoptimize,
 };
 use crate::mip::clique::CliqueTable;
+use crate::mip::cuts::implbd::VarBounds;
 use crate::mip::indicator::Sides;
 use std::time::{Duration, Instant};
 
@@ -280,6 +281,8 @@ pub enum Family {
     Clique,
     /// A zero-half cut from a combination of the relaxation's rows ([`separate_zero_half`]).
     ZeroHalf,
+    /// A variable bound a row implies, `x ≤ u₀ + (u₁ − u₀)·y` ([`VarBounds`]).
+    ImpliedBound,
     /// A row a plugin's separator wrote, by the separator's place in the run's list.
     Plugin(u16),
 }
@@ -435,6 +438,9 @@ pub struct RootCutParams<'a> {
     /// Separate clique cuts over this clique table of the model ([`separate_clique`]); `None`
     /// separates none.
     pub cliques: Option<&'a CliqueTable>,
+    /// Separate implied-bound cuts from this table of the model's variable bounds
+    /// ([`VarBounds`]); `None` separates none.
+    pub implied_bounds: Option<&'a VarBounds>,
     /// Separate zero-half cuts from combinations of the current relaxation's rows
     /// ([`separate_zero_half`]).
     pub zero_half: bool,
@@ -471,6 +477,7 @@ impl Default for RootCutParams<'_> {
             pool_share: POOL_NNZ_SHARE,
             indicators: None,
             cliques: None,
+            implied_bounds: None,
             zero_half: false,
             freeze: Freeze::Binding,
             node_bounds: &[],
@@ -1073,6 +1080,11 @@ impl Reading<'_> {
                 self.deadline,
             )),
             // Past its rounds, GMI separates nothing.
+            Family::ImpliedBound => {
+                if let Some(table) = p.implied_bounds {
+                    out.extend(table.separate(self.x, min_efficacy, max_per_round));
+                }
+            }
             Family::Gmi | Family::Plugin(_) => {}
         }
     }
@@ -1107,6 +1119,7 @@ impl RootCutParams<'_> {
             (self.indicators.is_some(), Family::Indicator),
             (self.cliques.is_some(), Family::Clique),
             (self.zero_half, Family::ZeroHalf),
+            (self.implied_bounds.is_some(), Family::ImpliedBound),
         ]
         .into_iter()
         .filter_map(|(on, family)| on.then_some(family))

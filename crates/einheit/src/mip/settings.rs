@@ -112,13 +112,14 @@ pub(crate) const BUILTIN_HEURISTICS: [&str; 11] = [
 ];
 
 /// The search's own separators, in the order the root cut loop runs them.
-pub(crate) const BUILTIN_SEPARATORS: [&str; 6] = [
+pub(crate) const BUILTIN_SEPARATORS: [&str; 7] = [
     "cmir",
     "aggregation",
     "gmi",
     "indicator",
     "clique",
     "zero_half",
+    "implied_bound",
 ];
 
 /// A setting's value as a file or `--set` gives it.
@@ -972,6 +973,7 @@ pub(crate) fn resolve(
     opts.indicator_cuts = on("indicator");
     opts.clique_cuts = on("clique");
     opts.zero_half_cuts = on("zero_half");
+    opts.implied_bound_cuts = on("implied_bound");
     opts.separators = separator_items
         .iter()
         .filter(|n| !BUILTIN_SEPARATORS.contains(&n.as_str()))
@@ -1056,6 +1058,7 @@ fn switched_separators(opts: &Options) -> Vec<String> {
         ("indicator", opts.indicator_cuts),
         ("clique", opts.clique_cuts),
         ("zero_half", opts.zero_half_cuts),
+        ("implied_bound", opts.implied_bound_cuts),
     ]
     .into_iter()
     .filter(|&(_, on)| on)
@@ -1125,6 +1128,7 @@ pub fn configure(
         opts.indicator_cuts = false;
         opts.clique_cuts = false;
         opts.zero_half_cuts = false;
+        opts.implied_bound_cuts = false;
         tree.selections.insert(SEPARATORS, names.clone());
     }
     for (strategy, names) in [

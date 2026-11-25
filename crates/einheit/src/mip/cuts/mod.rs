@@ -21,6 +21,7 @@ pub mod clique;
 mod cover;
 mod dyadic;
 pub mod gmi;
+pub mod implbd;
 pub mod indicator;
 pub mod manager;
 pub mod mir;

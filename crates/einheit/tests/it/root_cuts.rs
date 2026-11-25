@@ -2037,3 +2037,79 @@ fn the_tree_started_before_the_root_heuristics_proves_the_same_optimum() {
         "the tree never started beside the root's heuristics"
     );
 }
+
+/// A capacitated facility model in its aggregated form: facility `i` opens at cost `f_i` with
+/// binary `y_i`, serves the customers' demand with `Σ_k x_ik ≤ cap·y_i`, and each customer's
+/// unit demand is met, `Σ_i x_ik = 1`, at cost `c_ik` per unit. Its LP relaxation is weak until
+/// the disaggregated bounds `x_ik ≤ y_i` enter, which are the implied-bound cuts.
+fn facility(seed: u64, facilities: usize, customers: usize) -> Model {
+    let mut state = seed | 1;
+    let mut next = move |k: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % k
+    };
+    let mut b = ModelBuilder::new();
+    let x: Vec<Vec<_>> = (0..facilities)
+        .map(|i| {
+            (0..customers)
+                .map(|k| b.add_var(format!("x{i}_{k}"), 1.0 + next(20) as f64, 0.0, 1.0))
+                .collect()
+        })
+        .collect();
+    let y: Vec<_> = (0..facilities)
+        .map(|i| b.add_var(format!("y{i}"), 20.0 + next(30) as f64, 0.0, 1.0))
+        .collect();
+    let cap = (customers as f64 / 3.0).ceil();
+    for i in 0..facilities {
+        let mut terms: Vec<_> = x[i].iter().map(|&v| (v, 1.0)).collect();
+        terms.push((y[i], -cap));
+        b.add_constraint(format!("cap{i}"), &terms, f64::NEG_INFINITY, 0.0);
+    }
+    for k in 0..customers {
+        let terms: Vec<_> = x.iter().map(|row| (row[k], 1.0)).collect();
+        b.add_constraint(format!("serve{k}"), &terms, 1.0, 1.0);
+    }
+    let mut lp = b.build().unwrap();
+    let mut types = vec![VarType::Continuous; facilities * customers];
+    types.extend(vec![VarType::Binary; facilities]);
+    lp.col_type = types;
+    lp
+}
+
+/// Implied-bound cuts below the root (`mip::Options::implied_bound_cuts`) keep the optimum: over
+/// facility models whose aggregated capacity rows imply `x_ik ≤ y_i`, at one racer and at four,
+/// every answer matches the search without them, the point verifies, and the node cut loop adds
+/// implied-bound rows on some of them.
+#[test]
+fn implied_bound_cuts_below_the_root_keep_the_optimum() {
+    let opts = |racers, on| mip::Options {
+        racers,
+        implied_bound_cuts: on,
+        // Separation at every node, so the battery's small trees reach the loop.
+        node_cut_every: 1,
+        ..mip::Options::default()
+    };
+    let mut cuts = 0u64;
+    for seed in 1..=12u64 {
+        let lp = facility(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), 8, 24);
+        let base = mip::solve(&lp, &opts(1, false));
+        assert_eq!(base.status, mip::Status::Optimal, "model {seed}");
+        for racers in [1, 4] {
+            let got = mip::solve(&lp, &opts(racers, true));
+            let what = format!("model {seed}, {racers} racers");
+            assert_eq!(got.status, mip::Status::Optimal, "{what}");
+            assert!(
+                (got.objective - base.objective).abs() <= 1e-6 * base.objective.abs().max(1.0),
+                "{what}: {} with implied-bound cuts against {}",
+                got.objective,
+                base.objective
+            );
+            assert_verifies(&lp, &got.x, got.objective);
+            eprintln!("{what}: {} nodes, {} node cuts", got.nodes, got.node_cuts);
+            cuts += got.node_cuts;
+        }
+    }
+    assert!(cuts > 0, "the node loop never added a row");
+}

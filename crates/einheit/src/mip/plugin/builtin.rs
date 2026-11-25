@@ -20,13 +20,14 @@ einheit_plugin_sdk::plugin_entry!(
 
 /// The name of each of einheit's own separators and its cut loop family, in the order the root's
 /// cut loop runs them.
-pub(super) const SEPARATORS: [(&str, Family); 6] = [
+pub(super) const SEPARATORS: [(&str, Family); 7] = [
     ("cmir", Family::Cmir),
     ("aggregation", Family::Aggregated),
     ("gmi", Family::Gmi),
     ("indicator", Family::Indicator),
     ("clique", Family::Clique),
     ("zero_half", Family::ZeroHalf),
+    ("implied_bound", Family::ImpliedBound),
 ];
 
 /// The cut loop family of einheit's own separator `name`.

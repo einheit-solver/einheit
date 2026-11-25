@@ -45,6 +45,7 @@ use crate::mip::Options;
 use crate::mip::brancher::{BranchHistory, ProbeHelpers, ProbeLedger, ProbeOutcome, ProbeTask};
 use crate::mip::conflict::SharedProofs;
 use crate::mip::cuts::Cut;
+use crate::mip::cuts::implbd::VarBounds;
 use crate::mip::implied::{self, ImpliedIntegers};
 use crate::mip::incumbent::{self, Incumbent};
 use crate::mip::indicator::Sides;
@@ -194,6 +195,10 @@ fn batched_nodes(pool: &Pool) -> usize {
         .map(|b| usize::try_from(b.open()).unwrap_or(usize::MAX))
         .sum()
 }
+
+/// The least number of variable bounds the implied-bound table may hold, whatever the model's
+/// nonzeros: a bound costs 32 bytes. Provisional, not fitted.
+const VAR_BOUNDS_FLOOR: usize = 100_000;
 
 /// What a waiting racer gets: a donated node, a batch of open nodes from the pool, a child LP of
 /// the root's branching to solve, or a point the heuristics queue holds ([`HeurTime::Idle`]).
@@ -421,6 +426,10 @@ pub(crate) struct Shared<'a> {
     /// The rows of the relaxation the nodes solve, transposed for propagation: built once, by
     /// the first racer that propagates a node, after the relaxation is final.
     row_view: OnceLock<RowView>,
+    /// The variable bounds the searched model's rows imply, for the node cut loop's
+    /// implied-bound cuts ([`Options::implied_bound_cuts`]): built once, by the first racer
+    /// that separates a node.
+    var_bounds: OnceLock<VarBounds>,
     /// The root LP's reduced-cost certificate over the root box ([`Options::reduced_cost_fixing`]),
     /// published once by the lead: every racer re-derives the global bounds it implies whenever
     /// the incumbent improves.
@@ -744,6 +753,7 @@ impl<'a> Shared<'a> {
             root_rows: AtomicUsize::new(0),
             path_rows: OnceLock::new(),
             row_view: OnceLock::new(),
+            var_bounds: OnceLock::new(),
             root_certificate: OnceLock::new(),
             memory,
             node_spill: OnceLock::new(),
@@ -2057,6 +2067,13 @@ impl<'a> Shared<'a> {
     /// node propagation; the first caller builds them.
     pub(crate) fn row_view(&self, relax: &Model) -> &RowView {
         self.row_view.get_or_init(|| RowView::new(relax))
+    }
+
+    /// The variable bounds `lp`'s rows imply ([`VarBounds::from_rows`]), at most a share of its
+    /// nonzeros: built once, by the first racer that asks.
+    pub(crate) fn var_bounds(&self, lp: &Model) -> &VarBounds {
+        self.var_bounds
+            .get_or_init(|| VarBounds::from_rows(lp, lp.val.len().max(VAR_BOUNDS_FLOOR)))
     }
 
     /// Whether the racers propagate each node's box before its LP.

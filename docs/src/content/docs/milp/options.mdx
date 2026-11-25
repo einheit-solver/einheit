@@ -129,6 +129,7 @@ default rule.
 | `node_cut_backoff` | `mip.cuts.node.backoff=true\|false` | <B k="carry">true</B> | With `mip.cuts.node.every`, a racer whose cut loop at a node adds no row lets twice as many frontier nodes pass before its next one, and returns to the set frequency when a loop adds a row. |
 | `clique_cuts` | `mip.cuts.clique.enabled` | <B k="off">false</B> | Clique cuts over a clique table. |
 | `zero_half_cuts` | `mip.cuts.zero_half.enabled` | <B k="off">false</B> | Zero-half cuts. |
+| `implied_bound_cuts` | `mip.cuts.implied_bound.enabled` | <B k="off">false</B> | Implied-bound cuts below the root: for a row that holds one binary `y`, the bound it puts on each of its other columns at `y = 0` and at `y = 1`, as the cut `x ≤ u₀ + (u₁ − u₀)·y`, offered to the node cut loop. |
 | `indicator_cuts` | `mip.cuts.indicator.enabled=true\|false` | <B k="off">false</B> | Hull cuts for indicator constraints. |
 | `indicator_coupling` | — | <B k="off">false</B> | Couple each indicator side's slack to its binary with a bound row. |
 | `indicator_big_m_rows` | — | <B k="off">false</B> | With coupling, write each bounded indicator side as its big-M row. |
