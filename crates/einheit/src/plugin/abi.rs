@@ -1259,7 +1259,10 @@ impl crate::lp::DualPricer for AbiDualPricer {
     }
 
     fn requests(&self) -> crate::lp::DualPricerRequests {
-        crate::lp::DualPricerRequests { tau: self.tau }
+        crate::lp::DualPricerRequests {
+            tau: self.tau,
+            ..crate::lp::DualPricerRequests::default()
+        }
     }
 
     fn start(&mut self, rows: usize) {

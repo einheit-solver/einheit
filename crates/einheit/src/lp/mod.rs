@@ -83,7 +83,7 @@ pub use basis::{Basis, DenseInverse, SparseLu, SparseVec};
 pub use dual_phase1::{BoundFlipPhase1, CostShiftPhase1, DualPhase1};
 pub use dual_pricing::{
     DualDantzig, DualDevex, DualPivot, DualPricer, DualPricerFactory, DualPricerPhase,
-    DualPricerRequests, DualSteepestEdge, LeavingView,
+    DualPricerRequests, DualSteepestEdge, LeavingView, LoopRule,
 };
 pub use dual_ratio_test::{DualBfrtRatio, DualBfrtScreenedRatio, DualRatioTest, DualTextbookRatio};
 pub use fingerprint::{fnv1a_f64s, fnv1a_usizes};

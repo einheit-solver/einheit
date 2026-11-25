@@ -28,13 +28,15 @@
 //! - [`DualDevex`] — the same scoring against reference-framework weights (Forrest & Goldfarb's
 //!   dual Devex), which need no extra solve.
 //!
-//! The dual simplex in this crate recognizes its own three pricers and runs each as part of its
-//! loop: the default steepest edge validates a chosen row's weight against the exact `‖ρ‖²` before
-//! accepting it, recomputes weights after a refactorization, keeps candidate lists, and may switch
-//! to Devex when steepest edge stops paying, all of which reach state only the loop holds. Their
-//! [`choose_leaving`](DualPricer::choose_leaving) and [`update`](DualPricer::update) methods
-//! implement the textbook rules over this interface and are what a solve runs when the same rule is
-//! wrapped as a component of its own; the reported optimum is the same either way.
+//! Each declares, through [`DualPricerRequests::loop_rule`], the [`LoopRule`] the dual simplex runs
+//! for it as part of its loop: the default steepest edge validates a chosen row's weight against
+//! the exact `‖ρ‖²` before accepting it, recomputes weights after a refactorization, keeps candidate
+//! lists, and may switch to Devex when steepest edge stops paying, all of which reach state only the
+//! loop holds. The loop reads the declaration, not the pricer's type, so any pricer may ask for one
+//! of these rules. The built-in pricers' [`choose_leaving`](DualPricer::choose_leaving) and
+//! [`update`](DualPricer::update) methods implement the textbook rules over this interface and are
+//! what a solve runs when the same rule is wrapped without its loop rule; the reported optimum is
+//! the same either way.
 //!
 //! ## Semantics, not policy
 //!
@@ -45,22 +47,36 @@
 //! largest infeasibility.
 // - [`DualSteepestEdge`] — `Δᵢ² / wᵢ` against edge weights `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, maintained by the
 //   Forrest–Goldfarb update (Forrest & Goldfarb 1992), which needs `τ`. The shipped carry.
-// The dual simplex in this crate recognizes its own three pricers and runs each as part of its
-// loop: the carry's steepest edge validates a chosen row's weight against the exact `‖ρ‖²`
-// before accepting it, recomputes weights after a refactorization, keeps candidate lists, and may
-// switch to Devex when steepest edge stops paying, all of which reach state only the loop holds.
-// Their [`choose_leaving`](DualPricer::choose_leaving) and [`update`](DualPricer::update) methods
-// implement the textbook rules over this interface and are what a solve runs when the same rule
-// is wrapped as a component of its own; the reported optimum is the same either way.
 
 use std::any::Any;
 
-/// The costly quantities a [`DualPricer`] asks the loop to compute at each pivot. Default: none.
+/// What a [`DualPricer`] asks of the loop. Default: nothing, and the pricer makes every choice
+/// through [`choose_leaving`](DualPricer::choose_leaving).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DualPricerRequests {
     /// `τ = B⁻¹ρ`, the FTRAN of the leaving row's BTRAN image `ρ = B⁻ᵀe_r` — what the
     /// steepest-edge update needs. One extra FTRAN per pivot.
     pub tau: bool,
+    /// One of the rules the loop runs with its own machinery ([`LoopRule`]). When set, the loop
+    /// chooses the leaving row and maintains any edge weights itself, and does not call
+    /// [`choose_leaving`](DualPricer::choose_leaving) or [`update`](DualPricer::update).
+    pub loop_rule: Option<LoopRule>,
+}
+
+/// A leaving-row rule the dual simplex runs with machinery only it holds: candidate lists kept
+/// across pivots, the steepest-edge weight's validation against the exact `‖ρ‖²` of a chosen row,
+/// the exact recompute after a refactorization, and the switch to Devex when steepest edge stops
+/// paying. A pricer requests one through [`DualPricerRequests::loop_rule`]; the built-in pricers
+/// request theirs, which is how the loop runs them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LoopRule {
+    /// The largest primal infeasibility `Δᵢ`.
+    Dantzig,
+    /// `Δᵢ² / wᵢ` against exact steepest-edge norms, maintained by the Forrest–Goldfarb update.
+    SteepestEdge,
+    /// `Δᵢ² / wᵢ` against Devex reference-framework weights.
+    Devex,
 }
 
 /// The phase of the dual simplex a [`DualPricer`] is told is starting.
@@ -175,6 +191,13 @@ const MIN_WEIGHT: f64 = 1e-4;
 pub struct DualDantzig;
 
 impl DualPricer for DualDantzig {
+    fn requests(&self) -> DualPricerRequests {
+        DualPricerRequests {
+            loop_rule: Some(LoopRule::Dantzig),
+            ..DualPricerRequests::default()
+        }
+    }
+
     fn choose_leaving(&mut self, view: &LeavingView<'_>) -> Option<usize> {
         argmax(view.infeasibility, &[])
     }
@@ -193,7 +216,10 @@ pub struct DualSteepestEdge {
 
 impl DualPricer for DualSteepestEdge {
     fn requests(&self) -> DualPricerRequests {
-        DualPricerRequests { tau: true }
+        DualPricerRequests {
+            tau: true,
+            loop_rule: Some(LoopRule::SteepestEdge),
+        }
     }
 
     fn start(&mut self, rows: usize) {
@@ -245,6 +271,13 @@ pub struct DualDevex {
 }
 
 impl DualPricer for DualDevex {
+    fn requests(&self) -> DualPricerRequests {
+        DualPricerRequests {
+            loop_rule: Some(LoopRule::Devex),
+            ..DualPricerRequests::default()
+        }
+    }
+
     fn start(&mut self, rows: usize) {
         self.weight.clear();
         self.weight.resize(rows, 1.0);

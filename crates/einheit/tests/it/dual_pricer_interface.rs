@@ -44,8 +44,13 @@ impl<P: DualPricer> DualPricer for Through<P> {
         "test.through"
     }
 
+    // The wrapped pricer's requests without its loop rule, so the loop runs it through the
+    // interface rather than as the rule it is.
     fn requests(&self) -> DualPricerRequests {
-        self.0.requests()
+        DualPricerRequests {
+            loop_rule: None,
+            ..self.0.requests()
+        }
     }
 
     fn start(&mut self, rows: usize) {
@@ -134,7 +139,10 @@ struct Counting {
 
 impl DualPricer for Counting {
     fn requests(&self) -> DualPricerRequests {
-        DualPricerRequests { tau: self.tau }
+        DualPricerRequests {
+            tau: self.tau,
+            ..DualPricerRequests::default()
+        }
     }
 
     fn start(&mut self, rows: usize) {
@@ -273,8 +281,13 @@ struct Resumes {
 }
 
 impl DualPricer for Resumes {
+    // The wrapped pricer's requests without its loop rule, so the loop runs it through the
+    // interface.
     fn requests(&self) -> DualPricerRequests {
-        self.inner.requests()
+        DualPricerRequests {
+            loop_rule: None,
+            ..self.inner.requests()
+        }
     }
 
     fn start(&mut self, rows: usize) {

@@ -6,9 +6,11 @@
 //! tests these flags instead of being compiled once per combination. The flags never change during
 //! a solve, so each test is a predictable branch on a value already in cache.
 //!
-//! The dual pricer is either one of the loop's own three ([`NativePricer`]: steepest edge, Devex,
-//! Dantzig), which the loop runs inline with the state only it holds, or a pricer of any other
-//! type, which it calls through the [`DualPricer`] interface once per choice and once per pivot.
+//! The dual pricer either asks for one of the loop's own three rules ([`LoopRule`]: steepest edge,
+//! Devex, Dantzig, through [`DualPricerRequests::loop_rule`](crate::lp::DualPricerRequests::loop_rule)),
+//! which the loop runs inline with the state only it holds, or makes its own choices, and the loop
+//! calls it through the [`DualPricer`] interface once per choice and once per pivot. The loop reads
+//! the declaration, never the pricer's type; the built-in pricers declare their rules.
 //!
 //! [`DualCaps::resolve`] is the single resolution from the run-time selectors on [`Options`]
 //! (`dual_pricer` or `edge_weight`, `dual.ratio.bound_flip` and `dual.ratio.movability_screen`,
@@ -16,11 +18,11 @@
 //! components go through it or through [`DualCaps::of`], so two entries cannot resolve the same
 //! `Options` to different components.
 
-use std::any::{Any, type_name};
+use std::any::type_name;
 use std::borrow::Cow;
 
 use crate::lp::dual_phase1::{BoundFlipPhase1, CostShiftPhase1, DualPhase1};
-use crate::lp::dual_pricing::{DualDantzig, DualDevex, DualPricer, DualSteepestEdge};
+use crate::lp::dual_pricing::{DualDantzig, DualDevex, DualPricer, DualSteepestEdge, LoopRule};
 use crate::lp::dual_ratio_test::{
     DualBfrtRatio, DualBfrtScreenedRatio, DualRatioTest, DualTextbookRatio,
 };
@@ -36,18 +38,14 @@ pub(crate) enum NativePricer {
 }
 
 impl NativePricer {
-    /// The loop's own pricer `pricer` is, if it is one.
+    /// The rule `pricer` asks the loop to run with its own machinery, if it asks for one
+    /// ([`DualPricerRequests::loop_rule`](crate::lp::DualPricerRequests::loop_rule)).
     fn of(pricer: &dyn DualPricer) -> Option<Self> {
-        let any: &dyn Any = pricer;
-        if any.is::<DualSteepestEdge>() {
-            Some(Self::SteepestEdge)
-        } else if any.is::<DualDantzig>() {
-            Some(Self::Dantzig)
-        } else if any.is::<DualDevex>() {
-            Some(Self::Devex)
-        } else {
-            None
-        }
+        pricer.requests().loop_rule.map(|rule| match rule {
+            LoopRule::Dantzig => Self::Dantzig,
+            LoopRule::SteepestEdge => Self::SteepestEdge,
+            LoopRule::Devex => Self::Devex,
+        })
     }
 
     fn from_mode(mode: EdgeWeightMode) -> Self {
@@ -279,5 +277,43 @@ mod tests {
         );
         assert!(!caps.edge_weights && !caps.steepest_edge && !caps.devex);
         assert_eq!(caps.names[0], "test.lowest");
+    }
+
+    /// A pricer of its own type that asks for one of the loop's rules.
+    struct AsksForSteepestEdge;
+
+    impl crate::lp::dual_pricing::DualPricer for AsksForSteepestEdge {
+        fn name(&self) -> &str {
+            "test.asks-for-steepest-edge"
+        }
+
+        fn requests(&self) -> crate::lp::DualPricerRequests {
+            crate::lp::DualPricerRequests {
+                tau: true,
+                loop_rule: Some(LoopRule::SteepestEdge),
+            }
+        }
+
+        fn choose_leaving(&mut self, _view: &LeavingView<'_>) -> Option<usize> {
+            unreachable!("the loop runs the rule this pricer asks for")
+        }
+    }
+
+    /// The loop runs the rule a pricer asks for, whatever the pricer's type: it reads the
+    /// declaration, not the type, so a pricer of its own type asking for steepest edge resolves to
+    /// the loop's steepest edge. (A built-in pricer wrapped and stripped of its rule goes through
+    /// the interface: `tests/it/dual_pricer_interface.rs`.)
+    #[test]
+    fn the_loop_runs_the_rule_a_pricer_asks_for_not_the_type_it_recognizes() {
+        let asks = Options {
+            dual_pricer: Some(DualPricerFactory::new("test.asks", || {
+                Box::new(AsksForSteepestEdge)
+            })),
+            ..Options::default()
+        };
+        let DualStrategies { caps, pricer } = DualCaps::resolve(&asks);
+        assert!(pricer.is_none());
+        assert!(caps.steepest_edge && caps.edge_weights && !caps.devex);
+        assert_eq!(caps.names[0], type_name::<DualSteepestEdge>());
     }
 }
