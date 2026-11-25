@@ -298,3 +298,48 @@ fn a_racing_probe_that_lifts_rows_is_previewed_and_the_optimum_holds() {
     }
     assert!(previews > 0, "no search previewed the rounds");
 }
+
+/// The rounds' probing on every thread of the budget (`mip::Options::implied_parallel`): over the
+/// lifting step's models and the facilities model, at one and four racers, the optimum is the one
+/// without the rounds, the point verifies, and the rounds ran on several threads where the search
+/// had them.
+#[test]
+fn the_rounds_probed_on_several_threads_keep_the_optimum() {
+    let mut models: Vec<Model> = (0..12u64)
+        .map(|m| blocked_pairs(0x9e37_79b9_7f4a_7c15 ^ (m * 0x0001_0001)))
+        .collect();
+    models.push(facilities());
+    let mut rounds = 0;
+    for (k, lp) in models.iter().enumerate() {
+        let off = mip::solve(lp, &opts(1, ImpliedStrengthening::Off));
+        assert_eq!(off.status, mip::Status::Optimal, "model {k}");
+        for racers in [1, 4] {
+            let on = mip::solve(
+                lp,
+                &mip::Options {
+                    implied_parallel: true,
+                    ..opts(racers, ImpliedStrengthening::Lift)
+                },
+            );
+            assert_eq!(
+                on.status,
+                mip::Status::Optimal,
+                "model {k}, {racers} racers"
+            );
+            assert!(
+                (on.objective - off.objective).abs() < 1e-9,
+                "model {k}, {racers} racers: {} with the rounds on {racers} threads against {}",
+                on.objective,
+                off.objective
+            );
+            assert!(
+                incumbent::verify(lp, &on.x, 1e-6, 1e-6).is_some(),
+                "model {k}, {racers} racers"
+            );
+            if racers > 1 {
+                rounds += on.implied_rounds;
+            }
+        }
+    }
+    assert!(rounds > 0, "the rounds never ran on several threads");
+}

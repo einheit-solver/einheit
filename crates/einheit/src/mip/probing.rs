@@ -256,6 +256,26 @@ impl Implications {
         self.equivalences.push((j as u32, k as u32, negated));
     }
 
+    /// Append `other`'s records after this one's, while fewer than `cap` entries are held: a
+    /// binary's record is taken whole or not at all.
+    pub fn append(&mut self, other: &Implications, cap: usize) {
+        for h in &other.heads {
+            let add = (h.up.1 - h.down.0) as usize;
+            if self.entries.len() + add > cap {
+                break;
+            }
+            let shift = self.entries.len() as u32 - h.down.0;
+            self.entries
+                .extend_from_slice(&other.entries[h.down.0 as usize..h.up.1 as usize]);
+            self.heads.push(ImplHead {
+                binary: h.binary,
+                down: (h.down.0 + shift, h.down.1 + shift),
+                up: (h.up.0 + shift, h.up.1 + shift),
+            });
+        }
+        self.equivalences.extend_from_slice(&other.equivalences);
+    }
+
     /// Each recorded binary with what its two sides imply: `(binary, down, up)`.
     pub fn iter(&self) -> impl Iterator<Item = (usize, Side<'_>, Side<'_>)> {
         self.heads.iter().map(move |h| {
@@ -305,7 +325,17 @@ pub fn probe_conflicts_until(
         ..ProbeReport::OFF
     };
     let started = std::time::Instant::now();
-    let result = probe_with(lp, tol, budget, report, true, stop, Some(conflicts), None);
+    let result = probe_with(
+        lp,
+        tol,
+        budget,
+        report,
+        true,
+        stop,
+        Some(conflicts),
+        None,
+        WHOLE,
+    );
     report.micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     result
 }
@@ -330,9 +360,154 @@ pub fn probe_recording_until(
         ..ProbeReport::OFF
     };
     let started = std::time::Instant::now();
-    let result = probe_with(lp, tol, budget, report, true, stop, conflicts, implications);
+    let result = probe_with(
+        lp,
+        tol,
+        budget,
+        report,
+        true,
+        stop,
+        conflicts,
+        implications,
+        WHOLE,
+    );
     report.micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     result
+}
+
+/// Which share of the binaries one probing thread takes: every `of`-th binary of the order, from
+/// `index`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Slice {
+    index: usize,
+    of: usize,
+}
+
+/// Every binary, on one thread.
+const WHOLE: Slice = Slice { index: 0, of: 1 };
+
+/// [`probe_recording_until`] on `threads` threads, each probing every `threads`-th binary of the
+/// order from the model's bounds and what root propagation derives; the partition rows go to the
+/// first. Each thread's bounds, conflicts and implications hold for every integer-feasible point
+/// of `lp`, so the bounds meet and the records are joined in thread order. A thread sees the
+/// fixings of its own earlier probes only, so one call may establish less than the serial pass;
+/// the rounds that call it repeat until a round finds nothing. Each thread spends the budget's
+/// share of `1 / threads`.
+///
+/// # Errors
+/// As [`probe`], including bounds from two threads that leave a column's box empty.
+#[allow(clippy::too_many_arguments)]
+pub fn probe_recording_parallel_until(
+    lp: &Model,
+    tol: Tolerances,
+    budget: &ProbeBudget,
+    report: &mut ProbeReport,
+    stop: &(dyn Fn() -> bool + Sync),
+    conflicts: Option<&mut Vec<(u32, u32)>>,
+    implications: Option<&mut Implications>,
+    threads: usize,
+) -> Result<Option<Model>, Infeasible> {
+    if threads <= 1 {
+        return probe_recording_until(lp, tol, budget, report, stop, conflicts, implications);
+    }
+    *report = ProbeReport {
+        ran: true,
+        ..ProbeReport::OFF
+    };
+    let started = std::time::Instant::now();
+    let share = ProbeBudget {
+        total_passes: budget.total_passes / threads as f64,
+        ..*budget
+    };
+    let (want_conflicts, want_implications) = (conflicts.is_some(), implications.is_some());
+    type Part = (
+        ProbeReport,
+        Result<Option<Model>, Infeasible>,
+        Vec<(u32, u32)>,
+        Implications,
+    );
+    let parts: Vec<Part> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads)
+            .map(|index| {
+                let share = &share;
+                scope.spawn(move || {
+                    let mut part = ProbeReport::OFF;
+                    let mut found = Vec::new();
+                    let mut implied = Implications::default();
+                    let result = probe_with(
+                        lp,
+                        tol,
+                        share,
+                        &mut part,
+                        true,
+                        stop,
+                        want_conflicts.then_some(&mut found),
+                        want_implications.then_some(&mut implied),
+                        Slice { index, of: threads },
+                    );
+                    (part, result, found, implied)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("a probing thread panicked"))
+            .collect()
+    });
+    let nnz = lp.col_ptr.last().copied().unwrap_or(0) as f64;
+    let implication_cap = ((IMPLICATION_SHARE * nnz) as usize).max(IMPLICATION_FLOOR);
+    let conflict_cap = ((CONFLICT_SHARE * nnz) as usize).max(CONFLICT_FLOOR);
+    let mut lo = lp.col_lower.clone();
+    let mut hi = lp.col_upper.clone();
+    let mut established = false;
+    let mut infeasible = false;
+    let (mut conflicts, mut implications) = (conflicts, implications);
+    for (part, result, found, implied) in parts {
+        report.probed += part.probed;
+        report.fixed += part.fixed;
+        report.tightened += part.tightened;
+        report.partition_rows += part.partition_rows;
+        report.partition_found += part.partition_found;
+        report.budget_spent |= part.budget_spent;
+        report.stalled |= part.stalled;
+        report.stopped |= part.stopped;
+        match result {
+            Err(Infeasible) => infeasible = true,
+            Ok(Some(model)) => {
+                established = true;
+                for j in 0..lp.num_cols() {
+                    lo[j] = lo[j].max(model.col_lower[j]);
+                    hi[j] = hi[j].min(model.col_upper[j]);
+                }
+            }
+            Ok(None) => {}
+        }
+        if let Some(out) = conflicts.as_deref_mut() {
+            let room = conflict_cap.saturating_sub(out.len());
+            out.extend(found.into_iter().take(room));
+        }
+        if let Some(out) = implications.as_deref_mut() {
+            out.append(&implied, implication_cap);
+        }
+    }
+    report.micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    // Two threads' bounds both hold, so a box they leave empty has no integer point.
+    if infeasible || (0..lp.num_cols()).any(|j| lo[j] > hi[j] + tol.feas) {
+        report.infeasible = true;
+        return Err(Infeasible);
+    }
+    if !established {
+        return Ok(None);
+    }
+    for j in 0..lp.num_cols() {
+        if lo[j] > hi[j] {
+            hi[j] = lo[j];
+        }
+    }
+    let mut model = lp.clone();
+    model.col_lower = lo;
+    model.col_upper = hi;
+    Ok(Some(model))
 }
 
 /// [`probe`], asking `stop` before each binary and ending when it says so: the bounds established
@@ -353,7 +528,7 @@ pub fn probe_until(
         ..ProbeReport::OFF
     };
     let started = std::time::Instant::now();
-    let result = probe_with(lp, tol, budget, report, true, stop, None, None);
+    let result = probe_with(lp, tol, budget, report, true, stop, None, None, WHOLE);
     report.micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     result
 }
@@ -371,6 +546,7 @@ fn probe_with(
     stop: &dyn Fn() -> bool,
     mut conflicts: Option<&mut Vec<(u32, u32)>>,
     mut implications: Option<&mut Implications>,
+    slice: Slice,
 ) -> Result<Option<Model>, Infeasible> {
     let rows = RowView::new(lp);
     let nnz = rows.nnz() as f64;
@@ -407,7 +583,7 @@ fn probe_with(
 
     // The partition rows first: a row's branches fix in one pass what binary probing reaches one
     // side at a time, and every binary probe after them starts from what they established.
-    if partition_rows {
+    if partition_rows && slice.index == 0 {
         let found = probe_partitions(
             &mut prop,
             lp,
@@ -434,6 +610,16 @@ fn probe_with(
         candidates.sort_by_key(|&j| lp.col_ptr[j + 1] - lp.col_ptr[j]);
     } else {
         candidates.sort_by_key(|&j| std::cmp::Reverse(lp.col_ptr[j + 1] - lp.col_ptr[j]));
+    }
+    if slice.of > 1 {
+        // This slice's share of the order: every `of`-th binary from its index, so each slice
+        // takes binaries of every row count.
+        candidates = candidates
+            .into_iter()
+            .enumerate()
+            .filter(|&(rank, _)| rank % slice.of == slice.index)
+            .map(|(_, j)| j)
+            .collect();
     }
     let mut stall = 0usize;
     for j in candidates {
@@ -1261,6 +1447,166 @@ mod tests {
     /// exactly what the plain scan does: the same verdict, the same box, the same counts. Random
     /// integer models of set-packing, covering, implication and knapsack rows, with general
     /// integers and a few continuous columns (whose rows are never kept exactly).
+    /// Probing on three threads, each a share of the binaries, keeps every integer point: over
+    /// random pure-integer models small enough to enumerate, every point lies in the joined box,
+    /// satisfies every recorded implication, conflict and equivalence, and a model called
+    /// infeasible has none. Some cases establish bounds, so the join is exercised.
+    #[test]
+    fn probing_on_several_threads_keeps_every_integer_point() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |k: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % k
+        };
+        let mut established = 0;
+        for case in 0..300 {
+            let n = 4 + next(5) as usize;
+            let mut b = ModelBuilder::new();
+            let mut types = Vec::with_capacity(n);
+            let vars: Vec<_> = (0..n)
+                .map(|j| {
+                    let (hi, ty) = if next(4) == 0 {
+                        (2.0, VarType::Integer)
+                    } else {
+                        (1.0, VarType::Binary)
+                    };
+                    types.push(ty);
+                    b.add_var(format!("x{j}"), 1.0, 0.0, hi)
+                })
+                .collect();
+            // Each row as (column, coefficient) terms and its two sides.
+            type Row = (Vec<(usize, f64)>, f64, f64);
+            let mut rows: Vec<Row> = Vec::new();
+            for r in 0..2 + next(6) {
+                let mut terms = Vec::new();
+                for _ in 0..2 + next(3) {
+                    let k = next(n as u64) as usize;
+                    if terms.iter().any(|&(w, _)| w == vars[k]) {
+                        continue;
+                    }
+                    let a = match next(4) {
+                        0 => -1.0,
+                        1 => 2.0,
+                        _ => 1.0,
+                    };
+                    terms.push((vars[k], a));
+                }
+                let rhs = next(3) as f64;
+                let (lo, hi) = match next(3) {
+                    0 => (f64::NEG_INFINITY, rhs),
+                    1 => (rhs - 1.0, f64::INFINITY),
+                    _ => (rhs, rhs + 1.0),
+                };
+                b.add_constraint(format!("r{r}"), &terms, lo, hi);
+                rows.push((
+                    terms
+                        .iter()
+                        .map(|&(v, a)| (vars.iter().position(|&w| w == v).unwrap(), a))
+                        .collect(),
+                    lo,
+                    hi,
+                ));
+            }
+            let mut lp = b.build().unwrap();
+            lp.col_type = types;
+            // Every integer point of the box that satisfies every row.
+            let mut points = Vec::new();
+            let mut x = vec![0.0; n];
+            loop {
+                if rows.iter().all(|(t, lo, hi)| {
+                    let act: f64 = t.iter().map(|&(k, a)| a * x[k]).sum();
+                    act >= *lo - 1e-9 && act <= *hi + 1e-9
+                }) {
+                    points.push(x.clone());
+                }
+                let mut k = 0;
+                while k < n {
+                    x[k] += 1.0;
+                    if x[k] <= lp.col_upper[k] {
+                        break;
+                    }
+                    x[k] = 0.0;
+                    k += 1;
+                }
+                if k == n {
+                    break;
+                }
+            }
+            let mut report = ProbeReport::OFF;
+            let mut conflicts = Vec::new();
+            let mut implied = Implications::default();
+            let got = probe_recording_parallel_until(
+                &lp,
+                TOL,
+                &ProbeBudget::default(),
+                &mut report,
+                &|| false,
+                Some(&mut conflicts),
+                Some(&mut implied),
+                3,
+            );
+            let Ok(got) = got else {
+                assert!(
+                    points.is_empty(),
+                    "case {case}: called infeasible with {points:?}"
+                );
+                continue;
+            };
+            if let Some(m) = &got {
+                established += 1;
+                for p in &points {
+                    for k in 0..n {
+                        assert!(
+                            p[k] >= m.col_lower[k] - 1e-9 && p[k] <= m.col_upper[k] + 1e-9,
+                            "case {case}: {p:?} outside column {k}'s box"
+                        );
+                    }
+                }
+            }
+            let literal = |p: &[f64], lit: u32| {
+                let v = p[(lit / 2) as usize];
+                if lit.is_multiple_of(2) {
+                    v == 1.0
+                } else {
+                    v == 0.0
+                }
+            };
+            for p in &points {
+                for &(a, c) in &conflicts {
+                    assert!(
+                        !(literal(p, a) && literal(p, c)),
+                        "case {case}: {p:?} has both literals {a}, {c}"
+                    );
+                }
+                for (j, down, up) in implied.iter() {
+                    let side = if p[j] == 0.0 { down } else { up };
+                    for &(k, l, h) in side {
+                        let v = p[k as usize];
+                        assert!(
+                            v >= l - 1e-9 && v <= h + 1e-9,
+                            "case {case}: {p:?} breaks x{j} = {} ⇒ x{k} in [{l}, {h}]",
+                            p[j]
+                        );
+                    }
+                }
+                for &(j, k, negated) in implied.equivalences() {
+                    let want = if negated {
+                        1.0 - p[j as usize]
+                    } else {
+                        p[j as usize]
+                    };
+                    assert_eq!(p[k as usize], want, "case {case}: {p:?} breaks x{k} = x{j}");
+                }
+            }
+        }
+        assert!(
+            established > 20,
+            "only {established} cases established a bound"
+        );
+    }
+
     #[test]
     fn exact_activities_change_nothing_probing_derives() {
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
@@ -1313,7 +1659,17 @@ mod tests {
             lp.col_type = types;
             let budget = ProbeBudget::default();
             let (mut with, mut without) = (ProbeReport::OFF, ProbeReport::OFF);
-            let a = probe_with(&lp, TOL, &budget, &mut with, true, &|| false, None, None);
+            let a = probe_with(
+                &lp,
+                TOL,
+                &budget,
+                &mut with,
+                true,
+                &|| false,
+                None,
+                None,
+                WHOLE,
+            );
             let b = probe_with(
                 &lp,
                 TOL,
@@ -1323,6 +1679,7 @@ mod tests {
                 &|| false,
                 None,
                 None,
+                WHOLE,
             );
             match (&a, &b) {
                 (Ok(Some(x)), Ok(Some(y))) => {

@@ -1501,7 +1501,14 @@ fn race_on<Br: Brancher, R: Reporter>(
             let mut implied = Implications::default();
             let mut found = Vec::new();
             let mut round = ProbeReport::OFF;
-            let probed_model = probing::probe_recording_until(
+            // The rounds run before any racer starts, so every thread of the search's budget is
+            // free to probe a share of the binaries ([`Options::implied_parallel`]).
+            let threads = if rounds_on && opts.implied_parallel {
+                opts.racers.max(1)
+            } else {
+                1
+            };
+            let probed_model = probing::probe_recording_parallel_until(
                 current.as_ref().unwrap_or(lp),
                 tol,
                 &budget,
@@ -1509,6 +1516,7 @@ fn race_on<Br: Brancher, R: Reporter>(
                 &stop,
                 want_conflicts.then_some(&mut found),
                 rounds_on.then_some(&mut implied),
+                threads,
             );
             conflicts.extend(found);
             merge_probe_reports(&mut probe, &round);

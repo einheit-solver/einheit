@@ -3112,6 +3112,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "Probe the binaries of the implied-strengthening rounds on every thread of the \
+               search's budget, each thread a share, before the racers start.",
+        default: Some(|o| on_off(o.implied_parallel)),
+        key: Some("mip.probing.parallel"),
+        fields: &[field!(implied_parallel)],
+        apply: |p, v| {
+            p.opts.implied_parallel = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--symmetry-orbitopes",
         value: ON_OFF,
         group: Group::Presolve,

@@ -1042,6 +1042,14 @@ pub struct Options {
     /// substituted equivalences out does not restart again. Default **`Lift`** (ADR 0280,
     /// probing's lift rounds with ten passes a probe side are on by default).
     pub implied_strengthening: ImpliedStrengthening,
+    /// The probing of [`implied_strengthening`](Self::implied_strengthening)'s rounds runs on every
+    /// thread of the search's budget ([`racers`](Self::racers)): each thread probes a share of the
+    /// binaries from the round's bounds, and their bounds, conflicts and implications are joined
+    /// ([`probing::probe_recording_parallel_until`]). The rounds run before any racer starts, so
+    /// those threads are otherwise idle. A thread sees only its own probes' fixings, so a round
+    /// may establish less than the serial pass, and the rounds repeat until one finds nothing.
+    /// Default **on** (ADR 0295, the probing rounds probe on every thread).
+    pub implied_parallel: bool,
     /// After presolve, set every binary that a dual argument lets follow a switch equal to it
     /// ([`dual_agg`]): a binary whose one up-lock is a row `Σ a x − a_z z ≤ 0` that `z = 0` closes
     /// and `z = 1` can never bind, and whose cost never rewards it at 0. The equations are
@@ -1518,6 +1526,7 @@ impl Default for Options {
             implied_integers: true,
             coefficient_strengthening: true,
             implied_strengthening: ImpliedStrengthening::Lift,
+            implied_parallel: true,
             dual_aggregation: true,
             heuristic_queue_one_racer: true,
             heuristic_queue_capacity: 64,
@@ -1698,6 +1707,7 @@ impl std::fmt::Debug for Options {
             .field("implied_integers", &self.implied_integers)
             .field("coefficient_strengthening", &self.coefficient_strengthening)
             .field("implied_strengthening", &self.implied_strengthening)
+            .field("implied_parallel", &self.implied_parallel)
             .field("dual_aggregation", &self.dual_aggregation)
             .field("heuristic_queue_one_racer", &self.heuristic_queue_one_racer)
             .field("heuristic_queue_capacity", &self.heuristic_queue_capacity)
