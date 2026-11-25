@@ -606,6 +606,13 @@ pub struct Options {
     /// [`root_cut_age`](Self::root_cut_age), the search paths, or indicator sides. Default
     /// **on** (ADR 0291, the tree starts before the closed-root loop).
     pub root_tree_early: bool,
+    /// A root cut loop separates einheit's own families side by side, each on a thread of its
+    /// own among the threads waiting for work as the loop starts, and takes their candidates in
+    /// the order it takes them in turn, so a round's cuts are the same unless a family stops at
+    /// the round's deadline, which side by side it reaches later. Applies to the root's cut
+    /// loops and the closed-root phase; separation below the root stays in turn. Default **on**
+    /// (ADR 0296, the root's cut families separate side by side).
+    pub root_cut_parallel: bool,
     /// With more than one racer, the tree starts before the root's heuristics run: the lead
     /// hands the root's children to the other racers, then runs fix-and-propagate from the root's
     /// point, the inline plugin heuristics and the closed-root phase while they search. The
@@ -1456,6 +1463,7 @@ impl Default for Options {
             node_cut_age: 4000,
             root_cut_age: 0,
             root_tree_early: true,
+            root_cut_parallel: true,
             root_heuristics_beside_tree: false,
             root_cut_path_age: 0,
             node_cut_backoff: true,
@@ -1642,6 +1650,7 @@ impl std::fmt::Debug for Options {
             .field("node_cut_age", &self.node_cut_age)
             .field("root_cut_age", &self.root_cut_age)
             .field("root_tree_early", &self.root_tree_early)
+            .field("root_cut_parallel", &self.root_cut_parallel)
             .field(
                 "root_heuristics_beside_tree",
                 &self.root_heuristics_beside_tree,

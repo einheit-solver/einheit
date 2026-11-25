@@ -2622,6 +2622,9 @@ struct SearchSeparation<'p> {
     /// The reporter's view of the loop, handed each round's raised bound (`None` with a silent
     /// reporter): the progress table follows the root while it runs, not only once it ends.
     progress: Option<&'p mut dyn FnMut(f64)>,
+    /// Threads beside the caller that einheit's own families may separate on, side by side
+    /// ([`Options::root_cut_parallel`]); `0` separates them in turn.
+    parallel: usize,
 }
 
 impl Separation for SearchSeparation<'_> {
@@ -2629,8 +2632,21 @@ impl Separation for SearchSeparation<'_> {
         if let Some(progress) = self.progress.as_mut() {
             progress(round.objective);
         }
+        // einheit's own families come first; side by side they give the candidates they give in
+        // turn, in the same order.
+        let own = self
+            .separators
+            .iter()
+            .take_while(|(_, family)| !matches!(family, Family::Plugin(_)))
+            .count();
+        let mut rest = &self.separators[..];
+        if self.parallel > 0 && own >= 2 {
+            let mine: Vec<Family> = rest[..own].iter().map(|&(_, family)| family).collect();
+            round.separate_parallel(&mine, self.parallel, out, families);
+            rest = &rest[own..];
+        }
         let (model, x) = (round.model, round.x);
-        for (sep, family) in &self.separators {
+        for (sep, family) in rest {
             let start = out.len();
             let mut points = Vec::new();
             let mut call = Call {
@@ -4992,6 +5008,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
     }
 
+    /// Threads beside this one that a root cut loop's own families may separate on
+    /// ([`Options::root_cut_parallel`]): the threads waiting for work as the loop starts, which
+    /// at a root are the racers the tree has not reached yet. `0` with the setting off.
+    fn separation_threads(&self) -> usize {
+        if self.opts.root_cut_parallel {
+            self.shared.workers().idle
+        } else {
+            0
+        }
+    }
+
     /// Whether the heuristics queue runs ([`Options::heuristic_queue`]): a worker beside the racers.
     fn queues_heuristics(&self) -> bool {
         self.shared.heuristic_queue()
@@ -6185,6 +6212,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.remaining(),
             self.shared.nodes(),
         );
+        let separation_threads = self.separation_threads();
         // The reporter follows the loop at its own cadence: each round's raised bound beside the
         // shared incumbent, so a long root shows its progress (compiled out when silent).
         let (shared, dir, rep) = (self.shared, self.dir, &mut *self.rep);
@@ -6206,6 +6234,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             refused: Vec::new(),
             failed: Vec::new(),
             progress: R::ACTIVE.then_some(&mut follow as &mut dyn FnMut(f64)),
+            parallel: separation_threads,
         };
         let run = cuts::root::root_cut_loop_with(
             model,
@@ -6362,6 +6391,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             refused: Vec::new(),
             failed: Vec::new(),
             progress: None,
+            parallel: self.separation_threads(),
         };
         // With the ladder ([`Options::closed_root_ladder`]) the loop runs 1, 2, 4, ... rounds at a
         // time, each stretch resuming from the last one's relaxation and point, and RENS runs after
@@ -9050,6 +9080,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             refused: Vec::new(),
             failed: Vec::new(),
             progress: None,
+            parallel: 0,
         };
         let deadline = self
             .remaining()

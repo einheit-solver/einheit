@@ -1381,6 +1381,20 @@ pub static FLAGS: &[Flag] = &[
     Flag {
         name: "",
         value: ON_OFF,
+        group: Group::Cuts,
+        help: "Separate einheit's own cut families side by side at the root, each on a thread \
+               that waits for work.",
+        default: Some(|o| on_off(o.root_cut_parallel)),
+        key: Some("mip.cuts.root.parallel"),
+        fields: &[field!(root_cut_parallel)],
+        apply: |p, v| {
+            p.opts.root_cut_parallel = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
         group: Group::Heuristics,
         help: "Start the tree before the root's heuristics run: the other racers search while \
                the lead runs fix-and-propagate and the closed-root phase from the root's point.",

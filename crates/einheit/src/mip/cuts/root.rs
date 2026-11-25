@@ -893,23 +893,129 @@ pub(crate) struct Round<'a> {
     pub(crate) objective: f64,
 }
 
+/// What every family but c-MIR reads of a [`Round`]: everything except the model's mutable rows,
+/// so several families can read it at once.
+#[derive(Clone, Copy)]
+struct Reading<'r> {
+    lp: &'r Model,
+    model: &'r Model,
+    x: &'r [f64],
+    basis: &'r [BasisStatus],
+    params: &'r RootCutParams<'r>,
+    deadline: Option<Instant>,
+    index: u32,
+    run_on: bool,
+}
+
 impl Round<'_> {
     /// Separate the family `family` of einheit's own at the round's point, adding its candidates
     /// to `out`. A family without its input (indicators, a clique table) adds nothing.
     pub(crate) fn separate(&mut self, family: Family, out: &mut Vec<Cut>) {
         let p = self.params;
-        let (min_efficacy, max_per_round) = (p.manager.min_efficacy, p.manager.max_per_round);
-        match family {
+        if family == Family::Cmir {
             // The three exact derivations run the manager's selection on their screened
             // estimates first, and derive only its survivors.
-            Family::Cmir => out.extend(separate_cmir(
+            out.extend(separate_cmir(
                 self.rows, self.lp, self.x, &p.mir, &p.manager,
-            )),
+            ));
+            return;
+        }
+        let relax_rows: &RowView = match self.relax_rows {
+            Some(rows) => rows,
+            None => self.rows,
+        };
+        self.reading().separate(family, relax_rows, out);
+    }
+
+    fn reading(&self) -> Reading<'_> {
+        Reading {
+            lp: self.lp,
+            model: self.model,
+            x: self.x,
+            basis: self.basis,
+            params: self.params,
+            deadline: self.deadline,
+            index: self.index,
+            run_on: self.run_on,
+        }
+    }
+
+    /// Separate `families` of einheit's own side by side, on up to `threads` scoped threads beside
+    /// the calling one: c-MIR on the calling thread (its scratch is the model's rows), each other
+    /// family on a thread of its own while threads are left, the rest after c-MIR on the calling
+    /// thread. Each family's candidates are appended to `out` in the order of `families`, its
+    /// family to `kinds`, so the round sees what [`Round::separate`] in that order gives.
+    pub(crate) fn separate_parallel(
+        &mut self,
+        families: &[Family],
+        threads: usize,
+        out: &mut Vec<Cut>,
+        kinds: &mut Vec<Family>,
+    ) {
+        // Before a round kept a cut the relaxation's rows are the model's, which c-MIR's scratch
+        // holds: the families that read them read a copy.
+        let copy;
+        let relax_rows: &RowView = match self.relax_rows {
+            Some(rows) => rows,
+            None => {
+                copy = RowView::new(self.lp);
+                &copy
+            }
+        };
+        let reading = Reading {
+            lp: self.lp,
+            model: self.model,
+            x: self.x,
+            basis: self.basis,
+            params: self.params,
+            deadline: self.deadline,
+            index: self.index,
+            run_on: self.run_on,
+        };
+        let rows: &mut RowView = self.rows;
+        let mut parts: Vec<Vec<Cut>> = families.iter().map(|_| Vec::new()).collect();
+        std::thread::scope(|scope| {
+            let mut spawned = 0;
+            let mut cmir = None;
+            let mut later = Vec::new();
+            for (&family, part) in families.iter().zip(parts.iter_mut()) {
+                if family == Family::Cmir {
+                    cmir = Some(part);
+                } else if spawned < threads {
+                    spawned += 1;
+                    scope.spawn(move || reading.separate(family, relax_rows, part));
+                } else {
+                    later.push((family, part));
+                }
+            }
+            if let Some(part) = cmir {
+                let p = reading.params;
+                part.extend(separate_cmir(
+                    rows, reading.lp, reading.x, &p.mir, &p.manager,
+                ));
+            }
+            for (family, part) in later {
+                reading.separate(family, relax_rows, part);
+            }
+        });
+        for (&family, part) in families.iter().zip(parts) {
+            out.extend(part);
+            kinds.resize(out.len(), family);
+        }
+    }
+}
+
+impl Reading<'_> {
+    /// [`Round::separate`] for every family but c-MIR, over the relaxation's rows `relax_rows`.
+    fn separate(&self, family: Family, relax_rows: &RowView, out: &mut Vec<Cut>) {
+        let p = self.params;
+        let (min_efficacy, max_per_round) = (p.manager.min_efficacy, p.manager.max_per_round);
+        match family {
+            Family::Cmir => unreachable!("c-MIR separates on the round's own rows"),
             Family::Aggregated => {
                 // Aggregation combines the current relaxation's rows, the loop's kept cuts among
                 // them, as GMI's tableau does: a kept cut is a valid row like any other, and a
                 // combination through it reaches cuts no combination of the model's rows gives.
-                let relax_rows = self.relax_rows.unwrap_or(self.rows);
                 let agg = Aggregator::new(self.model, relax_rows);
                 out.extend(separate_aggregated(
                     self.model,
@@ -924,7 +1030,7 @@ impl Round<'_> {
             }
             Family::Gmi if self.index < p.gmi_rounds && !self.run_on => out.extend(separate_gmi(
                 self.model,
-                self.relax_rows.unwrap_or(self.rows),
+                relax_rows,
                 self.x,
                 self.basis,
                 &p.mir,
@@ -960,7 +1066,7 @@ impl Round<'_> {
             // coefficients, a clique cut above all, is a row a combination may use.
             Family::ZeroHalf => out.extend(separate_zero_half(
                 self.model,
-                self.relax_rows.unwrap_or(self.rows),
+                relax_rows,
                 self.x,
                 min_efficacy,
                 max_per_round,
@@ -1418,6 +1524,126 @@ mod tests {
     use super::*;
     use crate::lp::{Driver, Options as LpOptions, PresolveMode, VarType, solve as lp_solve};
     use crate::model::ModelBuilder;
+
+    /// Separates every family the round's parameters turn on side by side, on `threads` threads.
+    struct SideBySide(usize);
+
+    impl Separation for SideBySide {
+        fn separate(
+            &mut self,
+            round: &mut Round<'_>,
+            out: &mut Vec<Cut>,
+            families: &mut Vec<Family>,
+        ) {
+            let mine: Vec<Family> = round.params.families().collect();
+            round.separate_parallel(&mine, self.0, out, families);
+        }
+    }
+
+    /// Random pure-integer packing and covering models with general integers among binaries:
+    /// fractional roots that c-MIR, aggregation, GMI, clique and zero-half cuts all reach.
+    fn random_integer_model(seed: u64) -> Model {
+        let mut state = seed | 1;
+        let mut next = move |k: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % k
+        };
+        let n = 12 + next(10) as usize;
+        let mut b = ModelBuilder::new();
+        b.sense(Sense::Maximize);
+        let mut types = Vec::with_capacity(n);
+        let vars: Vec<_> = (0..n)
+            .map(|j| {
+                let general = next(3) == 0;
+                types.push(if general {
+                    VarType::Integer
+                } else {
+                    VarType::Binary
+                });
+                let hi = if general { 3.0 } else { 1.0 };
+                b.add_var(format!("x{j}"), 1.0 + next(9) as f64, 0.0, hi)
+            })
+            .collect();
+        for r in 0..4 + next(5) {
+            let mut terms = Vec::new();
+            for &v in &vars {
+                if next(3) == 0 {
+                    terms.push((v, 1.0 + next(7) as f64));
+                }
+            }
+            if terms.len() < 2 {
+                continue;
+            }
+            let total: f64 = terms.iter().map(|t| t.1).sum();
+            b.add_constraint(
+                format!("r{r}"),
+                &terms,
+                f64::NEG_INFINITY,
+                (total / 2.0).floor(),
+            );
+        }
+        // Pairs of binaries that exclude each other, for the clique table.
+        for r in 0..3 {
+            let (i, k) = (next(n as u64) as usize, next(n as u64) as usize);
+            if i != k {
+                b.add_constraint(
+                    format!("p{r}"),
+                    &[(vars[i], 1.0), (vars[k], 1.0)],
+                    f64::NEG_INFINITY,
+                    1.0,
+                );
+            }
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = types;
+        lp
+    }
+
+    /// Phase 3 of ADR 0288 (the root is a task pool, and the tree is the race): the families
+    /// separated side by side give the loop the cuts they give in turn. Over random integer
+    /// models with every family on and no deadline, the pool, its families and the bound are the
+    /// same whether the families separate in turn or on three threads, and some models keep cuts.
+    #[test]
+    fn families_separated_side_by_side_give_the_same_cuts() {
+        let mut kept = 0;
+        for seed in 1..=40u64 {
+            let lp = random_integer_model(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let root = lp_solve(&lp, &lp_opts());
+            if root.status != LpStatus::Optimal {
+                continue;
+            }
+            let table = CliqueTable::with_conflicts(&lp, true, &[]);
+            let params = RootCutParams {
+                aggregation: true,
+                zero_half: true,
+                cliques: Some(&table),
+                ..RootCutParams::default()
+            };
+            let in_turn =
+                root_cut_loop_with(&lp, &root, &lp_opts(), &params, None, 0.0, &mut Inline);
+            let side = root_cut_loop_with(
+                &lp,
+                &root,
+                &lp_opts(),
+                &params,
+                None,
+                0.0,
+                &mut SideBySide(3),
+            );
+            assert_eq!(in_turn.pool.cuts(), side.pool.cuts(), "model {seed}");
+            assert_eq!(in_turn.pool_families, side.pool_families, "model {seed}");
+            assert_eq!(in_turn.rounds, side.rounds, "model {seed}");
+            assert_eq!(
+                in_turn.bound_after.to_bits(),
+                side.bound_after.to_bits(),
+                "model {seed}"
+            );
+            kept += usize::from(!in_turn.pool.cuts().is_empty());
+        }
+        assert!(kept >= 10, "only {kept} models kept cuts");
+    }
 
     /// The stall test on its own: a round that gained is never stalled; without the
     /// fractionality clause a round that did not gain always is; with it, a round whose point
