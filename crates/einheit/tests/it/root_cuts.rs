@@ -1554,6 +1554,9 @@ fn node_cuts_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
         // sub-MIP after most nodes, and each sub-search separates at its own nodes under
         // `node_cut_every`, which multiplies the one-racer run's work past the test's budget.
         heuristic_queue_one_racer: false,
+        // It counts the node cuts' rows; conflict rows join the same live rows by their own age
+        // (ADR 0303, conflict rows enter the node LP by default).
+        conflict_resolve: false,
         ..mip::Options::default()
     };
     let mut models: Vec<Model> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
@@ -1613,6 +1616,9 @@ fn root_pool_rows_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
         root_cut_age: age,
         // The test compares optima and counts rows; the lone racer's sub-MIPs are not its subject.
         heuristic_queue_one_racer: false,
+        // It counts the rows the root pool and separation add; conflict rows join the same live
+        // rows by their own age (ADR 0303, conflict rows enter the node LP by default).
+        conflict_resolve: false,
         ..mip::Options::default()
     };
     let mut models: Vec<Model> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
@@ -1740,6 +1746,8 @@ fn a_root_pool_handed_over_with_no_row_leaving_searches_as_the_carry() {
         heuristic_queue_one_racer: false,
         // Rows separated below the root leave by their own age and would change the tree.
         node_cut_every: 0,
+        // So do conflict rows (ADR 0303, conflict rows enter the node LP by default).
+        conflict_resolve: false,
         ..mip::Options::default()
     };
     let mut models: Vec<Model> = (1..=4).map(|s| correlated_knapsack(24, 2, s)).collect();

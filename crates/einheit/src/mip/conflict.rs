@@ -108,6 +108,14 @@ pub struct ConflictReport {
     pub learned_clauses: u64,
     /// Resolutions that gave no clause: too long, or over a column that is not binary.
     pub refused_clauses: u64,
+    /// Dual proofs resolved along the node's path ([`Explainer::resolve_path`]).
+    pub resolved: u64,
+    /// Reasons of binaries reduced by c-MIR before they were resolved.
+    pub reduced: u64,
+    /// Propagation conflicts resolved through the node's path ([`Explainer::resolve_path`]).
+    pub resolved_propagation: u64,
+    /// Resolvents added to the relaxation as live rows.
+    pub cuts: u64,
 }
 
 impl ConflictReport {
@@ -121,6 +129,10 @@ impl ConflictReport {
         self.dropped += other.dropped;
         self.learned_clauses += other.learned_clauses;
         self.refused_clauses += other.refused_clauses;
+        self.resolved += other.resolved;
+        self.reduced += other.reduced;
+        self.resolved_propagation += other.resolved_propagation;
+        self.cuts += other.cuts;
     }
 }
 
@@ -550,6 +562,12 @@ impl ConflictKind {
         (&self.cols[s..e], &self.vals[s..e], self.rhs_of(r))
     }
 
+    /// Whether row `r` reads the cutoff: a cutoff proof, valid only below the incumbent.
+    #[must_use]
+    pub fn reads_cutoff(&self, r: usize) -> bool {
+        self.cutoff_weight[r] > 0.0
+    }
+
     fn rhs_of(&self, r: usize) -> f64 {
         if self.cutoff_weight[r] > 0.0 {
             self.rhs[r] + self.cutoff_weight[r] * self.cutoff
@@ -724,7 +742,34 @@ pub struct Explainer {
     leaves: Vec<(u32, bool, f64)>,
     leaf_lo: Vec<bool>,
     leaf_hi: Vec<bool>,
+    /// The resolvent of [`resolve_path`](Self::resolve_path), dense over the columns,
+    /// and the columns it holds.
+    dense: Vec<f64>,
+    held: Vec<u32>,
+    in_row: Vec<bool>,
+    /// For [`resolve_path`](Self::resolve_path): each column's position of the last path delta
+    /// that tightened its lower and upper bound (`u32::MAX`: none), and the columns set.
+    pos_lo: Vec<u32>,
+    pos_hi: Vec<u32>,
+    pos_set: Vec<u32>,
+    /// The `(column, side)` bounds that stay in the resolvent (a decision, or a bound no row
+    /// explains), and the columns marked.
+    kept_lo: Vec<bool>,
+    kept_hi: Vec<bool>,
+    kept_set: Vec<u32>,
+    /// The bounds the resolvent needs: time, level, column, side, and the move behind it.
+    needed: Vec<(usize, usize, usize, bool, u32)>,
+    /// The reason being resolved, as `(column, ρ)` of `Σ ρ·x ≤ σ`.
+    reason: Vec<(usize, f64)>,
+    /// The c-MIR reduction's scratch ([`Reducer`]).
+    reducer: Reducer,
+    /// Reasons reduced by c-MIR before they were resolved.
+    pub reductions: u64,
 }
+
+/// The most resolution steps [`Explainer::resolve_path`] takes on one proof. Provisional,
+/// not fitted: a bound on the work of one analysis.
+pub const RESOLVE_STEPS: usize = 256;
 
 /// The most moves and row entries one resolution reads before it gives up. Provisional, not
 /// fitted: a bound on the work of one analysis.
@@ -768,6 +813,317 @@ impl Explainer {
             }
         }
         result
+    }
+
+    /// The proof `p` resolved along the node's whole path by generalized resolution (Mexi,
+    /// Serrano, Berthold, Gleixner & Nordström 2025, Algorithms 1 and 3). Each bound the row
+    /// reads at its minimum activity gets a time and a decision level: a move of this node's
+    /// propagation comes after every bound the node loaded, and a loaded bound takes the place of
+    /// the delta of `path` (the node's root-to-node bound trail) that set it, its level the number
+    /// of branchings (`branchings`, ascending positions in `path`) at or before it. The bound
+    /// resolved next is the newest continuous one while any is left, then the newest. It is
+    /// resolved with the row behind it: the model row or learned row (`learned`) a move logged,
+    /// or for a loaded bound, a model row that implies it from the box's other bounds. A binary's
+    /// reason is first reduced by c-MIR so that it sets the binary without rounding. A
+    /// branching, or a bound no row explains, stays. Once no continuous bound is
+    /// needed, the loop ends when at most one bound at the newest level remains, so the row
+    /// asserts there. Every step adds a row every point keeps (every point better than the
+    /// incumbent, once a cutoff row enters), so the result holds at every node; it is kept only
+    /// when it still proves the box empty. `None` otherwise.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_path(
+        &mut self,
+        nb: &NodeBox,
+        model: ModelRows<'_>,
+        p: &Proof,
+        cutoff: f64,
+        tol: Tolerances,
+        path: &[(usize, f64, f64)],
+        branchings: &[u32],
+        learned: Option<&ConflictKind>,
+    ) -> Option<Proof> {
+        let n = nb.lower().len();
+        if path.iter().any(|&(j, _, _)| j >= n) {
+            return None;
+        }
+        // Whether a learned cutoff row entered the resolvent: it then holds only below the
+        // incumbent, as a cutoff proof does.
+        let mut reads_cutoff = p.from_cutoff();
+        let m = model.lp.num_rows();
+        self.pos_lo.resize(n, u32::MAX);
+        self.pos_hi.resize(n, u32::MAX);
+        self.kept_lo.resize(n, false);
+        self.kept_hi.resize(n, false);
+        self.dense.resize(n, 0.0);
+        self.in_row.resize(n, false);
+        self.held.clear();
+        for (at, &(j, l, h)) in path.iter().enumerate() {
+            let (glo, ghi) = nb.global(j);
+            let at = u32::try_from(at).expect("path outgrew u32");
+            if l > glo {
+                if self.pos_lo[j] == u32::MAX && self.pos_hi[j] == u32::MAX {
+                    self.pos_set.push(j as u32);
+                }
+                self.pos_lo[j] = at;
+            }
+            if h < ghi {
+                if self.pos_lo[j] == u32::MAX && self.pos_hi[j] == u32::MAX {
+                    self.pos_set.push(j as u32);
+                }
+                self.pos_hi[j] = at;
+            }
+        }
+        let level_of = |at: usize| branchings.partition_point(|&b| (b as usize) <= at);
+        let is_branching = |at: usize| branchings.binary_search(&(at as u32)).is_ok();
+        let deepest = branchings.len();
+        let mut rhs = Compensated::default();
+        rhs.add(p.rhs);
+        for (&j, &g) in p.cols.iter().zip(&p.vals) {
+            let ju = j as usize;
+            self.dense[ju] += g;
+            if !self.in_row[ju] {
+                self.in_row[ju] = true;
+                self.held.push(j);
+            }
+        }
+        let moves = nb.moves();
+        let base = path.len();
+        let (lo, hi) = (nb.lower(), nb.upper());
+        let mut steps = 0usize;
+        let mut work = 0usize;
+        loop {
+            if steps >= RESOLVE_STEPS || work > RESOLVE_WORK {
+                break;
+            }
+            self.needed.clear();
+            for &j in &self.held {
+                let ju = j as usize;
+                let g = self.dense[ju];
+                if g == 0.0 {
+                    continue;
+                }
+                let upper = g < 0.0;
+                let (glo, ghi) = nb.global(ju);
+                let here = if upper { hi[ju] } else { lo[ju] };
+                if here == if upper { ghi } else { glo } {
+                    continue;
+                }
+                let mv = nb.last_move(ju, upper);
+                let (time, level) = if mv != NO_MOVE {
+                    (base + mv as usize, deepest)
+                } else {
+                    let at = if upper {
+                        self.pos_hi[ju]
+                    } else {
+                        self.pos_lo[ju]
+                    };
+                    if at == u32::MAX {
+                        continue;
+                    }
+                    (at as usize, level_of(at as usize))
+                };
+                self.needed.push((time, level, ju, upper, mv));
+            }
+            work += self.held.len();
+            let top_level = self.needed.iter().map(|e| e.1).max().unwrap_or(0);
+            let mut at_deepest = 0usize;
+            let mut newest: Option<(usize, usize, usize, bool, u32)> = None;
+            let mut newest_cont: Option<(usize, usize, usize, bool, u32)> = None;
+            for &e in &self.needed {
+                if e.1 == top_level {
+                    at_deepest += 1;
+                }
+                let kept = if e.3 {
+                    self.kept_hi[e.2]
+                } else {
+                    self.kept_lo[e.2]
+                };
+                if kept {
+                    continue;
+                }
+                if newest.is_none_or(|b| e.0 > b.0) {
+                    newest = Some(e);
+                }
+                if !nb.is_integer(e.2) && newest_cont.is_none_or(|b| e.0 > b.0) {
+                    newest_cont = Some(e);
+                }
+            }
+            // Continuous bounds are resolved first, newest first, and the stop waits until none
+            // is left (Algorithm 3).
+            let cont_first = newest_cont.is_some();
+            if steps > 0 && at_deepest <= 1 && !cont_first {
+                break;
+            }
+            let Some((time, level, k, upper, mv)) = newest_cont.or(newest) else {
+                break;
+            };
+            if level < top_level && steps > 0 && !cont_first {
+                // Everything at the newest level is kept: asserting is out of reach.
+                break;
+            }
+            // The reason as `Σ ρ·x ≤ σ`, read on the side that sets the bound.
+            let reason_row: Option<usize> = if mv != NO_MOVE {
+                let r = moves[mv as usize].reason;
+                (r != NO_REASON && r & LEARNED_REASON == 0 && (r as usize) < m)
+                    .then_some(r as usize)
+            } else if time < base && !is_branching(time) {
+                implying_row(nb, model, k, upper, tol)
+            } else {
+                None
+            };
+            let side = if let Some(r) = reason_row {
+                oriented_row(model, r, k, upper, &mut self.reason)
+            } else {
+                // A learned row behind the bound: a conflict this racer holds.
+                let lr = (mv != NO_MOVE)
+                    .then(|| moves[mv as usize].reason)
+                    .filter(|&r| r != NO_REASON && r & LEARNED_REASON != 0)
+                    .map(|r| (r & !LEARNED_REASON) as usize);
+                match (learned, lr) {
+                    (Some(kind), Some(lr)) if lr < kind.len() => {
+                        let (c, v, side) = kind.row(lr);
+                        self.reason.clear();
+                        self.reason
+                            .extend(c.iter().zip(v).map(|(&j, &x)| (j as usize, x)));
+                        reads_cutoff |= kind.reads_cutoff(lr);
+                        side
+                    }
+                    _ => f64::NAN,
+                }
+            };
+            let rk = self
+                .reason
+                .iter()
+                .find(|&&(j, _)| j == k)
+                .map_or(0.0, |&(_, v)| v);
+            if !side.is_finite() || rk == 0.0 || (rk > 0.0) != upper {
+                self.keep(k, upper);
+                continue;
+            }
+            work += self.reason.len();
+            // A binary's reason, reduced so it sets the binary without rounding.
+            let mut side = side;
+            if nb.is_integer(k) && nb.global(k) == (0.0, 1.0) {
+                let explain = |c: usize, up: bool| -> Option<usize> {
+                    let mv = nb.last_move(c, up);
+                    if mv != NO_MOVE {
+                        let rr = moves[mv as usize].reason;
+                        return (rr != NO_REASON && rr & LEARNED_REASON == 0 && (rr as usize) < m)
+                            .then_some(rr as usize);
+                    }
+                    implying_row(nb, model, c, up, tol)
+                };
+                if let Some(s) = self
+                    .reducer
+                    .reduce(nb, model, &mut self.reason, side, k, &explain)
+                {
+                    self.reductions += 1;
+                    side = s;
+                }
+            }
+            let rk = self
+                .reason
+                .iter()
+                .find(|&&(j, _)| j == k)
+                .map_or(0.0, |&(_, v)| v);
+            let lambda = -self.dense[k] / rk;
+            if rk == 0.0 || !(lambda > 0.0 && lambda.is_finite()) || !side.is_finite() {
+                self.keep(k, upper);
+                continue;
+            }
+            steps += 1;
+            for &(ju, v) in &self.reason {
+                self.dense[ju] += lambda * v;
+                if !self.in_row[ju] {
+                    self.in_row[ju] = true;
+                    self.held
+                        .push(u32::try_from(ju).expect("column index outgrew u32"));
+                }
+            }
+            self.dense[k] = 0.0;
+            rhs.add(lambda * side);
+        }
+        for &j in &self.pos_set {
+            self.pos_lo[j as usize] = u32::MAX;
+            self.pos_hi[j as usize] = u32::MAX;
+        }
+        self.pos_set.clear();
+        for &j in &self.kept_set {
+            self.kept_lo[j as usize] = false;
+            self.kept_hi[j as usize] = false;
+        }
+        self.kept_set.clear();
+        let mut cols = Vec::new();
+        let mut vals = Vec::new();
+        let mut finite = true;
+        for &j in &self.held {
+            let ju = j as usize;
+            let g = std::mem::take(&mut self.dense[ju]);
+            self.in_row[ju] = false;
+            if g == 0.0 || !finite {
+                continue;
+            }
+            let (glo, ghi) = nb.global(ju);
+            let (global, here) = if g > 0.0 {
+                (glo, lo[ju])
+            } else {
+                (ghi, hi[ju])
+            };
+            if here == global && !nb.is_integer(ju) {
+                if global.is_finite() {
+                    rhs.add(-g * global);
+                    continue;
+                }
+                finite = false;
+                continue;
+            }
+            cols.push(j);
+            vals.push(g);
+        }
+        self.held.clear();
+        if steps == 0 || !finite || cols.is_empty() {
+            return None;
+        }
+        let max_len = ((MAX_LEN_SHARE * n as f64).ceil() as usize).max(MIN_MAX_LEN);
+        if cols.len() > max_len {
+            return None;
+        }
+        let mag = vals.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        if mag == 0.0 || !mag.is_finite() {
+            return None;
+        }
+        let rhs = rhs.value();
+        let now = rhs + p.cutoff_weight * cutoff;
+        let act = activity(nb, &cols, &vals);
+        let min = act.min();
+        let slack = tol.feas * now.abs().max(1.0) + ROUNDING_REL * (act.mag_min + now.abs());
+        if min.is_nan() || min <= now + slack {
+            return None;
+        }
+        let scale = 1.0 / mag;
+        for v in &mut vals {
+            *v *= scale;
+        }
+        Some(Proof {
+            cols,
+            vals,
+            rhs: rhs * scale,
+            cutoff_weight: p.cutoff_weight * scale,
+            class: if reads_cutoff { Class::Cutoff } else { p.class },
+        })
+    }
+
+    /// Mark column `k`'s upper (`upper`) or lower bound as staying in the resolvent.
+    fn keep(&mut self, k: usize, upper: bool) {
+        if !self.kept_lo[k] && !self.kept_hi[k] {
+            self.kept_set
+                .push(u32::try_from(k).expect("column index outgrew u32"));
+        }
+        if upper {
+            self.kept_hi[k] = true;
+        } else {
+            self.kept_lo[k] = true;
+        }
     }
 
     fn resolve(
@@ -916,6 +1272,285 @@ impl Explainer {
             cutoff_weight: 0.0,
             class: Class::Clause,
         })
+    }
+}
+
+/// Row `r` of `model` as `Σ ρ·x ≤ σ`, read on the side that bounds column `k` from above
+/// (`upper`) or below: the pairs `(column, ρ)` into `out`, and `σ` returned.
+fn oriented_row(
+    model: ModelRows<'_>,
+    r: usize,
+    k: usize,
+    upper: bool,
+    out: &mut Vec<(usize, f64)>,
+) -> f64 {
+    let (rc, rv) = model.rows.row(r);
+    let a = rc
+        .iter()
+        .position(|&j| j as usize == k)
+        .map_or(0.0, |q| rv[q]);
+    let sign = if (a > 0.0) == upper { 1.0 } else { -1.0 };
+    out.clear();
+    out.extend(rc.iter().zip(rv).map(|(&j, &v)| (j as usize, sign * v)));
+    if sign > 0.0 {
+        model.lp.row_upper[r]
+    } else {
+        -model.lp.row_lower[r]
+    }
+}
+
+/// A model row that implies column `k`'s current upper (`upper`) or lower bound in `nb` from the
+/// other columns' current bounds, rounding included for an integer column.
+fn implying_row(
+    nb: &NodeBox,
+    model: ModelRows<'_>,
+    k: usize,
+    upper: bool,
+    tol: Tolerances,
+) -> Option<usize> {
+    let lp = model.lp;
+    let (lo, hi) = (nb.lower(), nb.upper());
+    let here = if upper { hi[k] } else { lo[k] };
+    let slack = tol.feas * here.abs().max(1.0);
+    for q in lp.col_ptr[k]..lp.col_ptr[k + 1] {
+        let r = lp.row_idx[q];
+        let a = lp.val[q];
+        if a == 0.0 {
+            continue;
+        }
+        let sign = if (a > 0.0) == upper { 1.0 } else { -1.0 };
+        let side = if sign > 0.0 {
+            lp.row_upper[r]
+        } else {
+            -lp.row_lower[r]
+        };
+        if !side.is_finite() {
+            continue;
+        }
+        let (rc, rv) = model.rows.row(r);
+        let mut rest = 0.0;
+        let mut ok = true;
+        for (&c, &v) in rc.iter().zip(rv) {
+            let cu = c as usize;
+            if cu == k {
+                continue;
+            }
+            let w = sign * v;
+            let b = if w > 0.0 { lo[cu] } else { hi[cu] };
+            if !b.is_finite() {
+                ok = false;
+                break;
+            }
+            rest += w * b;
+        }
+        if !ok {
+            continue;
+        }
+        let implied = (side - rest) / (sign * a);
+        let explains = if upper {
+            implied <= here + slack || (nb.is_integer(k) && implied < here + 1.0 - tol.int)
+        } else {
+            implied >= here - slack || (nb.is_integer(k) && implied > here - 1.0 + tol.int)
+        };
+        if explains {
+            return Some(r);
+        }
+    }
+    None
+}
+
+/// The most continuous columns [`Reducer::reduce`] resolves out of one reason. Provisional, not
+/// fitted: a bound on the work of one reduction.
+const REDUCE_STEPS: usize = 64;
+
+/// The c-MIR reduction of a binary's reason (Mexi, Serrano, Berthold, Gleixner & Nordström
+/// 2025, Algorithm 3 and Proposition 2), with the scratch it reuses from call to call.
+#[derive(Debug, Default)]
+struct Reducer {
+    /// The row being reduced, dense over the columns, and the columns it holds.
+    dense: Vec<f64>,
+    in_row: Vec<bool>,
+    held: Vec<usize>,
+    /// The row a continuous column is resolved with.
+    other: Vec<(usize, f64)>,
+    /// The binaries as `(column, a, complemented)` once the row reads `Σ a·x ≥ b`.
+    terms: Vec<(usize, f64, bool)>,
+    /// The reduced row.
+    out: Vec<(usize, f64)>,
+}
+
+impl Reducer {
+    /// The reason `Σ ρ·x ≤ σ` in `row` that sets a bound of binary `k` at the box `nb`, reduced in
+    /// place so it sets that bound without rounding; the new `σ` is returned. Its continuous
+    /// columns whose bound at the box is not their model bound are resolved out with the rows
+    /// `explain` names for them; the rest go to the right-hand side at their model bound. Over
+    /// binaries only, the row is complemented so every coefficient is nonnegative and `k`'s is 1,
+    /// the binaries whose box allows 1 are complemented again, and when the right-hand side `b̃`
+    /// left is fractional the c-MIR rounding with `ψ(a) = ⌊a⌋ + min(1, f(a)/f(b̃))` gives a row
+    /// that sets `k`'s bound exactly. Every step is a valid derivation from rows every point
+    /// keeps and from model bounds, so the result is too. `None`, with `row` unchanged, when a
+    /// column cannot be resolved or is not binary.
+    fn reduce(
+        &mut self,
+        nb: &NodeBox,
+        model: ModelRows<'_>,
+        row: &mut Vec<(usize, f64)>,
+        sigma: f64,
+        k: usize,
+        explain: &dyn Fn(usize, bool) -> Option<usize>,
+    ) -> Option<f64> {
+        let n = nb.lower().len();
+        self.dense.resize(n, 0.0);
+        self.in_row.resize(n, false);
+        for &(j, v) in row.iter() {
+            self.add(j, v);
+        }
+        let out = self.derive(nb, model, sigma, k, explain);
+        if out.is_some() {
+            row.clear();
+            row.extend_from_slice(&self.out);
+        }
+        for &j in &self.held {
+            self.dense[j] = 0.0;
+            self.in_row[j] = false;
+        }
+        self.held.clear();
+        out
+    }
+
+    fn add(&mut self, j: usize, v: f64) {
+        self.dense[j] += v;
+        if !self.in_row[j] {
+            self.in_row[j] = true;
+            self.held.push(j);
+        }
+    }
+
+    fn derive(
+        &mut self,
+        nb: &NodeBox,
+        model: ModelRows<'_>,
+        mut sigma: f64,
+        k: usize,
+        explain: &dyn Fn(usize, bool) -> Option<usize>,
+    ) -> Option<f64> {
+        let (lo, hi) = (nb.lower(), nb.upper());
+        // A. Continuous columns off their model bound: resolved out with the row behind the bound.
+        for _ in 0..REDUCE_STEPS {
+            let pick = self.held.iter().find_map(|&c| {
+                let v = self.dense[c];
+                if c == k || v == 0.0 || nb.is_integer(c) {
+                    return None;
+                }
+                // `Σ ρ·x ≤ σ` reads, at its least activity, the lower bound of a positive column
+                // and the upper of a negative one.
+                let up = v < 0.0;
+                let (glo, ghi) = nb.global(c);
+                let (here, global) = if up { (hi[c], ghi) } else { (lo[c], glo) };
+                (here != global).then_some((c, up, v))
+            });
+            let Some((c, up, v)) = pick else { break };
+            let r2 = explain(c, up)?;
+            let mut other = std::mem::take(&mut self.other);
+            let s2 = oriented_row(model, r2, c, up, &mut other);
+            let rc = other
+                .iter()
+                .find(|&&(j, _)| j == c)
+                .map_or(0.0, |&(_, w)| w);
+            let lambda = -v / rc;
+            if rc == 0.0 || !(lambda > 0.0 && lambda.is_finite()) || !s2.is_finite() {
+                self.other = other;
+                return None;
+            }
+            for &(j, w) in &other {
+                self.add(j, lambda * w);
+            }
+            self.dense[c] = 0.0;
+            sigma += lambda * s2;
+            self.other = other;
+        }
+        // B. Continuous columns left go to the right-hand side at their model bound; the rest
+        // must be binaries. `Σ a·x ≥ b` with `a = −ρ`, `b = −σ`, complemented where `a < 0`.
+        self.terms.clear();
+        let mut b = 0.0;
+        for &j in &self.held {
+            let v = self.dense[j];
+            if v == 0.0 {
+                continue;
+            }
+            if nb.is_integer(j) {
+                if nb.global(j) != (0.0, 1.0) {
+                    return None;
+                }
+                let a = -v;
+                if a < 0.0 {
+                    b -= a;
+                    self.terms.push((j, -a, true));
+                } else {
+                    self.terms.push((j, a, false));
+                }
+            } else {
+                let (glo, ghi) = nb.global(j);
+                let (here, global) = if v < 0.0 { (hi[j], ghi) } else { (lo[j], glo) };
+                if here != global || !global.is_finite() {
+                    return None;
+                }
+                sigma -= v * global;
+            }
+        }
+        b += -sigma;
+        // C. `k`'s coefficient scaled to 1: in the complemented space the reason raises `x_k`
+        // (or `1 − x_k`) to 1.
+        let ak = self.terms.iter().find(|t| t.0 == k).map(|t| t.1)?;
+        if ak <= 0.0 {
+            return None;
+        }
+        for t in &mut self.terms {
+            t.1 /= ak;
+        }
+        b /= ak;
+        // P: the binaries, `k` aside, whose box lets them take 1 in the complemented space.
+        let can_one = |j: usize, flipped: bool| if flipped { lo[j] == 0.0 } else { hi[j] == 1.0 };
+        let mut b_tilde = b;
+        for &(j, a, f) in &self.terms {
+            if j != k && can_one(j, f) {
+                b_tilde -= a;
+            }
+        }
+        let frac = |v: f64| v - v.floor();
+        let fb = frac(b_tilde);
+        let mut rhs_ge = b;
+        if b_tilde > 1e-9 && b_tilde < 1.0 - 1e-9 && fb > 1e-6 {
+            let psi = |a: f64| a.floor() + (frac(a) / fb).min(1.0);
+            rhs_ge = 1.0;
+            for t in &mut self.terms {
+                let (j, a, f) = *t;
+                t.1 = if j == k {
+                    1.0
+                } else if can_one(j, f) {
+                    let c = psi(-a);
+                    rhs_ge -= c;
+                    -c
+                } else {
+                    psi(a)
+                };
+            }
+        }
+        // D. Back to the columns as they are, and to `≤` form.
+        self.out.clear();
+        let mut rhs = rhs_ge;
+        for &(j, c, f) in &self.terms {
+            let c = if f {
+                rhs -= c;
+                -c
+            } else {
+                c
+            };
+            if c != 0.0 {
+                self.out.push((j, -c));
+            }
+        }
+        rhs.is_finite().then_some(-rhs)
     }
 }
 
@@ -1287,6 +1922,224 @@ mod tests {
         assert!(clause.cols.len() <= 2, "{clause:?}");
         holds_at_every_point(&lp, &clause, 1.0, f64::INFINITY);
         let _ = &mut prop;
+    }
+
+    /// `2·x0 + x1 + x2 ≥ 1` sets `x0 = 1` once `x1 = x2 = 0`, but only by rounding `x0 ≥ ½`;
+    /// the c-MIR reduction gives `x0 + x1 + x2 ≥ 1`, which sets it exactly.
+    #[test]
+    fn a_reduced_reason_sets_its_binary_without_rounding() {
+        let mut b = ModelBuilder::new();
+        let x: Vec<_> = (0..3)
+            .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
+            .collect();
+        b.add_constraint(
+            "r",
+            &[(x[0], 2.0), (x[1], 1.0), (x[2], 1.0)],
+            1.0,
+            f64::INFINITY,
+        );
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 3];
+        let rows = crate::mip::propagate::RowView::new(&lp);
+        let nb = boxed(&lp, &[(1, 0.0, 0.0), (2, 0.0, 0.0)]);
+        let model = ModelRows {
+            rows: &rows,
+            lp: &lp,
+        };
+        // The reason for `x0`'s lower bound, `−2·x0 − x1 − x2 ≤ −1`.
+        let mut e = Vec::new();
+        let sigma = oriented_row(model, 0, 0, false, &mut e);
+        let side = Reducer::default()
+            .reduce(&nb, model, &mut e, sigma, 0, &|_, _| None)
+            .expect("all binary");
+        e.sort_by_key(|t| t.0);
+        assert_eq!(e, vec![(0, -1.0), (1, -1.0), (2, -1.0)]);
+        assert_eq!(side, -1.0);
+    }
+
+    /// Every reduced reason over random binary rows and random boxes is kept by every 0/1 point
+    /// that keeps the row it came from: the reduction derives, it never guesses.
+    #[test]
+    fn every_reduced_reason_is_kept_by_every_point_its_row_keeps() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let n = 6;
+        let mut reduced = 0;
+        for _ in 0..400 {
+            let mut b = ModelBuilder::new();
+            let x: Vec<_> = (0..n)
+                .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
+                .collect();
+            let mut terms = Vec::new();
+            for &xj in &x {
+                let a = (next() % 9) as f64 - 4.0;
+                if a != 0.0 {
+                    terms.push((xj, a + 0.25 * ((next() % 4) as f64)));
+                }
+            }
+            if terms.is_empty() {
+                continue;
+            }
+            let rhs = (next() % 7) as f64 - 3.0 + 0.5 * ((next() % 2) as f64);
+            b.add_constraint("r", &terms, rhs, f64::INFINITY);
+            let mut lp = b.build().unwrap();
+            lp.col_type = vec![VarType::Binary; n];
+            let rows = crate::mip::propagate::RowView::new(&lp);
+            let trail: Vec<(usize, f64, f64)> = (0..n)
+                .filter_map(|j| match next() % 3 {
+                    0 => Some((j, 0.0, 0.0)),
+                    1 => Some((j, 1.0, 1.0)),
+                    _ => None,
+                })
+                .collect();
+            let nb = boxed(&lp, &trail);
+            let model = ModelRows {
+                rows: &rows,
+                lp: &lp,
+            };
+            let (rc, _) = rows.row(0);
+            let mut reducer = Reducer::default();
+            for &k in rc {
+                for upper in [false, true] {
+                    let mut entries = Vec::new();
+                    let sigma = oriented_row(model, 0, k as usize, upper, &mut entries);
+                    let reason = (entries.clone(), sigma);
+                    let Some(side) =
+                        reducer.reduce(&nb, model, &mut entries, sigma, k as usize, &|_, _| None)
+                    else {
+                        assert_eq!(entries, reason.0, "a refused reduction leaves the row");
+                        continue;
+                    };
+                    let e = entries;
+                    reduced += 1;
+                    for bits in 0..(1u32 << n) {
+                        let pt: Vec<f64> = (0..n).map(|j| f64::from((bits >> j) & 1)).collect();
+                        let act: f64 = reason.0.iter().map(|&(j, v)| v * pt[j]).sum();
+                        if act > reason.1 + 1e-9 {
+                            continue;
+                        }
+                        let lhs: f64 = e.iter().map(|&(j, v)| v * pt[j]).sum();
+                        assert!(
+                            lhs <= side + 1e-9,
+                            "{reason:?} reduced to {e:?} ≤ {side} cuts off {pt:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(reduced > 100, "only {reduced} reductions ran");
+    }
+
+    /// Resolving along a path never cuts off a point: over random binary models and random
+    /// paths of fixings, every resolvent of a row the path's box breaks is kept by every feasible
+    /// 0/1 point, and still proves the box empty.
+    #[test]
+    fn every_path_resolvent_is_kept_by_every_feasible_point() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let n = 7;
+        let mut resolved = 0;
+        for _ in 0..3000 {
+            let mut b = ModelBuilder::new();
+            let x: Vec<_> = (0..n)
+                .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
+                .collect();
+            for i in 0..4 {
+                let mut terms = Vec::new();
+                for &xj in &x {
+                    if next() % 2 == 0 {
+                        let a = (next() % 7) as f64 - 3.0;
+                        if a != 0.0 {
+                            terms.push((xj, a + 0.5 * ((next() % 2) as f64)));
+                        }
+                    }
+                }
+                if terms.len() < 2 {
+                    continue;
+                }
+                let rhs = (next() % 5) as f64 - 2.0 + 0.5 * ((next() % 2) as f64);
+                b.add_constraint(format!("r{i}"), &terms, f64::NEG_INFINITY, rhs);
+            }
+            let Ok(mut lp) = b.build() else { continue };
+            if lp.num_rows() == 0 {
+                continue;
+            }
+            lp.col_type = vec![VarType::Binary; n];
+            let rows = crate::mip::propagate::RowView::new(&lp);
+            let model = ModelRows {
+                rows: &rows,
+                lp: &lp,
+            };
+            // A path of three to five fixings, each one a branching.
+            let depth = 3 + (next() % 3) as usize;
+            let mut path = Vec::new();
+            let mut used = vec![false; n];
+            while path.len() < depth {
+                let j = (next() % n as u64) as usize;
+                if used[j] {
+                    continue;
+                }
+                used[j] = true;
+                let v = (next() % 2) as f64;
+                path.push((j, v, v));
+            }
+            let branchings: Vec<u32> = (0..path.len() as u32).collect();
+            let mut prop =
+                crate::mip::propagate::Propagator::new(&lp, &rows).with_conflicts(lp.nnz());
+            prop.load(&path);
+            for &(j, _, _) in &path {
+                prop.seed_column(j);
+            }
+            // Start from the model row the propagation breaks, read on the side it breaks.
+            if prop.propagate(&lp, TOL, u64::MAX).is_ok() {
+                continue;
+            }
+            let Some(r) = prop.nb.failed else { continue };
+            if r & LEARNED_REASON != 0 {
+                continue;
+            }
+            let r = r as usize;
+            let nb = &prop.nb;
+            let (c, v) = rows.row(r);
+            let act = crate::mip::propagate::activity(nb, c, v);
+            let start = if act.min() > lp.row_upper[r] {
+                Proof {
+                    cols: c.to_vec(),
+                    vals: v.to_vec(),
+                    rhs: lp.row_upper[r],
+                    cutoff_weight: 0.0,
+                    class: Class::Infeasible,
+                }
+            } else {
+                continue;
+            };
+            if let Some(res) = Explainer::new().resolve_path(
+                nb,
+                model,
+                &start,
+                f64::INFINITY,
+                TOL,
+                &path,
+                &branchings,
+                None,
+            ) {
+                resolved += 1;
+                let act = crate::mip::propagate::activity(nb, &res.cols, &res.vals);
+                assert!(act.min() > res.rhs, "{res:?} does not prove the box empty");
+                holds_at_every_point(&lp, &res, 1.0, f64::INFINITY);
+            }
+        }
+        assert!(resolved > 20, "only {resolved} resolutions ran");
     }
 
     /// A racer reads the proofs published since its last read, once each.

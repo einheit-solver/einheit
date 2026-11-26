@@ -1030,7 +1030,15 @@ impl Tree {
     pub fn trail_and_branchings(&self, id: NodeId) -> (Vec<(usize, f64, f64)>, Vec<u32>) {
         let trail = self.trail(id);
         let mut marks = Vec::new();
-        let mut end = trail.len();
+        self.branchings_into(id, trail.len(), &mut marks);
+        (trail, marks)
+    }
+
+    /// The positions of the path's branching decisions in node `id`'s trail of `len` entries
+    /// ([`trail_into`](Self::trail_into)), root first, into `out`.
+    pub fn branchings_into(&self, id: NodeId, len: usize, out: &mut Vec<u32>) {
+        out.clear();
+        let mut end = len;
         let mut cur = id;
         loop {
             let n = &self.arena[cur as usize];
@@ -1042,7 +1050,7 @@ impl Tree {
             // The node's own delta comes first among its entries.
             let own = end - entries;
             if n.parent == NO_PARENT || n.depth > self.arena[n.parent as usize].depth {
-                marks.push(u32::try_from(own).expect("trail outgrew u32"));
+                out.push(u32::try_from(own).expect("trail outgrew u32"));
             }
             end = own;
             if n.parent == NO_PARENT {
@@ -1050,8 +1058,7 @@ impl Tree {
             }
             cur = n.parent;
         }
-        marks.reverse();
-        (trail, marks)
+        out.reverse();
     }
 
     /// The columns branched on along the path to node `id`, root first, into `out` (cleared

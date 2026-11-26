@@ -70,6 +70,19 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+/// The longest resolvent that joins the relaxation as a conflict row
+/// ([`Options::conflict_resolve`]). Provisional, not fitted: about popso's conflict length on
+/// the seat that motivated it.
+const CONFLICT_CUT_LEN: usize = 32;
+/// Resolvents a racer gathers before they join the relaxation as one batch of live rows: each
+/// batch is a version of the relaxation. Provisional, not fitted.
+const CONFLICT_CUT_BATCH: usize = 16;
+/// The most conflict rows one racer adds. Provisional, not fitted.
+const CONFLICT_CUT_MAX: usize = 512;
+/// The node LPs a conflict row may go without binding before it leaves the relaxation.
+/// Provisional, not fitted: a node LP pays for every row it carries.
+const CONFLICT_CUT_AGE: u64 = 1_000;
+
 /// [`search_with`] for a search run as a heuristic inside another: it stops, as a
 /// controller would stop it, once the search whose halt code is `outer` halts. It races at most
 /// `threads` racers and starts no thread beside them ([`nested_options`]). A sub-MIP fixes most
@@ -3621,6 +3634,12 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// racer's first node over the relaxation the nodes solve; `None` until then, and whenever
     /// neither propagation nor reduced-cost fixing is on.
     prop: Option<Propagator<'s>>,
+    /// With [`Options::conflict_resolve`]: the node's root-to-node bound trail and the positions
+    /// of its branchings, which conflict resolution reads.
+    conflict_path: (Vec<(usize, f64, f64)>, Vec<u32>),
+    /// With [`Options::conflict_resolve`]: resolvents waiting to join the relaxation as conflict
+    /// rows, and how many this racer has added.
+    conflict_cuts: (Vec<Cut>, usize),
     /// The node LP's reduced-cost certificate ([`Options::reduced_cost_fixing`]), one buffer
     /// the racer reuses.
     cert: Certificate,
@@ -3932,6 +3951,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             node_opts,
             handle,
             prop: None,
+            conflict_path: (Vec::new(), Vec::new()),
+            conflict_cuts: (Vec::new(), 0),
             cert: Certificate::new(),
             node_cert: None,
             analyzer: {
@@ -6016,6 +6037,36 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             ),
             _ => return,
         };
+        // With [`Options::conflict_resolve`], the proof resolved along the node's path is learned
+        // beside it.
+        if let Ok(proof) = &derived
+            && self.opts.conflict_resolve
+        {
+            let shared: &'s Shared<'a> = self.shared;
+            let base = self.prop_relax();
+            let model = ModelRows {
+                rows: shared.row_view(base),
+                lp: base,
+            };
+            let (path, marks) = &self.conflict_path;
+            let before = self.explainer.reductions;
+            let resolved = self.explainer.resolve_path(
+                &prop.nb,
+                model,
+                proof,
+                self.cutoff_key,
+                tol,
+                path,
+                marks,
+                prop.conflicts.as_ref(),
+            );
+            self.stats.conflict.reduced += self.explainer.reductions - before;
+            if let Some(resolved) = resolved {
+                self.stats.conflict.resolved += 1;
+                self.offer_conflict_cut(&resolved);
+                shared.learned().publish(resolved);
+            }
+        }
         match derived {
             Ok(proof) => {
                 if proof.from_cutoff() {
@@ -6028,6 +6079,43 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 self.shared.learned().publish(proof);
             }
             Err(_) => self.stats.conflict.refused += 1,
+        }
+    }
+
+    /// A resolvent over integer columns of at most [`CONFLICT_CUT_LEN`] columns joins the
+    /// relaxation every racer solves as a conflict row, in batches of [`CONFLICT_CUT_BATCH`], at
+    /// most [`CONFLICT_CUT_MAX`] a racer, and leaves once no node LP has had it binding for
+    /// [`CONFLICT_CUT_AGE`] nodes. A cutoff resolvent's right-hand side is read at the cutoff now,
+    /// so the row holds for every point better than the incumbent, as the store's rows do.
+    fn offer_conflict_cut(&mut self, p: &crate::mip::conflict::Proof) {
+        if p.cols.len() > CONFLICT_CUT_LEN || self.conflict_cuts.1 >= CONFLICT_CUT_MAX {
+            return;
+        }
+        let rhs = p.rhs_at(self.cutoff_key);
+        let base = self.base();
+        if !rhs.is_finite()
+            || p.cols
+                .iter()
+                .any(|&j| !base.col_type[j as usize].is_integer())
+        {
+            return;
+        }
+        let mut terms: Vec<(usize, f64)> = p
+            .cols
+            .iter()
+            .map(|&j| j as usize)
+            .zip(p.vals.iter().copied())
+            .collect();
+        terms.sort_by_key(|t| t.0);
+        terms.dedup_by_key(|t| t.0);
+        let (cols, coefs) = terms.into_iter().unzip();
+        self.conflict_cuts.0.push(Cut { cols, coefs, rhs });
+        if self.conflict_cuts.0.len() >= CONFLICT_CUT_BATCH {
+            let batch = std::mem::take(&mut self.conflict_cuts.0);
+            self.conflict_cuts.1 += batch.len();
+            self.stats.conflict.cuts += batch.len() as u64;
+            self.shared
+                .add_live_rows(self.base(), &batch, CONFLICT_CUT_AGE);
         }
     }
 
@@ -6091,7 +6179,54 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 return;
             }
         };
+        let reads_cutoff = reason & crate::mip::propagate::LEARNED_REASON != 0
+            && prop.conflicts.as_ref().is_some_and(|kind| {
+                kind.reads_cutoff((reason & !crate::mip::propagate::LEARNED_REASON) as usize)
+            });
         self.learn_clause(&cols, &vals, rhs);
+        // With [`Options::conflict_resolve`], a row the propagation broke is resolved along the
+        // node's path as a dual proof is.
+        if self.opts.conflict_resolve {
+            let tol = self.tolerances();
+            let Some(prop) = self.prop.as_ref() else {
+                return;
+            };
+            let shared: &'s Shared<'a> = self.shared;
+            let base = self.prop_relax();
+            let model = ModelRows {
+                rows: shared.row_view(base),
+                lp: base,
+            };
+            let start = crate::mip::conflict::Proof {
+                cols,
+                vals,
+                rhs,
+                cutoff_weight: 0.0,
+                class: if reads_cutoff {
+                    crate::mip::conflict::Class::Cutoff
+                } else {
+                    crate::mip::conflict::Class::Infeasible
+                },
+            };
+            let before = self.explainer.reductions;
+            let (path, marks) = &self.conflict_path;
+            let resolved = self.explainer.resolve_path(
+                &prop.nb,
+                model,
+                &start,
+                self.cutoff_key,
+                tol,
+                path,
+                marks,
+                prop.conflicts.as_ref(),
+            );
+            self.stats.conflict.reduced += self.explainer.reductions - before;
+            if let Some(resolved) = resolved {
+                self.stats.conflict.resolved_propagation += 1;
+                self.offer_conflict_cut(&resolved);
+                shared.learned().publish(resolved);
+            }
+        }
     }
 
     /// The tolerances propagation reads: the ones incumbents are verified with.
@@ -7686,6 +7821,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
             let mut trail = std::mem::take(&mut self.trail);
             self.tree.trail_into(id, &mut trail);
+            if self.opts.conflict_resolve {
+                self.conflict_path.0.clone_from(&trail);
+                self.tree
+                    .branchings_into(id, trail.len(), &mut self.conflict_path.1);
+            }
             let own_from = trail.len();
             if (self.propagates() || self.opts.reduced_cost_fixing)
                 && self.prepare_node(id, &mut trail).is_err()

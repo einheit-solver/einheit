@@ -742,6 +742,14 @@ pub struct Options {
     /// which leaves what the row proves at its node as it was. On a model with many columns a
     /// node never touches, the whole proof is nearly always too long. Default **on** (ADR 0277, conflict analysis beside orbital fixing is on by default).
     pub conflict_shorten: bool,
+    /// Conflict analysis resolves each dual proof, and each row a node's propagation broke, along
+    /// the node's path by generalized resolution: continuous bounds first, a binary's reason
+    /// reduced by c-MIR, to the first unique implication point (Mexi, Serrano, Berthold, Gleixner
+    /// & Nordström 2025). The resolvent is learned beside the proof, and a short one over integer
+    /// columns also joins the relaxation the nodes solve as a conflict row, which leaves once no
+    /// node LP has had it binding for a while. Default **on** (ADR 0303, conflict rows enter the
+    /// node LP by default).
+    pub conflict_resolve: bool,
     /// **Root restarts** ([`restart`]): after the root's cut loop and heuristics, with an
     /// incumbent, fix columns from the root LP's reduced costs and the rows, and when at least
     /// [`restart_min_fixed_share`](Self::restart_min_fixed_share) of the free integer columns are fixed, start the
@@ -1526,6 +1534,7 @@ impl Default for Options {
             certified_node_bound: false,
             conflict_analysis: true,
             conflict_shorten: true,
+            conflict_resolve: true,
             restart: true,
             restart_min_fixed_share: restart::SHARE,
             probing_restart_min_fixed_share: restart::PROBE_SHARE,

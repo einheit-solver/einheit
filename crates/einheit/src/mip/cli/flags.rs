@@ -2014,6 +2014,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Search,
+        help: "With conflict analysis, resolve each proof along the node's path by generalized \
+               resolution, and add short resolvents to the relaxation as conflict rows.",
+        default: Some(|o| on_off(o.conflict_resolve)),
+        key: Some("mip.search.conflict.resolve"),
+        fields: &[field!(conflict_resolve)],
+        apply: |p, v| {
+            p.opts.conflict_resolve = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--restart",
         value: ON_OFF,
         group: Group::Search,

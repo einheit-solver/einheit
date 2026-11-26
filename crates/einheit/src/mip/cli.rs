@@ -1203,6 +1203,13 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
             "stats.conflict_refused_clauses={}",
             sol.conflict.refused_clauses
         );
+        println!("stats.conflict_resolved={}", sol.conflict.resolved);
+        println!("stats.conflict_reduced={}", sol.conflict.reduced);
+        println!("stats.conflict_cuts={}", sol.conflict.cuts);
+        println!(
+            "stats.conflict_resolved_propagation={}",
+            sol.conflict.resolved_propagation
+        );
         println!("stats.symmetry_orbital={}", sol.symmetry.orbital);
         println!("stats.symmetry_choice={}", sol.symmetry.choice.as_str());
         println!("stats.symmetry_read_secs={}", sol.symmetry.read_secs);
