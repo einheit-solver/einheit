@@ -6016,6 +6016,34 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             ),
             _ => return,
         };
+        // With [`Options::conflict_resolve`], the proof's continuous columns are resolved out
+        // through the rows that set their bounds at this node.
+        let derived = match derived {
+            Ok(proof) if self.opts.conflict_resolve => {
+                let shared: &'s Shared<'a> = self.shared;
+                let base = self.prop_relax();
+                let model = ModelRows {
+                    rows: shared.row_view(base),
+                    lp: base,
+                };
+                match self.explainer.resolve_moves(
+                    &prop.nb,
+                    model,
+                    prop.conflicts.as_ref(),
+                    &proof,
+                    self.cutoff_key,
+                    tol,
+                    std::env::var("EINHEIT_PROTO_CONT_ONLY").is_ok(),
+                ) {
+                    Some(resolved) => {
+                        self.stats.conflict.resolved += 1;
+                        Ok(resolved)
+                    }
+                    None => Ok(proof),
+                }
+            }
+            other => other,
+        };
         match derived {
             Ok(proof) => {
                 if proof.from_cutoff() {

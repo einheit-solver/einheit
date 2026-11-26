@@ -108,6 +108,8 @@ pub struct ConflictReport {
     pub learned_clauses: u64,
     /// Resolutions that gave no clause: too long, or over a column that is not binary.
     pub refused_clauses: u64,
+    /// Dual proofs resolved through the rows that set the bounds they read at the node ([`Explainer::resolve_moves`]).
+    pub resolved: u64,
 }
 
 impl ConflictReport {
@@ -121,6 +123,7 @@ impl ConflictReport {
         self.dropped += other.dropped;
         self.learned_clauses += other.learned_clauses;
         self.refused_clauses += other.refused_clauses;
+        self.resolved += other.resolved;
     }
 }
 
@@ -724,7 +727,16 @@ pub struct Explainer {
     leaves: Vec<(u32, bool, f64)>,
     leaf_lo: Vec<bool>,
     leaf_hi: Vec<bool>,
+    /// The resolvent of [`resolve_moves`](Self::resolve_moves), dense over the columns,
+    /// and the columns it holds.
+    dense: Vec<f64>,
+    held: Vec<u32>,
+    in_row: Vec<bool>,
 }
+
+/// The most resolution steps [`Explainer::resolve_moves`] takes on one proof. Provisional,
+/// not fitted: a bound on the work of one analysis.
+pub const RESOLVE_STEPS: usize = 256;
 
 /// The most moves and row entries one resolution reads before it gives up. Provisional, not
 /// fitted: a bound on the work of one analysis.
@@ -768,6 +780,207 @@ impl Explainer {
             }
         }
         result
+    }
+
+    /// The proof `p` resolved through the moves that made the box `nb` (generalized resolution,
+    /// Mexi, Serrano, Berthold, Gleixner & Nordström 2025, *Cut-based conflict analysis in mixed
+    /// integer programming*): the moves are read newest first, and a move whose bound the row
+    /// reads at its minimum activity, set by a row, is cancelled by adding that row, read on the
+    /// side that set the bound, at the multiple that cancels the column. A nonnegative
+    /// combination of rows every point keeps is a row every point keeps, so the result holds at
+    /// every node whatever the moves were; the moves only guide the derivation. A bound no row
+    /// set (a branching, a fixing, a bound the node loaded) stays in the row. Columns left at
+    /// their model bound go to the right-hand side. The resolvent is kept only when it still
+    /// proves the box empty; an integer bound a row set by rounding can lose that, and then
+    /// `None` is returned. With `continuous_only`, integer moves are not resolved. `cutoff` is
+    /// the key the proof's right-hand side reads now.
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_moves(
+        &mut self,
+        nb: &NodeBox,
+        model: ModelRows<'_>,
+        learned: Option<&ConflictKind>,
+        p: &Proof,
+        cutoff: f64,
+        tol: Tolerances,
+        continuous_only: bool,
+    ) -> Option<Proof> {
+        let n = nb.lower().len();
+        self.dense.resize(n, 0.0);
+        self.in_row.resize(n, false);
+        self.leaf_lo.resize(n, false);
+        self.leaf_hi.resize(n, false);
+        self.held.clear();
+        self.leaves.clear();
+        let mut rhs = Compensated::default();
+        rhs.add(p.rhs);
+        for (&j, &g) in p.cols.iter().zip(&p.vals) {
+            let ju = j as usize;
+            if ju >= n {
+                return None;
+            }
+            self.dense[ju] += g;
+            if !self.in_row[ju] {
+                self.in_row[ju] = true;
+                self.held.push(j);
+            }
+        }
+        let moves = nb.moves();
+        let mut steps = 0usize;
+        let mut work = 0usize;
+        let mut ok = true;
+        for at in (0..moves.len()).rev() {
+            if steps >= RESOLVE_STEPS || work > RESOLVE_WORK {
+                break;
+            }
+            let m = moves[at];
+            let k = m.col as usize;
+            let g = self.dense[k];
+            // The row reads the upper bound of a column with a negative coefficient, the lower of
+            // one with a positive; a side already frozen at a later bound no row set stays.
+            if g == 0.0 || (g < 0.0) != m.upper {
+                continue;
+            }
+            let frozen = if m.upper {
+                self.leaf_hi[k]
+            } else {
+                self.leaf_lo[k]
+            };
+            if frozen {
+                continue;
+            }
+            let reason = m.reason;
+            if reason == NO_REASON || (continuous_only && nb.is_integer(k)) {
+                if m.upper {
+                    self.leaf_hi[k] = true;
+                } else {
+                    self.leaf_lo[k] = true;
+                }
+                self.leaves.push((m.col, m.upper, m.new));
+                continue;
+            }
+            // The reason as `Σ r·x ≤ side`, read on the side that set this bound.
+            let (rc, rv, sign, side): (&[u32], &[f64], f64, f64) = if reason & LEARNED_REASON != 0 {
+                let Some(kind) = learned else {
+                    ok = false;
+                    break;
+                };
+                let r = (reason & !LEARNED_REASON) as usize;
+                if r >= kind.len() {
+                    ok = false;
+                    break;
+                }
+                let (c, v, b) = kind.row(r);
+                (c, v, 1.0, b)
+            } else {
+                let r = reason as usize;
+                if r >= model.lp.num_rows() {
+                    ok = false;
+                    break;
+                }
+                let (c, v) = model.rows.row(r);
+                let a = c
+                    .iter()
+                    .position(|&j| j as usize == k)
+                    .map_or(0.0, |q| v[q]);
+                let sign = if (a > 0.0) == m.upper { 1.0 } else { -1.0 };
+                let side = if sign > 0.0 {
+                    model.lp.row_upper[r]
+                } else {
+                    -model.lp.row_lower[r]
+                };
+                (c, v, sign, side)
+            };
+            let rk = rc
+                .iter()
+                .position(|&j| j as usize == k)
+                .map_or(0.0, |q| sign * rv[q]);
+            let lambda = -g / rk;
+            if rk == 0.0 || !(lambda > 0.0 && lambda.is_finite()) || !side.is_finite() {
+                ok = false;
+                break;
+            }
+            steps += 1;
+            for (&j, &v) in rc.iter().zip(rv) {
+                work += 1;
+                let ju = j as usize;
+                self.dense[ju] += lambda * sign * v;
+                if !self.in_row[ju] {
+                    self.in_row[ju] = true;
+                    self.held.push(j);
+                }
+            }
+            self.dense[k] = 0.0;
+            rhs.add(lambda * side);
+        }
+        // Read the resolvent back, columns at their model bound to the right-hand side.
+        let mut cols = Vec::new();
+        let mut vals = Vec::new();
+        let (lo, hi) = (nb.lower(), nb.upper());
+        let mut finite = true;
+        for &j in &self.held {
+            let ju = j as usize;
+            let g = std::mem::take(&mut self.dense[ju]);
+            self.in_row[ju] = false;
+            if g == 0.0 || !finite {
+                continue;
+            }
+            let (glo, ghi) = nb.global(ju);
+            let (global, here) = if g > 0.0 {
+                (glo, lo[ju])
+            } else {
+                (ghi, hi[ju])
+            };
+            if here == global && !nb.is_integer(ju) {
+                if global.is_finite() {
+                    rhs.add(-g * global);
+                    continue;
+                }
+                finite = false;
+                continue;
+            }
+            cols.push(j);
+            vals.push(g);
+        }
+        self.held.clear();
+        for &(j, upper, _) in &self.leaves {
+            if upper {
+                self.leaf_hi[j as usize] = false;
+            } else {
+                self.leaf_lo[j as usize] = false;
+            }
+        }
+        self.leaves.clear();
+        if !ok || steps == 0 || !finite || cols.is_empty() {
+            return None;
+        }
+        let max_len = ((MAX_LEN_SHARE * n as f64).ceil() as usize).max(MIN_MAX_LEN);
+        if cols.len() > max_len {
+            return None;
+        }
+        let mag = vals.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        if mag == 0.0 || !mag.is_finite() {
+            return None;
+        }
+        let rhs = rhs.value();
+        let now = rhs + p.cutoff_weight * cutoff;
+        let act = activity(nb, &cols, &vals);
+        let min = act.min();
+        let slack = tol.feas * now.abs().max(1.0) + ROUNDING_REL * (act.mag_min + now.abs());
+        if min.is_nan() || min <= now + slack {
+            return None;
+        }
+        let scale = 1.0 / mag;
+        for v in &mut vals {
+            *v *= scale;
+        }
+        Some(Proof {
+            cols,
+            vals,
+            rhs: rhs * scale,
+            cutoff_weight: p.cutoff_weight * scale,
+            class: p.class,
+        })
     }
 
     fn resolve(

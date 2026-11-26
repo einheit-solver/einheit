@@ -2014,6 +2014,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Search,
+        help: "With conflict analysis, resolve a learned row's continuous columns out through the \
+               rows that set their bounds at the node.",
+        default: Some(|o| on_off(o.conflict_resolve)),
+        key: Some("mip.search.conflict.resolve"),
+        fields: &[field!(conflict_resolve)],
+        apply: |p, v| {
+            p.opts.conflict_resolve = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--restart",
         value: ON_OFF,
         group: Group::Search,
