@@ -53,6 +53,10 @@
 //! - the escape forbids only the reverse of the move just taken;
 //! - the samples and the tabu are the method's defaults.
 //!
+//! **The by-start walk** ([`Walk::ByStart`], the search's default) takes the published walk from
+//! a start that breaks a row and the default walk from a start that meets every row (ADR 0302,
+//! Local-MIP chooses its walk by its start).
+//!
 //! **Cost.** Scoring a move reads the column's rows. All of it is charged in nonzero visits:
 //! a search stops after a budget of passes over the model's nonzeros, a smaller one since it
 //! last improved, or a smaller one still before its first feasible point ([`Budget`]). Nothing is allocated per step.
@@ -113,6 +117,23 @@ pub enum Walk {
     Default,
     /// Local-MIP 2.0's walk (module docs).
     Published,
+    /// Local-MIP 2.0's walk from a start that breaks a row, the default walk from a start that
+    /// meets every row: the published walk reaches first points the default one does not, and the
+    /// default one improves more from a feasible point on some models where they differ.
+    ByStart,
+}
+
+impl Walk {
+    /// Whether a search from a start that breaks a row (`start_breaks_a_row`) takes the
+    /// published walk.
+    #[must_use]
+    pub fn published_from(self, start_breaks_a_row: bool) -> bool {
+        match self {
+            Walk::Default => false,
+            Walk::Published => true,
+            Walk::ByStart => start_breaks_a_row,
+        }
+    }
 }
 
 impl Default for Budget {
@@ -983,7 +1004,7 @@ pub fn local_mip(
     let mut s = Search::new(lp, rows, rule, feas_tol, min_step, seed, start);
     s.feasible_first = budget.feasible_first;
     s.escape_last = budget.escape_last;
-    if budget.walk == Walk::Published {
+    if budget.walk.published_from(!s.violated.is_empty()) {
         s.published = true;
         s.weight_lo = vec![1.0; lp.num_rows()];
         s.moved_at = vec![0; lp.num_cols()];
@@ -1218,6 +1239,28 @@ mod tests {
         );
         let x = out.point.expect("a point");
         assert_eq!(objective(&lp, &x), 6.0);
+    }
+
+    /// The by-start walk is the published one from a start that breaks a row and the default
+    /// one from a start that meets every row; the other two walks ignore the start.
+    #[test]
+    fn the_by_start_walk_follows_the_start() {
+        for (walk, broken, met) in [
+            (Walk::ByStart, true, false),
+            (Walk::Published, true, true),
+            (Walk::Default, false, false),
+        ] {
+            assert_eq!(
+                walk.published_from(true),
+                broken,
+                "{walk:?} from a broken row"
+            );
+            assert_eq!(
+                walk.published_from(false),
+                met,
+                "{walk:?} from a feasible start"
+            );
+        }
     }
 
     /// The escape with `escape_last` passes over every column's tabu but the way back of the

@@ -2697,25 +2697,27 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
-        value: Value::Choice(&["default", "published"]),
+        value: Value::Choice(&["default", "published", "by-start"]),
         group: Group::Heuristics,
         help: "The walk Local-MIP takes: `published` scores each side of a row with its own \
                weight, breaks ties by age, takes easy moves in place of flips and samples as \
-               Local-MIP 2.0 does.",
+               Local-MIP 2.0 does; `by-start` takes it from a start that breaks a row and the \
+               default walk from a feasible start.",
         default: Some(|o| {
             match o.local_mip_walk {
                 crate::mip::local_mip::Walk::Default => "default",
                 crate::mip::local_mip::Walk::Published => "published",
+                crate::mip::local_mip::Walk::ByStart => "by-start",
             }
             .to_owned()
         }),
         key: Some("mip.heuristics.local_mip.walk"),
         fields: &[field!(local_mip_walk)],
         apply: |p, v| {
-            p.opts.local_mip_walk = if v == "published" {
-                crate::mip::local_mip::Walk::Published
-            } else {
-                crate::mip::local_mip::Walk::Default
+            p.opts.local_mip_walk = match v {
+                "published" => crate::mip::local_mip::Walk::Published,
+                "by-start" => crate::mip::local_mip::Walk::ByStart,
+                _ => crate::mip::local_mip::Walk::Default,
             };
             Ok(())
         },

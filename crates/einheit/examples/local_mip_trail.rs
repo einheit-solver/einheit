@@ -25,10 +25,10 @@ fn main() {
     });
     let escape_last = args.next().is_some_and(|s| s == "1" || s == "true");
     let feasible_first = args.next().is_some_and(|s| s == "1" || s == "true");
-    let walk = if args.next().is_some_and(|s| s == "1" || s == "true") {
-        Walk::Published
-    } else {
-        Walk::Default
+    let walk = match args.next().as_deref() {
+        Some("1" | "true" | "published") => Walk::Published,
+        Some("2" | "by-start") => Walk::ByStart,
+        _ => Walk::Default,
     };
     let text = if path.ends_with(".gz") {
         let out = std::process::Command::new("gzip")
