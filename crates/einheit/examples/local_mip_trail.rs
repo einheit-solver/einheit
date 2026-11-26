@@ -1,12 +1,12 @@
 //! Local-MIP alone on one model, from every column's bound nearest zero: what the search finds
 //! and when, with no LP and no tree beside it.
 //!
-//! `cargo run --profile dist -p einheit --example local_mip_trail -- <model.mps> [passes] [seeds] [first-passes] [escape-last]`
+//! `cargo run --profile dist -p einheit --example local_mip_trail -- <model.mps> [passes] [seeds] [first-passes] [escape-last] [feasible-first] [published]`
 //! prints, per seed, one line for each point the search hands over (seconds, objective in the
 //! model's sense, whether it verifies) and one line for the search's outcome. The prune rule is
 //! the model's with its implied integers, so the target is the next lattice value where the
 //! objective has one.
-use einheit::mip::local_mip::{Budget, PASSES, SEED, local_mip};
+use einheit::mip::local_mip::{Budget, PASSES, SEED, Walk, local_mip};
 use einheit::mip::propagate::RowView;
 use einheit::mip::prune::PruneRule;
 use einheit::model::mps;
@@ -24,6 +24,12 @@ fn main() {
         s.parse().expect("a first-point pass budget")
     });
     let escape_last = args.next().is_some_and(|s| s == "1" || s == "true");
+    let feasible_first = args.next().is_some_and(|s| s == "1" || s == "true");
+    let walk = if args.next().is_some_and(|s| s == "1" || s == "true") {
+        Walk::Published
+    } else {
+        Walk::Default
+    };
     let text = if path.ends_with(".gz") {
         let out = std::process::Command::new("gzip")
             .args(["-dc", &path])
@@ -62,7 +68,8 @@ fn main() {
                 first_passes,
                 stall_passes: defaults.stall_passes.max(first_passes),
                 escape_last,
-                ..defaults
+                feasible_first,
+                walk,
             },
             &mut |x| {
                 let objective =

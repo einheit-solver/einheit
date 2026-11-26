@@ -37,6 +37,22 @@
 //! one, else the best less a relative step. On a lattice through implied integers the target is
 //! the lattice value itself, so a breakthrough move of a continuous cost column lands on it.
 //!
+//! **The published walk** ([`Walk::Published`]) follows Local-MIP 2.0 (Lin, Zou & Cai 2025,
+//! *New local search for mixed integer programming*, Artificial Intelligence) where the default
+//! walk departs from it:
+//! - each finite side of a row is a row of its own with its own weight, as the method normalises
+//!   rows to `a x ≤ b`; a side going from violated to satisfied adds twice its weight, the
+//!   reverse subtracts it, and a side still violated adds or subtracts its weight as it gets
+//!   closer or further; the objective's term is likewise twice its weight;
+//! - the tie-break after the bonus is the move's age, the column that moved longest ago first, and
+//!   the bonus is the objective's alone;
+//! - weights only grow, the violated side's at a local optimum on an infeasible point and the
+//!   objective's on a feasible one;
+//! - the third phase is *easy* moves of a few random columns to 0, a bound or the middle of their
+//!   box, in place of flips;
+//! - the escape forbids only the reverse of the move just taken;
+//! - the samples and the tabu are the method's defaults.
+//!
 //! **Cost.** Scoring a move reads the column's rows. All of it is charged in nonzero visits:
 //! a search stops after a budget of passes over the model's nonzeros, a smaller one since it
 //! last improved, or a smaller one still before its first feasible point ([`Budget`]). Nothing is allocated per step.
@@ -57,6 +73,12 @@ pub const STALL_PASSES: f64 = 512.0;
 /// The work a search from a start that breaks a row may spend before its first point that
 /// meets every row, in passes over the nonzeros. Provisional, not fitted.
 pub const FIRST_PASSES: f64 = 128.0;
+
+/// The work the search from every column's bound nearest zero may spend, in all, before its
+/// first point and since it last improved, in passes over the nonzeros: what the published walk
+/// needs to reach a first point where one is hard to find. Taken from the mechanism, not fitted
+/// (ADR 0299, Local-MIP takes the published walk by default).
+pub const FIRST_SEARCH_PASSES: f64 = 8192.0;
 
 /// The least work a search may spend, in nonzero visits.
 pub const WORK_FLOOR: u64 = 4_000_000;
@@ -79,6 +101,18 @@ pub struct Budget {
     /// the published method does, so it always moves when a candidate exists. Off, the escape
     /// keeps every column's tabu, and a step whose candidates are all tabu moves nothing.
     pub escape_last: bool,
+    /// Which walk the search takes.
+    pub walk: Walk,
+}
+
+/// The walk a search takes: how a move is scored and which moves a step samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Walk {
+    /// The default walk.
+    #[default]
+    Default,
+    /// Local-MIP 2.0's walk (module docs).
+    Published,
 }
 
 impl Default for Budget {
@@ -89,6 +123,7 @@ impl Default for Budget {
             first_passes: FIRST_PASSES,
             feasible_first: false,
             escape_last: false,
+            walk: Walk::Default,
         }
     }
 }
@@ -117,6 +152,21 @@ const FLIP_MOVES: usize = 20;
 
 /// Moves scored at a local optimum over the one random violated row. Provisional, not fitted.
 const ESCAPE_MOVES: usize = 150;
+
+/// The published walk's samples (Local-MIP 2.0's defaults): violated rows and the tight moves
+/// scored over them, satisfied rows and their tight moves, easy-move columns, and the moves
+/// scored at a local optimum over the one random violated row.
+const PUB_VIOLATED_ROWS: usize = 10;
+const PUB_VIOLATED_MOVES: usize = 2250;
+const PUB_SATISFIED_ROWS: usize = 1;
+const PUB_SATISFIED_MOVES: usize = 80;
+const PUB_EASY: usize = 5;
+const PUB_ESCAPE_MOVES: usize = 250;
+
+/// The published walk's tabu: `PUB_TABU_BASE` plus up to `PUB_TABU_SPREAD − 1` steps, four to
+/// ten (Local-MIP 2.0's defaults).
+const PUB_TABU_BASE: u64 = 3;
+const PUB_TABU_SPREAD: usize = 7;
 
 /// The probability that a local optimum lowers the weights instead of raising them. The
 /// published method's value.
@@ -208,6 +258,13 @@ struct Search<'a> {
     last_col: usize,
     last_up: bool,
     rng: u64,
+    /// Whether the search takes [`Walk::Published`]; then `weight` holds each row's upper side's
+    /// weight and `weight_lo` its lower side's.
+    published: bool,
+    weight_lo: Vec<f64>,
+    /// The step each column last moved at, and that of the step's best move so far.
+    moved_at: Vec<u64>,
+    pick_age: u64,
 }
 
 impl<'a> Search<'a> {
@@ -294,6 +351,10 @@ impl<'a> Search<'a> {
             escaping: false,
             last_col: usize::MAX,
             last_up: false,
+            published: false,
+            weight_lo: Vec::new(),
+            moved_at: Vec::new(),
+            pick_age: 0,
         };
         s.recompute();
         s
@@ -383,6 +444,9 @@ impl<'a> Search<'a> {
 
     /// The progress score and the bonus of moving column `j` by `d`.
     fn score(&mut self, j: usize, d: f64) -> (f64, f64) {
+        if self.published {
+            return self.score_published(j, d);
+        }
         let lp = self.lp;
         let dk = self.cost[j] * d;
         // Before its first feasible point the search may read the rows alone.
@@ -431,6 +495,67 @@ impl<'a> Search<'a> {
         (progress, bonus)
     }
 
+    /// [`Self::score`] under [`Walk::Published`]: each finite side of a row scored as a row of its
+    /// own with its own weight, a change of state counting twice the weight, and the bonus the
+    /// objective's alone.
+    fn score_published(&mut self, j: usize, d: f64) -> (f64, f64) {
+        let lp = self.lp;
+        let dk = self.cost[j] * d;
+        let rows_only = self.feasible_first && !self.has_best;
+        let mut progress = if rows_only || dk == 0.0 {
+            0.0
+        } else if dk < 0.0 {
+            2.0 * self.obj_weight
+        } else {
+            -2.0 * self.obj_weight
+        };
+        let below_best =
+            self.has_best && self.key + dk <= self.target + 1e-9 * self.target.abs().max(1.0);
+        let bonus = if below_best { self.obj_weight } else { 0.0 };
+        for p in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            let (i, a) = (lp.row_idx[p], lp.val[p]);
+            if a == 0.0 {
+                continue;
+            }
+            let old = self.lhs[i];
+            let new = old + a * d;
+            // The upper side's excess `a x − hi` and the lower side's `lo − a x`; a side is
+            // violated past its tolerance.
+            let sides = [
+                (
+                    lp.row_upper[i],
+                    self.hi_out[i],
+                    old - lp.row_upper[i],
+                    new - lp.row_upper[i],
+                    self.weight[i],
+                ),
+                (
+                    lp.row_lower[i],
+                    self.lo_out[i],
+                    lp.row_lower[i] - old,
+                    lp.row_lower[i] - new,
+                    self.weight_lo[i],
+                ),
+            ];
+            for (k, (side, out, g0, g1, w)) in sides.into_iter().enumerate() {
+                if !side.is_finite() {
+                    continue;
+                }
+                let slack = if k == 0 { out - side } else { side - out };
+                let (was, is) = (g0 > slack, g1 > slack);
+                if was && !is {
+                    progress += 2.0 * w;
+                } else if !was && is {
+                    progress -= 2.0 * w;
+                } else if was {
+                    progress += if g1 < g0 { w } else { -w };
+                }
+            }
+        }
+        self.work += (lp.col_ptr[j + 1] - lp.col_ptr[j]) as u64 + 1;
+        (progress, bonus)
+    }
+
     /// Score the move of column `j` to `value` and keep it when it is the step's best so far.
     fn consider(&mut self, j: usize, value: f64) {
         let d = value - self.x[j];
@@ -453,13 +578,20 @@ impl<'a> Search<'a> {
             }
         }
         let s = self.score(j, d);
+        // The published walk breaks a tie on the bonus by age: the column that moved longest ago.
+        let age = if self.published { self.moved_at[j] } else { 0 };
         if self.pick == usize::MAX
             || s.0 > self.pick_score.0
             || (s.0 == self.pick_score.0 && s.1 > self.pick_score.1)
+            || (self.published
+                && s.0 == self.pick_score.0
+                && s.1 == self.pick_score.1
+                && age < self.pick_age)
         {
             self.pick = j;
             self.pick_value = value;
             self.pick_score = s;
+            self.pick_age = age;
         }
     }
 
@@ -467,6 +599,7 @@ impl<'a> Search<'a> {
     fn clear(&mut self) {
         self.pick = usize::MAX;
         self.pick_score = (0.0, 0.0);
+        self.pick_age = u64::MAX;
     }
 
     #[inline]
@@ -524,15 +657,16 @@ impl<'a> Search<'a> {
 
     /// Tight moves over a sample of the violated rows.
     fn violated_moves(&mut self) {
+        let (sample, moves) = if self.published {
+            (PUB_VIOLATED_ROWS, PUB_VIOLATED_MOVES)
+        } else {
+            (VIOLATED_ROWS, VIOLATED_MOVES)
+        };
         let count = self.violated.len();
-        let rows = count.min(VIOLATED_ROWS);
-        let cap = VIOLATED_MOVES / rows;
+        let rows = count.min(sample);
+        let cap = moves / rows;
         for t in 0..rows {
-            let k = if count > VIOLATED_ROWS {
-                self.below(count)
-            } else {
-                t
-            };
+            let k = if count > sample { self.below(count) } else { t };
             let i = self.violated[k] as usize;
             self.tight_moves(i, cap);
         }
@@ -544,8 +678,13 @@ impl<'a> Search<'a> {
         if m == 0 {
             return;
         }
-        let cap = SATISFIED_MOVES / SATISFIED_ROWS;
-        for _ in 0..SATISFIED_ROWS {
+        let (sample, moves) = if self.published {
+            (PUB_SATISFIED_ROWS, PUB_SATISFIED_MOVES)
+        } else {
+            (SATISFIED_ROWS, SATISFIED_MOVES)
+        };
+        let cap = moves / sample;
+        for _ in 0..sample {
             let i = self.below(m);
             if self.at[i] == usize::MAX {
                 self.tight_moves(i, cap);
@@ -584,6 +723,33 @@ impl<'a> Search<'a> {
         }
     }
 
+    /// Easy moves of a few random columns: each to the value of its box nearest zero, to each
+    /// nonzero finite bound, and a continuous column with a finite box to its middle.
+    fn easy_moves(&mut self) {
+        let n = self.lp.num_cols();
+        if n == 0 {
+            return;
+        }
+        for _ in 0..PUB_EASY {
+            let j = self.below(n);
+            let (lo, hi) = (self.lp.col_lower[j], self.lp.col_upper[j]);
+            self.work += 1;
+            if lo >= hi {
+                continue;
+            }
+            self.consider(j, 0.0f64.max(lo).min(hi));
+            if !self.integer[j] && lo.is_finite() && hi.is_finite() {
+                self.consider(j, 0.5 * (lo + hi));
+            }
+            if lo.is_finite() && lo < 0.0 {
+                self.consider(j, lo);
+            }
+            if hi.is_finite() && hi > 0.0 {
+                self.consider(j, hi);
+            }
+        }
+    }
+
     /// Move column `j` to `value` and keep the activities, the key and the violated rows in step.
     fn set(&mut self, j: usize, value: f64) {
         let lp = self.lp;
@@ -607,7 +773,12 @@ impl<'a> Search<'a> {
         self.set(j, value);
         self.last_col = j;
         self.last_up = up;
-        let until = self.step + 1 + TABU_BASE + self.below(TABU_SPREAD) as u64;
+        let until = if self.published {
+            self.moved_at[j] = self.step;
+            self.step + 1 + PUB_TABU_BASE + self.below(PUB_TABU_SPREAD) as u64
+        } else {
+            self.step + 1 + TABU_BASE + self.below(TABU_SPREAD) as u64
+        };
         if up {
             self.down_from[j] = until;
         } else {
@@ -618,6 +789,23 @@ impl<'a> Search<'a> {
     /// A local optimum: raise the objective's weight when the point is feasible, else every
     /// violated row's; with probability [`SMOOTH`] lower weights instead.
     fn reweigh(&mut self) {
+        if self.published {
+            // Weights only grow: the violated side of each violated row, or the objective's.
+            if self.violated.is_empty() {
+                self.obj_weight += 1.0;
+            } else {
+                for &i in &self.violated {
+                    let i = i as usize;
+                    if self.lhs[i] < self.lo_out[i] {
+                        self.weight_lo[i] += 1.0;
+                    } else {
+                        self.weight[i] += 1.0;
+                    }
+                }
+                self.work += self.violated.len() as u64;
+            }
+            return;
+        }
         if !self.chance(SMOOTH) {
             if self.violated.is_empty() {
                 self.obj_weight += 1.0;
@@ -663,20 +851,29 @@ impl<'a> Search<'a> {
             }
         }
         self.clear();
-        self.flip_moves();
+        if self.published {
+            self.easy_moves();
+        } else {
+            self.flip_moves();
+        }
         if self.positive() {
             self.take();
             return (false, true);
         }
         self.reweigh();
         self.clear();
-        self.escaping = self.escape_last;
+        self.escaping = self.escape_last || self.published;
+        let escape = if self.published {
+            PUB_ESCAPE_MOVES
+        } else {
+            ESCAPE_MOVES
+        };
         if !self.violated.is_empty() {
             let k = self.below(self.violated.len());
             let i = self.violated[k] as usize;
-            self.tight_moves(i, ESCAPE_MOVES);
+            self.tight_moves(i, escape);
         }
-        self.break_moves(ESCAPE_MOVES);
+        self.break_moves(escape);
         self.escaping = false;
         if self.pick == usize::MAX {
             return (true, false);
@@ -786,6 +983,11 @@ pub fn local_mip(
     let mut s = Search::new(lp, rows, rule, feas_tol, min_step, seed, start);
     s.feasible_first = budget.feasible_first;
     s.escape_last = budget.escape_last;
+    if budget.walk == Walk::Published {
+        s.published = true;
+        s.weight_lo = vec![1.0; lp.num_rows()];
+        s.moved_at = vec![0; lp.num_cols()];
+    }
     if s.violated.is_empty() {
         if s.cost_cols.is_empty() {
             // Nothing can beat a feasible start on a model with no objective.
@@ -947,6 +1149,75 @@ mod tests {
             assert!(!s.has_best);
             assert_eq!(s.score(0, 1.0).0, want, "feasible_first {first}");
         }
+    }
+
+    /// The published walk scores each side of a row with its own weight. On `x0 + x1 = 1` at
+    /// `x0 = x1 = 1`, the move of `x0` by −2 to −1 leaves the row violated below by as much as it
+    /// was above: the default walk scores no progress, the published one gains the upper side's
+    /// weight twice and loses the lower side's twice.
+    #[test]
+    fn the_published_walk_scores_each_side_of_a_row_with_its_own_weight() {
+        let mut b = ModelBuilder::new();
+        let x0 = b.add_var("x0", 0.0, -1.0, 1.0);
+        let x1 = b.add_var("x1", 0.0, 0.0, 1.0);
+        b.add_constraint("eq", &[(x0, 1.0), (x1, 1.0)], 1.0, 1.0);
+        let lp = b.build().unwrap();
+        let rows = RowView::new(&lp);
+        let rule = PruneRule::for_model(&lp);
+        let mut s = Search::new(&lp, &rows, &rule, 1e-6, 1e-4, SEED, &[1.0, 1.0]);
+        s.feasible_first = true;
+        assert_eq!(s.score(0, -2.0).0, 0.0);
+        s.published = true;
+        s.weight_lo = vec![1.0];
+        s.moved_at = vec![0; 2];
+        s.weight[0] = 3.0;
+        assert_eq!(s.score(0, -2.0).0, 2.0 * 3.0 - 2.0 * 1.0);
+        // Moving x0 to 0 satisfies both sides: the upper side's state change counts twice.
+        assert_eq!(s.score(0, -1.0).0, 2.0 * 3.0);
+    }
+
+    /// The published walk breaks a tie by age: of two moves with the same score and bonus, the
+    /// column that moved longest ago is taken.
+    #[test]
+    fn the_published_walk_breaks_a_tie_by_age() {
+        let lp = ring_cover(4);
+        let rows = RowView::new(&lp);
+        let rule = PruneRule::for_model(&lp);
+        let mut s = Search::new(&lp, &rows, &rule, 1e-6, 1e-4, SEED, &[0.0; 4]);
+        s.feasible_first = true;
+        s.published = true;
+        s.weight_lo = vec![1.0; 4];
+        s.moved_at = vec![9, 2, 9, 9];
+        s.clear();
+        for j in 0..4 {
+            s.consider(j, 1.0);
+        }
+        assert_eq!(s.pick, 1);
+    }
+
+    /// The published walk reaches the ring cover's optimum, as the default walk does.
+    #[test]
+    fn the_published_walk_reaches_the_ring_covers_optimum() {
+        let lp = ring_cover(12);
+        let rule = PruneRule::for_model(&lp);
+        let out = local_mip(
+            &lp,
+            &RowView::new(&lp),
+            &rule,
+            &[0.0; 12],
+            1e-6,
+            1e-4,
+            SEED,
+            Budget {
+                walk: Walk::Published,
+                feasible_first: true,
+                ..Budget::default()
+            },
+            &mut |_| {},
+            &|_| false,
+        );
+        let x = out.point.expect("a point");
+        assert_eq!(objective(&lp, &x), 6.0);
     }
 
     /// The escape with `escape_last` passes over every column's tabu but the way back of the

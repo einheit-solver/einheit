@@ -5140,6 +5140,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         } else {
             self.opts.local_mip_first_stall_passes
         };
+        // The search from the bounds nearest zero may be given its own work budget, in all and
+        // before its first point ([`Options::local_mip_first_search_passes`]).
+        let budget = match self.opts.local_mip_first_search_passes {
+            Some(p) if !key.is_finite() => local_mip::Budget {
+                passes: p,
+                first_passes: p,
+                ..local_mip::Budget::default()
+            },
+            _ => local_mip::Budget::default(),
+        };
         let seed = local_mip::SEED ^ self.stats.local_mip_runs;
         let rows = RowView::new(lp);
         let rule = self.rule;
@@ -5161,7 +5171,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 stall_passes: stall,
                 feasible_first: self.opts.local_mip_feasible_first,
                 escape_last: self.opts.local_mip_escape_last,
-                ..local_mip::Budget::default()
+                walk: self.opts.local_mip_walk,
+                ..budget
             },
             &mut |x| {
                 if let Some(x) = self.polished(x)

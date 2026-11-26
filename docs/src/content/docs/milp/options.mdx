@@ -216,7 +216,9 @@ default rule.
 | `local_mip` | `mip.heuristics.local_mip.enabled=true\|false` | <B k="carry">true</B> | On the heuristics worker, run an objective-driven local search with no LP: once from the bounds nearest zero before feasibility jump, then once from each new incumbent. |
 | `local_mip_feasible_first` | `mip.heuristics.local_mip.feasible_first=true\|false` | <B k="carry">true</B> | With Local-MIP, score moves on the rows alone until the search holds a feasible point. |
 | `local_mip_escape_last` | `mip.heuristics.local_mip.escape_last=true\|false` | <B k="carry">false</B> | With Local-MIP, the escape step at a local optimum forbids only the reverse of the move just taken, instead of every column's tabu. |
-| `local_mip_first_stall_passes` | `mip.heuristics.local_mip.first_stall_passes=P` | <B k="carry">2048</B> | With Local-MIP, the work the search from every column's bound nearest zero may spend since it last improved, in passes over the nonzeros. Searches from an incumbent keep their own stall. |
+| `local_mip_first_stall_passes` | `mip.heuristics.local_mip.first_stall_passes=P` | <B k="carry">8192</B> | With Local-MIP, the work the search from every column's bound nearest zero may spend since it last improved, in passes over the nonzeros. Searches from an incumbent keep their own stall. |
+| `local_mip_first_search_passes` | `mip.heuristics.local_mip.first_search_passes=P\|default` | <B k="carry">8192</B> | With Local-MIP, the work the search from every column's bound nearest zero may spend in all and before its first feasible point, in passes over the nonzeros. `default` keeps the budgets every search has. |
+| `local_mip_walk` | `mip.heuristics.local_mip.walk=default\|published` | <B k="carry">published</B> | The walk Local-MIP takes. `published` is Local-MIP 2.0's: each side of a row scored with its own weight, ties broken by age, easy moves in place of flips, and the method's samples and tabu. |
 | `heuristics` | `mip.heuristics."<plugin>.<item>".enabled` | <B k="off">[]</B> | Plugin heuristics. |
 
 [Full detail →](/milp/heuristics/)

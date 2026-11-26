@@ -2697,6 +2697,31 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
+        value: Value::Choice(&["default", "published"]),
+        group: Group::Heuristics,
+        help: "The walk Local-MIP takes: `published` scores each side of a row with its own \
+               weight, breaks ties by age, takes easy moves in place of flips and samples as \
+               Local-MIP 2.0 does.",
+        default: Some(|o| {
+            match o.local_mip_walk {
+                crate::mip::local_mip::Walk::Default => "default",
+                crate::mip::local_mip::Walk::Published => "published",
+            }
+            .to_owned()
+        }),
+        key: Some("mip.heuristics.local_mip.walk"),
+        fields: &[field!(local_mip_walk)],
+        apply: |p, v| {
+            p.opts.local_mip_walk = if v == "published" {
+                crate::mip::local_mip::Walk::Published
+            } else {
+                crate::mip::local_mip::Walk::Default
+            };
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
         value: Value::Text {
             metavar: "P",
             needs: "a positive number of passes",
@@ -2715,6 +2740,36 @@ pub static FLAGS: &[Flag] = &[
                 ));
             }
             p.opts.local_mip_first_stall_passes = f;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "P",
+            needs: "a positive number of passes, or `default`",
+        },
+        group: Group::Heuristics,
+        help: "With Local-MIP, the work the search from every column's bound nearest zero may \
+               spend in all and before its first feasible point, in passes over the nonzeros.",
+        default: Some(|o| {
+            o.local_mip_first_search_passes
+                .map_or_else(|| "default".to_owned(), |f| f.to_string())
+        }),
+        key: Some("mip.heuristics.local_mip.first_search_passes"),
+        fields: &[field!(local_mip_first_search_passes)],
+        apply: |p, v| {
+            if v == "default" {
+                p.opts.local_mip_first_search_passes = None;
+                return Ok(());
+            }
+            let f: f64 = count("`mip.heuristics.local_mip.first_search_passes`", v)?;
+            if !(f > 0.0 && f.is_finite()) {
+                return Err(format!(
+                    "`mip.heuristics.local_mip.first_search_passes` must be positive, got {v}"
+                ));
+            }
+            p.opts.local_mip_first_search_passes = Some(f);
             Ok(())
         },
     },
