@@ -31,6 +31,32 @@ pub const MIN_FIXED_SHARE: f64 = 0.3;
 /// nearly everything leaves the sub-MIP no room to move. Provisional, not fitted.
 pub const MAX_FIXED_SHARE: f64 = 0.8;
 
+/// How much the adaptive mutation's fixed share moves after a neighbourhood that held no better
+/// point ([`crate::mip::Options::mutation_adaptive`]). The published method's step; not fitted.
+pub const MUTATION_STEP: f64 = 0.05;
+
+/// The least share the adaptive mutation fixes. The published method's floor; not fitted.
+pub const MUTATION_FLOOR: f64 = 0.2;
+
+/// The most share the adaptive mutation fixes. The published method's ceiling; not fitted.
+pub const MUTATION_CEILING: f64 = 0.95;
+
+/// The most rounds the mutation sub-MIP's root loop runs when it runs through its stalls
+/// ([`crate::mip::Options::mutation_root_stalls`]). Provisional, not fitted.
+pub const MUTATION_ROOT_ROUNDS: u32 = 40;
+
+/// The adaptive mutation's next share after a neighbourhood fixed at `share` ended `outcome`
+/// ([`crate::mip::Options::mutation_adaptive`]): less after one searched to the end with no
+/// better point, more after one the budget ran out on, the same after a point.
+#[must_use]
+pub fn mutation_share_after(share: f64, outcome: Outcome) -> f64 {
+    match outcome {
+        Outcome::Empty => (share - MUTATION_STEP).max(MUTATION_FLOOR),
+        Outcome::BudgetOut => (share + MUTATION_STEP).min(MUTATION_CEILING),
+        Outcome::Found => share,
+    }
+}
+
 /// The sub-MIP's node budget. Provisional, not fitted.
 pub const NODE_BUDGET: u64 = 1_000;
 
@@ -586,6 +612,24 @@ mod tests {
     use super::*;
     use crate::lp::VarType;
     use crate::model::ModelBuilder;
+
+    /// The adaptive mutation's share falls a step after an empty neighbourhood and rises a step
+    /// after one the budget ran out on, within its floor and ceiling, and holds after a point.
+    #[test]
+    fn the_mutation_share_moves_by_its_outcome() {
+        let s = MAX_FIXED_SHARE;
+        assert!((mutation_share_after(s, Outcome::Empty) - (s - MUTATION_STEP)).abs() < 1e-12);
+        assert!((mutation_share_after(s, Outcome::BudgetOut) - (s + MUTATION_STEP)).abs() < 1e-12);
+        assert_eq!(mutation_share_after(s, Outcome::Found), s);
+        assert_eq!(
+            mutation_share_after(MUTATION_FLOOR, Outcome::Empty),
+            MUTATION_FLOOR
+        );
+        assert_eq!(
+            mutation_share_after(MUTATION_CEILING, Outcome::BudgetOut),
+            MUTATION_CEILING
+        );
+    }
 
     /// Mutation over ten binaries and one continuous column: the share fixes five integer
     /// columns, each at the incumbent's value, the continuous one stays free, the improvement row

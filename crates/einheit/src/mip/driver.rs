@@ -7403,8 +7403,22 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         };
         self.mutations += 1;
         let seed = self.mutations ^ ((self.me as u64) << 32);
-        let nb = submip::mutation_about(model, &centre, submip::MAX_FIXED_SHARE, seed, improve, z);
+        let share = if self.opts.mutation_adaptive {
+            self.shared.mutation_share()
+        } else {
+            submip::MAX_FIXED_SHARE
+        };
+        let nb = submip::mutation_about(model, &centre, share, seed, improve, z);
+        // With [`Options::mutation_root_stalls`] the sub-MIP's root loop runs through that many
+        // stalled rounds, any rise counting as progress, up to [`submip::MUTATION_ROOT_ROUNDS`].
+        let mut stops = self.opts.root_cut_stops;
+        if self.opts.mutation_root_stalls > 0 {
+            stops.max_rounds = submip::MUTATION_ROOT_ROUNDS;
+            stops.stall_rounds = self.opts.mutation_root_stalls;
+            stops.tailoff = 0.0;
+        }
         let sub_opts = Options {
+            root_cut_stops: stops,
             time_limit: Some(budget),
             node_limit: Some(submip::NODE_BUDGET),
             sub_mip: false,
@@ -7431,6 +7445,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             1,
         );
         self.stats.mutation_runs += 1;
+        if self.opts.mutation_adaptive {
+            let outcome = if sol.objective.is_finite() {
+                submip::Outcome::Found
+            } else if sol.status == Status::Infeasible {
+                submip::Outcome::Empty
+            } else {
+                submip::Outcome::BudgetOut
+            };
+            self.shared.record_mutation(share, outcome);
+        }
         if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
             return;
         }
@@ -11125,6 +11149,58 @@ mod tests {
         idle.on_job = true;
         idle.maybe_mutation();
         assert_eq!(idle.stats.mutation_runs, 0);
+    }
+
+    /// The adaptive mutation widens its neighbourhood after one it searched to the end without a
+    /// better point: from the optimal knapsack incumbent every neighbourhood is empty, so the
+    /// next mutation fixes a step less; without the setting the share stays where it was.
+    #[test]
+    fn an_empty_mutation_neighbourhood_widens_the_next() {
+        let mut b = ModelBuilder::new();
+        b.sense(Sense::Maximize);
+        let v: Vec<_> = (0..10)
+            .map(|j| b.add_var(format!("x{j}"), 1.0 + j as f64, 0.0, 1.0))
+            .collect();
+        let row: Vec<_> = v.iter().map(|&x| (x, 1.0)).collect();
+        b.add_constraint("cap", &row, f64::NEG_INFINITY, 4.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 10];
+        // The four most valuable items: 7 + 8 + 9 + 10 = 34, the optimum.
+        let best: Vec<f64> = (0..10).map(|j| f64::from(u8::from(j >= 6))).collect();
+        for adaptive in [false, true] {
+            let opts = Options {
+                racers: 2,
+                mutation: true,
+                mutation_adaptive: adaptive,
+                ..Options::default()
+            };
+            let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none())
+                .with_heur_queue(true, HeurTime::Thread);
+            let mut quiet = Silent;
+            let mut racer = Racer::new(&lp, &opts, &shared, 1, MostFractional, &mut quiet);
+            assert!(shared.offer(
+                Incumbent {
+                    x: best.clone(),
+                    objective: 34.0,
+                },
+                false
+            ));
+            shared.set_search_point(best.clone());
+            racer.on_job = true;
+            racer.maybe_mutation();
+            assert_eq!(racer.stats.mutation_runs, 1, "adaptive {adaptive}");
+            assert_eq!(racer.stats.mutation_found, 0, "adaptive {adaptive}");
+            let want = if adaptive {
+                submip::MAX_FIXED_SHARE - submip::MUTATION_STEP
+            } else {
+                submip::MAX_FIXED_SHARE
+            };
+            assert!(
+                (shared.mutation_share() - want).abs() < 1e-12,
+                "adaptive {adaptive}: share {}",
+                shared.mutation_share()
+            );
+        }
     }
 
     /// The workers are a count, or below 1 a share of the racers, and never every racer.

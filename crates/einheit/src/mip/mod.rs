@@ -935,8 +935,26 @@ pub struct Options {
     /// With [`mutation`](Self::mutation), a restarted search that has installed no incumbent of
     /// its own mutates the one it carries ([`restart_reference`](Self::restart_reference)), as
     /// its RINS centres on it. Off, the mutation waits for the restarted search's first
-    /// incumbent. Default **off** until the MILP gate decides.
+    /// incumbent. Default **on** (ADR 0298, the mutation widens its neighbourhood), with
+    /// [`mutation_adaptive`](Self::mutation_adaptive) and
+    /// [`mutation_root_stalls`](Self::mutation_root_stalls).
     pub mutation_carried: bool,
+    /// With [`mutation`](Self::mutation), the share of the integer columns the mutation fixes
+    /// adapts from one neighbourhood to the next, as in the published method (Rothberg 2007;
+    /// adaptive large neighbourhood search, Hendel 2022): a neighbourhood searched to the end
+    /// without a better point fixes [`submip::MUTATION_STEP`] less next time, down to
+    /// [`submip::MUTATION_FLOOR`]; one the budget ran out on fixes that much more, up to
+    /// [`submip::MUTATION_CEILING`]. It starts at [`submip::MAX_FIXED_SHARE`]. Off, every
+    /// mutation fixes that share. Default **on** (ADR 0298, the mutation widens its
+    /// neighbourhood).
+    pub mutation_adaptive: bool,
+    /// With [`mutation`](Self::mutation), the mutation sub-MIP's root cut loop runs through this
+    /// many stalled rounds, any rise of the bound counting as progress, up to
+    /// [`submip::MUTATION_ROOT_ROUNDS`] rounds; `0` keeps the search's own stop rule. A
+    /// neighbourhood that holds a better point can need a long climb of its root bound before
+    /// RENS or the tree finds the point, as on neos-3118745-obra. Default **10** (ADR 0298, the
+    /// mutation widens its neighbourhood).
+    pub mutation_root_stalls: u32,
     /// A restarted search keeps the solution pool of the search it restarts, its points carried
     /// to the restarted model as the incumbent is ([`restart_reference`](Self::restart_reference)),
     /// and until it installs an incumbent of its own crossover pairs them with the incumbent it
@@ -1536,7 +1554,9 @@ impl Default for Options {
             tempering_params: tempering::TemperingParams::default(),
             crossover: true,
             mutation: true,
-            mutation_carried: false,
+            mutation_carried: true,
+            mutation_adaptive: true,
+            mutation_root_stalls: 10,
             restart_pool: false,
             lns_rotate: false,
             proximity: false,

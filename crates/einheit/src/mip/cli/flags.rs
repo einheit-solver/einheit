@@ -2552,6 +2552,38 @@ pub static FLAGS: &[Flag] = &[
     Flag {
         name: "",
         value: ON_OFF,
+        group: Group::Heuristics,
+        help: "The share of the integer columns the mutation fixes adapts: a neighbourhood \
+               searched to the end without a better point fixes less next time, one the budget \
+               ran out on fixes more.",
+        default: Some(|o| on_off(o.mutation_adaptive)),
+        key: Some("mip.heuristics.mutation.adaptive"),
+        fields: &[field!(mutation_adaptive)],
+        apply: |p, v| {
+            p.opts.mutation_adaptive = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count of rounds",
+        },
+        group: Group::Heuristics,
+        help: "The mutation sub-MIP's root cut loop runs through this many stalled rounds, any \
+               rise of the bound counting as progress; 0 keeps the search's own stop rule.",
+        default: Some(|o| o.mutation_root_stalls.to_string()),
+        key: Some("mip.heuristics.mutation.root_stall_rounds"),
+        fields: &[field!(mutation_root_stalls)],
+        apply: |p, v| {
+            p.opts.mutation_root_stalls = count("`mip.heuristics.mutation.root_stall_rounds`", v)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
         group: Group::Search,
         help: "A restarted search keeps the solution pool of the search it restarts, and \
                crossover pairs it with the incumbent it carries.",

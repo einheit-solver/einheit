@@ -86,3 +86,46 @@ fn the_search_with_mutation_keeps_the_optimum() {
     // installs.
     eprintln!("{runs} mutation sub-MIPs");
 }
+
+fn solve_widening(lp: &Model) -> mip::Solution {
+    mip::solve(
+        lp,
+        &mip::Options {
+            racers: 2,
+            heuristic_queue: true,
+            feasibility_jump: false,
+            mutation: true,
+            mutation_carried: true,
+            mutation_adaptive: true,
+            mutation_root_stalls: 10,
+            node_limit: Some(200_000),
+            ..mip::Options::default()
+        },
+    )
+}
+
+/// Same optimum with the mutation that widens its neighbourhood and runs its sub-MIP's root loop
+/// through its stalls ([`mip::Options::mutation_adaptive`], [`mip::Options::mutation_root_stalls`],
+/// with [`mip::Options::mutation_carried`]) as with the mutation off, on the same knapsacks.
+#[test]
+fn the_search_with_the_widening_mutation_keeps_the_optimum() {
+    let mut rng = Lcg(7007);
+    let mut runs = 0;
+    for model in 0..20 {
+        let lp = knapsack(&mut rng, 90);
+        let off = solve(&lp, false);
+        let on = solve_widening(&lp);
+        assert_eq!(off.status, mip::Status::Optimal, "model {model}");
+        assert_eq!(on.status, mip::Status::Optimal, "model {model}");
+        assert!(
+            (on.objective - off.objective).abs() <= 1e-6 * off.objective.abs().max(1.0),
+            "model {model}: {} with the widening mutation, {} without",
+            on.objective,
+            off.objective
+        );
+        runs += on.mutation_runs;
+    }
+    // As above, the count is reported: the driver's
+    // `an_empty_mutation_neighbourhood_widens_the_next` pins that the share moves.
+    eprintln!("{runs} mutation sub-MIPs");
+}

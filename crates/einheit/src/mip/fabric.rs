@@ -573,6 +573,9 @@ pub(crate) struct Shared<'a> {
     /// The heuristics worker's record of which neighbourhood a node job searched and whether it
     /// found a better point ([`Options::lns_rotate`], [`LnsRecord`]).
     lns: Mutex<LnsRecord>,
+    /// The share of the integer columns the next mutation fixes, as `f64` bits
+    /// ([`Options::mutation_adaptive`]).
+    mutation_share: AtomicU64,
     /// The key of the incumbent this search started from, when a restart started it; `inf`
     /// otherwise ([`Options::restart_same_incumbent`]).
     seed_key: f64,
@@ -807,6 +810,7 @@ impl<'a> Shared<'a> {
             root_time: OnceLock::new(),
             restart_spent: false,
             lns: Mutex::new(LnsRecord::default()),
+            mutation_share: AtomicU64::new(crate::mip::submip::MAX_FIXED_SHARE.to_bits()),
             seed_key: f64::INFINITY,
             solutions: Mutex::new(Vec::new()),
             search_installs: AtomicU64::new(0),
@@ -1142,6 +1146,18 @@ impl<'a> Shared<'a> {
     /// hands it the earlier root's bound as its floor, [`Self::with_floor`]).
     pub(crate) fn restarted(&self) -> bool {
         self.restarted
+    }
+
+    /// The share of the integer columns the next mutation fixes ([`Options::mutation_adaptive`]).
+    pub(crate) fn mutation_share(&self) -> f64 {
+        f64::from_bits(self.mutation_share.load(Ordering::Relaxed))
+    }
+
+    /// A mutation fixed at `share` ended `outcome`: the next fixes
+    /// [`crate::mip::submip::mutation_share_after`].
+    pub(crate) fn record_mutation(&self, share: f64, outcome: crate::mip::submip::Outcome) {
+        let next = crate::mip::submip::mutation_share_after(share, outcome);
+        self.mutation_share.store(next.to_bits(), Ordering::Relaxed);
     }
 
     /// The neighbourhood a node job searches next among those `available`
