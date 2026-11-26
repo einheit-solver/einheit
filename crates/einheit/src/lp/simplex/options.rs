@@ -1236,14 +1236,14 @@ pub struct DebugSeams {
 /// belong to — [`DualConfig`] (on [`dual`](Self::dual)) for the dual pricer / ratio test /
 /// positive-edge / perturbation, and [`DebugSeams`] (on [`debug`](Self::debug)) for the test-only
 /// budgets. This bag now carries only the shared numerics + resource limits, the coarse structural
-/// selectors, and those nested config holders (plus the still-flat `u_back_column_scatter`
-/// factorization option, whose fold into `SparseLu`'s construction config is a follow-up).
+/// selectors, and those nested config holders, plus the factorization options the driver applies
+/// at construction (`u_back_column_scatter`, the update scheme, the sampled density observation).
 // **Pluggability Phase 1.** The dual carry's tuning levers live in the strategy configs they
 // belong to — [`DualConfig`] (on [`dual`](Self::dual)) for the dual pricer / ratio test / positive-edge
 // / perturbation, and [`DebugSeams`] (on [`debug`](Self::debug)) for the test-only budgets. This bag
 // now carries only the shared numerics + resource limits, the coarse structural selectors, and those
-// nested config holders (plus the still-flat `u_back_column_scatter` factorization lever, whose Q2 fold
-// into `SparseLu`'s construction config is a follow-up).
+// nested config holders, plus the factorization options the driver applies at construction
+// (`u_back_column_scatter`, the update scheme, the sampled density observation).
 #[derive(Debug, Clone)]
 pub struct Options {
     /// Primal feasibility tolerance `ε_feas`.
@@ -1609,17 +1609,18 @@ pub struct Options {
     /// reassociates the U-solve sum (≤1ulp/step) and can flip a ratio-test tie (a
     /// different-but-valid vertex, same optimum;
     /// REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
-    /// Affects only [`SparseLu`]; ignored by the dense-inverse oracle. *(Follow-up: fold into
-    /// `SparseLu`'s construction config so this is a factorization type choice, not a runtime
-    /// setter.)*
+    /// Affects only [`SparseLu`]; ignored by the dense-inverse oracle. The driver applies it at
+    /// construction, like the update scheme; the settings a caller gives the factorization itself
+    /// are its construction config.
     // **column-scatter U-back-solve.** When `true`, the dense FTRAN U-back-solve runs as a
     // column-elimination scatter (the same shape HiGHS's own FTRAN U-solve uses) instead of the shipped row dot-product.
     // **Default `false`** (opt-in, ADR 0002 (Pluggable strategies)): NOT bit-identical — the column-major accumulation
     // reassociates the U-solve sum (≤1ulp/step) and can flip a ratio-test tie (a different-but-valid
     // vertex, same optimum; REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)), so it stays a measure-first, oracle-gated lever until
-    // proven a net wall win. Affects only [`SparseLu`]; ignored by the dense-inverse oracle. *(Q2
-    // follow-up: fold into `SparseLu`'s construction config so this is a factorization type choice,
-    // not a runtime setter — deferred to avoid colliding with the live LU-kernel work.)*
+    // proven a net wall win. Affects only [`SparseLu`]; ignored by the dense-inverse oracle. The
+    // driver applies it at construction, like the update scheme, and `carry_identity_is_pinned`
+    // pins it here; the settings a caller gives the factorization itself are its construction
+    // config, pinned beside it.
     pub u_back_column_scatter: bool,
     /// **append FT-update scheme** (dual-store phase 3). When `true`, [`SparseLu`] uses this scheme
     /// in place of the default bump retriangularization: per pivot, delete the pivotal row/column
@@ -3584,7 +3585,7 @@ mod tests {
         // ADR 0101: the absorption walks only what can have crossed;
         // `lp.simplex.method.dual.ratio_test.absorb.collect_sparse = false` reaches the carry's support walks.
         assert!(absorb_collect_sparse);
-        // factorization lever — opt-in, off (still flat; Q2 fold pending).
+        // factorization lever — opt-in, off (applied by the driver at construction).
         assert!(!u_back_column_scatter);
         // append Forrest-Tomlin-update scheme — a default-off race arm; the carry ships.
         assert!(!ft_scheme_append);

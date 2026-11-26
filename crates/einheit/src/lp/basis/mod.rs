@@ -34,6 +34,7 @@ mod sparse_lu;
 // than to a copy of its number — if the default ever moves, the router's carry class moves with
 // it instead of silently becoming a lever.
 pub(crate) use sparse_lu::DEFAULT_REFACTOR_CLOCK_ALPHA;
+pub(crate) use sparse_lu::FactorConfig;
 pub use sparse_lu::SparseLu;
 
 // ---------------------------------------------------------------------------------------------

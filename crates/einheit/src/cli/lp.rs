@@ -927,6 +927,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use crate::lp::adaptive::instance::{CompoundRoute, DUALIZE_DEFAULT, DualizeRoute};
+use crate::lp::basis::FactorConfig;
 use crate::lp::presolve::{
     DefaultPresolve, ImpliedLayer, PresolveStats, PresolveStatus, Presolver,
 };
@@ -1276,105 +1277,70 @@ pub(crate) fn run(
         if ipm {
             return crate::lp::ipm::solve_model(model, &eff_opts, &ipm_opts);
         }
-        // the basis honors lp.simplex.factorization.markowitz_limit (exact bucketed default, cap opt-in; ADR 0002 (Pluggable strategies)).
-        let basis = match markowitz_limit {
-            Some(Some(n)) => SparseLu::with_search_limit(model.num_rows(), n),
-            Some(None) => SparseLu::with_exact_search(model.num_rows()),
-            None => SparseLu::new(model.num_rows()),
+        // The factorization: the shipped settings, with each one the command line was given in
+        // its place. Every construction-time setting is a field of `FactorConfig`, so a setting
+        // left unset here is the shipped value by construction.
+        let shipped = SparseLu::shipped();
+        let config = FactorConfig {
+            // lp.simplex.factorization.markowitz_limit: exact bucketed default, cap opt-in
+            // (ADR 0002 (Pluggable strategies)).
+            search_limit: markowitz_limit.unwrap_or(shipped.search_limit),
+            eta_budget: match eta_budget {
+                Some(k) => k,
+                None if eff_opts.rebuild_on_drift || eff_opts.rebuild_work_clock.is_some() => {
+                    simplex::ETA_CHAIN_GUARD
+                }
+                None => shipped.eta_budget,
+            },
+            hyper_ftran: hyper_ftran.unwrap_or(shipped.hyper_ftran),
+            hyper_btran: hyper_btran.unwrap_or(shipped.hyper_btran),
+            adj_guard: (
+                adj_guard_num.unwrap_or(shipped.adj_guard.0),
+                adj_guard_den.unwrap_or(shipped.adj_guard.1),
+            ),
+            u_row_growth: u_row_growth.unwrap_or(shipped.u_row_growth),
+            spike_reuse: ft_spike_reuse.unwrap_or(shipped.spike_reuse),
+            spike_reuse_sparse: ft_spike_reuse_sparse,
+            // the support-only spike clear. Raced as a PAIR with the stash above — the
+            // refused-alone verdict named this clear as the missing half.
+            spike_sparse_clear: ft_spike_sparse_clear,
+            // the update's two remaining O(m) spike gathers ride the same support.
+            spike_scan_sparse: ft_spike_scan_sparse,
+            // keep the column adjacency warm so the cheap above-window path is taken.
+            adj_warm_on_cold,
+            abover_touched_only,
+            column_driven_anchor: shipped.column_driven_anchor,
+            shift_in_elimination: shipped.shift_in_elimination,
+            // explicit INVERT backend (validated at parse).
+            invert_backend: factorize_backend
+                .as_deref()
+                .and_then(|name| SparseLu::new(0).invert_backend(name))
+                .map_or(shipped.invert_backend, |lu| lu.invert_backend_name()),
+            // the synthetic clock: no flag = the compiled clocked default (α=2, ADR 0017 (The
+            // refactorize trigger is the synthetic clock (α = 2) by default)), `off` = the
+            // disarmed pre-carry.
+            refactor_clock: refactor_clock.unwrap_or(shipped.refactor_clock),
+            // the per-call BTRAN routing cost model (default off → the fixed `K_HYPER_BTRAN`
+            // threshold).
+            btran_cost_model,
+            recip_pivots,
+            hyper_cancel: hyper_cancel.unwrap_or(shipped.hyper_cancel),
+            hyper_triangle: hyper_triangle.unwrap_or(shipped.hyper_triangle),
+            mark_walk: solve_mark_walk.unwrap_or(shipped.mark_walk),
+            reach_in_place: solve_reach_in_place.unwrap_or(shipped.reach_in_place),
+            key_order: solve_key_order.unwrap_or(shipped.key_order),
+            invert_single_pass: invert_single_pass.unwrap_or(shipped.invert_single_pass),
+            invert_persist: invert_persist.unwrap_or(shipped.invert_persist),
+            dense_lean: dense_solve_lean.unwrap_or(shipped.dense_lean),
+            invert_col_repair: invert_col_repair.unwrap_or(shipped.invert_col_repair),
+            // the blocked B⁻ᵀ row-norms DSE recompute is the shipped default (Sprint-ON flip);
+            // `lp.simplex.method.dual.pricing.steepest.recompute = "per_row"` sets
+            // `dse_recompute_batched=false` → the per-row BTRAN carry.
+            dse_recompute_batched,
+            dse_batch_tile: dse_batch_tile.unwrap_or(shipped.dse_batch_tile),
         };
-        // the eta-budget override chains AFTER construction so the no-flag path is untouched.
-        let basis = match eta_budget {
-            Some(k) => basis.eta_budget(k),
-            None if eff_opts.rebuild_on_drift || eff_opts.rebuild_work_clock.is_some() => {
-                basis.eta_budget(simplex::ETA_CHAIN_GUARD)
-            }
-            None => basis,
-        };
-        let basis = match hyper_ftran {
-            Some(d) => basis.hyper_ftran(d),
-            None => basis,
-        };
-        let basis = match hyper_btran {
-            Some(d) => basis.hyper_btran(d),
-            None => basis,
-        };
-        let basis = match (adj_guard_num, adj_guard_den) {
-            (None, None) => basis,
-            (n, d) => {
-                let (num, den) = SparseLu::shipped().adj_guard;
-                basis.adj_guard_ratio(n.unwrap_or(num), d.unwrap_or(den))
-            }
-        };
-        let basis = match u_row_growth {
-            Some(g) => basis.u_row_growth(g),
-            None => basis,
-        };
-        let basis = match ft_spike_reuse {
-            Some(on) => basis.ft_spike_reuse(on),
-            None => basis,
-        };
-        let basis = basis.ft_spike_reuse_sparse(ft_spike_reuse_sparse);
-        // the support-only spike clear. Raced as a PAIR with the stash above — the
-        // refused-alone verdict named this clear as the missing half.
-        let basis = basis.ft_spike_sparse_clear(ft_spike_sparse_clear);
-        // the update's two remaining O(m) spike gathers ride the same support.
-        let basis = basis.ft_spike_scan_sparse(ft_spike_scan_sparse);
-        // keep the column adjacency warm so the cheap above-window path is taken.
-        let basis = basis.adj_warm_on_cold(adj_warm_on_cold);
-        let basis = basis.abover_touched_only(abover_touched_only);
-        // explicit INVERT backend (validated at parse; expect can't fire).
-        let basis = match factorize_backend.as_deref() {
-            Some(name) => basis
-                .invert_backend(name)
-                .expect("backend validated at flag parse"),
-            None => basis,
-        };
-        // the synthetic-clock override chains AFTER construction; no flag = the compiled
-        // clocked default (α=2, ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)), `off` = the disarmed pre-carry.
-        let basis = match refactor_clock {
-            Some(Some(alpha)) => basis.refactor_clock(alpha),
-            Some(None) => basis.refactor_clock_off(),
-            None => basis,
-        };
-        // opt into the per-call BTRAN routing cost model (default off → shipped path is the
-        // fixed `K_HYPER_BTRAN` threshold, byte-for-byte unchanged).
-        basis.set_btran_cost_model(btran_cost_model);
-        basis.set_recip_pivots(recip_pivots);
-        // the hyper-sparse cancel: chained only when the flag was passed (no flag = the
-        // compiled default).
-        if let Some(fraction) = hyper_cancel {
-            basis.set_hyper_cancel(fraction);
-        }
-        if let Some(fraction) = hyper_triangle {
-            basis.set_hyper_triangle(fraction);
-        }
-        if let Some(on) = solve_mark_walk {
-            basis.set_solve_mark_walk(on);
-        }
-        if let Some(on) = solve_reach_in_place {
-            basis.set_solve_reach_in_place(on);
-        }
-        if let Some(on) = solve_key_order {
-            basis.set_solve_key_order(on);
-        }
-        if let Some(on) = invert_single_pass {
-            basis.set_invert_single_pass(on);
-        }
-        if let Some(on) = invert_persist {
-            basis.set_invert_persist(on);
-        }
-        if let Some(on) = dense_solve_lean {
-            basis.set_dense_solve_lean(on);
-        }
-        if let Some(on) = invert_col_repair {
-            basis.set_invert_col_repair(on);
-        }
-        // the blocked B⁻ᵀ row-norms DSE recompute is the shipped default (Sprint-ON flip);
-        // `lp.simplex.method.dual.pricing.steepest.recompute = "per_row"` sets `dse_recompute_batched=false` → the per-row BTRAN carry.
-        basis.set_dse_recompute_batched(dse_recompute_batched);
-        if let Some(lanes) = dse_batch_tile {
-            basis.set_dse_batch_tile(lanes);
-        }
+        let basis = SparseLu::with_config(model.num_rows(), &config)
+            .expect("backend validated at flag parse");
         // `eff_opts` already carries the inc2 routing decision (computed on the RAW model
         // above — its network character predicts the crash win even after presolve reshapes it).
         match pricer {

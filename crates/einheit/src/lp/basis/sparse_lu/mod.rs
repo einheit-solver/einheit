@@ -870,9 +870,19 @@ enum FtScheme {
 /// u32::MAX`).
 const AP_TOMBSTONE: u32 = u32::MAX;
 
-/// The settings a factorization built by [`SparseLu::new`] runs with ([`SparseLu::shipped`]).
+/// Every setting of a [`SparseLu`] that a caller may choose at construction: what
+/// [`SparseLu::new`] runs is [`SparseLu::shipped`], and [`SparseLu::with_config`] builds one from
+/// any value of it. The command line builds its factorization this way, so each factorization
+/// setting it exposes is a field here, and [`SparseLu::config`] reads the same fields back.
+///
+/// `with_config` and `config` each name every field without `..`, and a test pins the shipped
+/// value of each and checks that a non-default value round-trips. A new construction-time setting
+/// therefore cannot reach the command line without its shipped value being pinned. The settings
+/// the simplex driver applies from its own options (the update scheme, the column-scatter
+/// back-solve, the sampled density observation) are fields of
+/// [`Options`](crate::lp::simplex::Options), pinned there.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct ShippedSettings {
+pub(crate) struct FactorConfig {
     /// The Markowitz pivot search's candidate cap; `None` is the exact search.
     pub(crate) search_limit: Option<usize>,
     /// The count of basis updates that forces a rebuild.
@@ -887,8 +897,32 @@ pub(crate) struct ShippedSettings {
     pub(crate) u_row_growth: u32,
     /// Whether the update reuses the entering solve's intermediate result.
     pub(crate) spike_reuse: bool,
+    /// Whether that reuse keeps the intermediate result's support.
+    pub(crate) spike_reuse_sparse: bool,
+    /// Whether the update clears its spike over the support only.
+    pub(crate) spike_sparse_clear: bool,
+    /// Whether the update's spike gathers walk the support only.
+    pub(crate) spike_scan_sparse: bool,
+    /// Whether a cold rebuild keeps the column adjacency warm.
+    pub(crate) adj_warm_on_cold: bool,
+    /// Whether the above-window update path walks only the touched rows.
+    pub(crate) abover_touched_only: bool,
+    /// Whether the column-driven update anchors its delete bookkeeping.
+    pub(crate) column_driven_anchor: bool,
+    /// Whether the update shifts eliminated entries inside the elimination.
+    pub(crate) shift_in_elimination: bool,
+    /// The factorization kernel's name.
+    pub(crate) invert_backend: &'static str,
     /// The refactorization clock's fill factor; `None` is the disarmed clock.
     pub(crate) refactor_clock: Option<f64>,
+    /// Whether each backward solve is routed by a per-call cost estimate.
+    pub(crate) btran_cost_model: bool,
+    /// Whether the triangular solves multiply by stored reciprocal pivots.
+    pub(crate) recip_pivots: bool,
+    /// The hyper-sparse cancel's fraction; `None` is the compiled default.
+    pub(crate) hyper_cancel: Option<f64>,
+    /// The hyper-sparse triangle's fraction; `None` is the compiled default.
+    pub(crate) hyper_triangle: Option<f64>,
     /// Whether a sparse solve orders its reached set by a mark walk.
     pub(crate) mark_walk: bool,
     /// Whether a sparse solve's reachability search runs in place.
@@ -903,6 +937,8 @@ pub(crate) struct ShippedSettings {
     pub(crate) dense_lean: bool,
     /// Whether the elimination's column statistics are repaired column-wise.
     pub(crate) invert_col_repair: bool,
+    /// Whether the weight recompute runs the blocked kernel.
+    pub(crate) dse_recompute_batched: bool,
     /// The right-hand sides per pass of the blocked weight recompute.
     pub(crate) dse_batch_tile: usize,
 }
@@ -3100,26 +3136,111 @@ impl SparseLu {
     /// What a factorization built by [`new`](Self::new) runs, read by the command line so that
     /// `einheit config` prints the shipped value of each factorization setting instead of a
     /// second copy of it.
-    pub(crate) fn shipped() -> ShippedSettings {
-        let lu = Self::new(0);
-        ShippedSettings {
-            search_limit: lu.search_limit,
-            eta_budget: lu.eta_budget.get(),
-            hyper_ftran: lu.hyper_ftran,
-            hyper_btran: lu.hyper_btran,
-            adj_guard: (lu.adj_guard_num, lu.adj_guard_den),
-            u_row_growth: lu.u_rows.growth,
-            spike_reuse: lu.ft_spike_reuse,
-            refactor_clock: lu.refactor_clock_alpha.get(),
-            mark_walk: lu.solve_mark_walk.get(),
-            reach_in_place: lu.solve_reach_in_place.get(),
-            key_order: lu.solve_key_order.get(),
-            invert_single_pass: lu.invert_single_pass.get(),
-            invert_persist: lu.invert_persist.get(),
-            dense_lean: lu.dense_solve_lean.get(),
-            invert_col_repair: lu.invert_col_repair.get(),
-            dse_batch_tile: lu.dse_batch_tile.get(),
+    pub(crate) fn shipped() -> FactorConfig {
+        Self::new(0).config()
+    }
+
+    /// The construction-time settings this factorization runs with.
+    pub(crate) fn config(&self) -> FactorConfig {
+        FactorConfig {
+            search_limit: self.search_limit,
+            eta_budget: self.eta_budget.get(),
+            hyper_ftran: self.hyper_ftran,
+            hyper_btran: self.hyper_btran,
+            adj_guard: (self.adj_guard_num, self.adj_guard_den),
+            u_row_growth: self.u_rows.growth,
+            spike_reuse: self.ft_spike_reuse,
+            spike_reuse_sparse: self.ft_spike_reuse_sparse,
+            spike_sparse_clear: self.ft_spike_sparse_clear,
+            spike_scan_sparse: self.ft_spike_scan_sparse,
+            adj_warm_on_cold: self.adj_warm_on_cold,
+            abover_touched_only: self.abover_touched_only,
+            column_driven_anchor: self.column_driven_anchor,
+            shift_in_elimination: self.shift_in_elimination,
+            invert_backend: self.kernel.name(),
+            refactor_clock: self.refactor_clock_alpha.get(),
+            btran_cost_model: self.btran_cost_model.get(),
+            recip_pivots: self.recip_pivots.get(),
+            hyper_cancel: self.hyper_cancel.get(),
+            hyper_triangle: self.hyper_triangle.get(),
+            mark_walk: self.solve_mark_walk.get(),
+            reach_in_place: self.solve_reach_in_place.get(),
+            key_order: self.solve_key_order.get(),
+            invert_single_pass: self.invert_single_pass.get(),
+            invert_persist: self.invert_persist.get(),
+            dense_lean: self.dense_solve_lean.get(),
+            invert_col_repair: self.invert_col_repair.get(),
+            dse_recompute_batched: self.dse_recompute_batched.get(),
+            dse_batch_tile: self.dse_batch_tile.get(),
         }
+    }
+
+    /// A factorization sized for `m` rows that runs `config`. Each setting goes through the
+    /// builder or setter that owns it, so its clamps apply; `None` when `invert_backend` names no
+    /// kernel.
+    pub(crate) fn with_config(m: usize, config: &FactorConfig) -> Option<Self> {
+        let FactorConfig {
+            search_limit,
+            eta_budget,
+            hyper_ftran,
+            hyper_btran,
+            adj_guard: (adj_num, adj_den),
+            u_row_growth,
+            spike_reuse,
+            spike_reuse_sparse,
+            spike_sparse_clear,
+            spike_scan_sparse,
+            adj_warm_on_cold,
+            abover_touched_only,
+            column_driven_anchor,
+            shift_in_elimination,
+            invert_backend,
+            refactor_clock,
+            btran_cost_model,
+            recip_pivots,
+            hyper_cancel,
+            hyper_triangle,
+            mark_walk,
+            reach_in_place,
+            key_order,
+            invert_single_pass,
+            invert_persist,
+            dense_lean,
+            invert_col_repair,
+            dse_recompute_batched,
+            dse_batch_tile,
+        } = *config;
+        let lu = Self::new(m)
+            .markowitz_cap(search_limit)
+            .eta_budget(eta_budget)
+            .hyper_ftran(hyper_ftran)
+            .hyper_btran(hyper_btran)
+            .adj_guard_ratio(adj_num, adj_den)
+            .u_row_growth(u_row_growth)
+            .ft_spike_reuse(spike_reuse)
+            .ft_spike_reuse_sparse(spike_reuse_sparse)
+            .ft_spike_sparse_clear(spike_sparse_clear)
+            .ft_spike_scan_sparse(spike_scan_sparse)
+            .adj_warm_on_cold(adj_warm_on_cold)
+            .abover_touched_only(abover_touched_only)
+            .column_driven_anchor(column_driven_anchor)
+            .shift_in_elimination(shift_in_elimination)
+            .invert_backend(invert_backend)?;
+        lu.set_refactor_clock_alpha(refactor_clock);
+        lu.set_btran_cost_model(btran_cost_model);
+        lu.set_recip_pivots(recip_pivots);
+        lu.set_hyper_cancel(hyper_cancel);
+        lu.set_hyper_triangle(hyper_triangle);
+        lu.set_solve_mark_walk(mark_walk);
+        lu.set_solve_reach_in_place(reach_in_place);
+        lu.set_solve_key_order(key_order);
+        lu.set_invert_single_pass(invert_single_pass);
+        lu.set_invert_persist(invert_persist);
+        lu.set_dense_solve_lean(dense_lean);
+        lu.set_invert_col_repair(invert_col_repair);
+        lu.set_dse_recompute_batched(dse_recompute_batched);
+        lu.set_dse_batch_tile(dse_batch_tile);
+        Some(lu)
     }
 
     /// A factorization sized for `m` rows with an explicit eta-budget backstop `k` (the count cap
@@ -4560,5 +4681,130 @@ mod uleg_diagonal_layout_tests {
             "FT updates took but left no off-diagonal U fill to inspect — the invariant held only \
              vacuously through the chain"
         );
+    }
+}
+
+#[cfg(test)]
+mod factor_config_tests {
+    use super::*;
+
+    /// The shipped value of every construction-time setting, destructured without `..`: a new
+    /// field fails to compile here until its shipped value is written down, and a changed default
+    /// fails until this test is changed with it.
+    #[test]
+    fn the_shipped_factorization_is_pinned() {
+        let FactorConfig {
+            search_limit,
+            eta_budget,
+            hyper_ftran,
+            hyper_btran,
+            adj_guard,
+            u_row_growth,
+            spike_reuse,
+            spike_reuse_sparse,
+            spike_sparse_clear,
+            spike_scan_sparse,
+            adj_warm_on_cold,
+            abover_touched_only,
+            column_driven_anchor,
+            shift_in_elimination,
+            invert_backend,
+            refactor_clock,
+            btran_cost_model,
+            recip_pivots,
+            hyper_cancel,
+            hyper_triangle,
+            mark_walk,
+            reach_in_place,
+            key_order,
+            invert_single_pass,
+            invert_persist,
+            dense_lean,
+            invert_col_repair,
+            dse_recompute_batched,
+            dse_batch_tile,
+        } = SparseLu::shipped();
+        assert_eq!(search_limit, Some(8));
+        assert_eq!(eta_budget, 200);
+        assert_eq!(hyper_ftran, 0.1);
+        assert_eq!(hyper_btran, 0.15);
+        assert_eq!(adj_guard, (7, 5));
+        assert_eq!(u_row_growth, 2);
+        assert!(spike_reuse);
+        assert!(spike_reuse_sparse);
+        assert!(spike_sparse_clear);
+        assert!(spike_scan_sparse);
+        assert!(!adj_warm_on_cold);
+        assert!(abover_touched_only);
+        assert!(!column_driven_anchor);
+        assert!(!shift_in_elimination);
+        assert_eq!(invert_backend, "bump");
+        assert_eq!(refactor_clock, Some(2.0));
+        assert!(!btran_cost_model);
+        assert!(!recip_pivots);
+        assert_eq!(hyper_cancel, None);
+        assert_eq!(hyper_triangle, None);
+        assert!(mark_walk);
+        assert!(reach_in_place);
+        assert!(key_order);
+        assert!(invert_single_pass);
+        assert!(invert_persist);
+        assert!(dense_lean);
+        assert!(invert_col_repair);
+        assert!(dse_recompute_batched);
+        assert_eq!(dse_batch_tile, 32);
+    }
+
+    /// A configuration with every setting moved off its shipped value reads back unchanged: each
+    /// field reaches the factorization through `with_config` and is read from it by `config`, so a
+    /// field wired in only one direction fails here.
+    #[test]
+    fn every_setting_reaches_the_factorization_and_reads_back() {
+        let shipped = SparseLu::shipped();
+        let moved = FactorConfig {
+            search_limit: None,
+            eta_budget: 64,
+            hyper_ftran: 0.25,
+            hyper_btran: 0.3,
+            adj_guard: (3, 2),
+            u_row_growth: 4,
+            spike_reuse: !shipped.spike_reuse,
+            spike_reuse_sparse: !shipped.spike_reuse_sparse,
+            spike_sparse_clear: !shipped.spike_sparse_clear,
+            spike_scan_sparse: !shipped.spike_scan_sparse,
+            adj_warm_on_cold: !shipped.adj_warm_on_cold,
+            abover_touched_only: !shipped.abover_touched_only,
+            column_driven_anchor: !shipped.column_driven_anchor,
+            shift_in_elimination: !shipped.shift_in_elimination,
+            invert_backend: "markowitz",
+            refactor_clock: None,
+            btran_cost_model: !shipped.btran_cost_model,
+            recip_pivots: !shipped.recip_pivots,
+            hyper_cancel: Some(0.5),
+            hyper_triangle: Some(0.25),
+            mark_walk: !shipped.mark_walk,
+            reach_in_place: !shipped.reach_in_place,
+            key_order: !shipped.key_order,
+            invert_single_pass: !shipped.invert_single_pass,
+            invert_persist: !shipped.invert_persist,
+            dense_lean: !shipped.dense_lean,
+            invert_col_repair: !shipped.invert_col_repair,
+            dse_recompute_batched: !shipped.dse_recompute_batched,
+            dse_batch_tile: 8,
+        };
+        let lu = SparseLu::with_config(4, &moved).expect("markowitz is a kernel");
+        assert_eq!(lu.config(), moved);
+        let lu = SparseLu::with_config(4, &shipped).expect("the shipped kernel exists");
+        assert_eq!(lu.config(), shipped);
+    }
+
+    /// An unknown kernel name builds nothing.
+    #[test]
+    fn an_unknown_kernel_builds_nothing() {
+        let config = FactorConfig {
+            invert_backend: "no-such-kernel",
+            ..SparseLu::shipped()
+        };
+        assert!(SparseLu::with_config(4, &config).is_none());
     }
 }
