@@ -130,4 +130,9 @@ pub(super) struct PrimalSimplex {
     pub(super) phase1_widened: bool,
     /// Stalls phase 1 and phase 2 broke by widening bounds (`Solution::primal_stall_perturbations`).
     pub(super) stall_perturbations: u64,
+    /// The pivot threshold the factorization was last rebuilt at before phase 1 read a minimum
+    /// with an uncertified residual: `0.0` until the first such minimum. Phase 1 rebuilds at a
+    /// stricter threshold while the factorization can still escalate it, and gives the verdict
+    /// only once it cannot.
+    pub(super) phase1_verdict_threshold: f64,
 }

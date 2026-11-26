@@ -199,6 +199,8 @@ impl<'a> Solver<'a> {
         // prove out ends the solve on an infeasible point, never `Infeasible`.
         if self.phase1_ray_certifies() {
             Some(Status::Infeasible)
+        } else if self.phase1_rebuild_stricter() {
+            None
         } else {
             self.core.infeasible_point = true;
             // The cold entry hands a primal-driver solve that ends here to the dual driver
@@ -206,6 +208,29 @@ impl<'a> Solver<'a> {
             self.core.phase1_dual_handoff = self.core.opts.driver == Driver::Primal;
             Some(Status::IterationLimit)
         }
+    }
+
+    /// Rebuild the factorization at a stricter pivot threshold before an uncertified phase-1
+    /// minimum is taken as final. A minimum whose residual no ray certifies can come from an
+    /// ill-conditioned factorization: its basic values, and the phase-1 reduced costs priced on
+    /// them, are only as accurate as the pivots it admitted. While the factorization can still
+    /// raise its threshold, rebuild on the stricter one, settle the values, and let the loop price
+    /// again. Returns `false` once the threshold is at its cap (or the factorization has none),
+    /// so the verdict is given at most a few rebuilds later.
+    fn phase1_rebuild_stricter(&mut self) -> bool {
+        let threshold = self.core.basis_fact.escalate_pivot_threshold_hint();
+        if threshold <= self.primal.phase1_verdict_threshold {
+            return false;
+        }
+        self.primal.phase1_verdict_threshold = threshold;
+        self.core.pivot_threshold_escalations += 1;
+        self.core.other_refactorizes += 1;
+        self.refactorize_basis();
+        if self.core.singular_basis {
+            return false;
+        }
+        self.core.settle_basic_values();
+        true
     }
 
     /// Whether the phase-1 objective proves infeasibility: a Farkas certificate against the
@@ -1887,11 +1912,11 @@ mod phase1_certificate_tests {
         }
     }
 
-    /// The phase-1 decision on the all-logical basis, fresh factors: the slack is basic and violated
-    /// (both structurals sit at `0`). Calling the handler directly stands in for a pricing pass that
+    /// A solver on the all-logical basis, fresh factors: the slack is basic and violated (both
+    /// structurals sit at `0`). Calling the phase-1 handler on it stands in for a pricing pass that
     /// found no improving candidate, which is the state a tolerance-bound stall reaches on a
     /// feasible model.
-    fn phase1_verdict(lp: &Model) -> Option<Status> {
+    fn stalled(lp: &Model) -> Solver<'_> {
         let opts = Box::leak(Box::new(Options {
             driver: Driver::Primal,
             presolve: PresolveMode::Off,
@@ -1912,7 +1937,19 @@ mod phase1_certificate_tests {
             "the all-logical basis is nonsingular"
         );
         assert_eq!(s.core.basis_fact.eta_count(), 0, "fresh factors");
-        s.phase1_handle_no_progress()
+        s
+    }
+
+    /// The handler's answer once it gives one: a `None` asks the loop to price again, which on
+    /// this stall finds nothing, so the handler is asked again (a bounded number of times).
+    fn phase1_verdict(lp: &Model) -> Option<Status> {
+        let mut s = stalled(lp);
+        for _ in 0..8 {
+            if let Some(status) = s.phase1_handle_no_progress() {
+                return Some(status);
+            }
+        }
+        None
     }
 
     /// A stall on a feasible model is not a proof: the phase-1 rays do not certify, so the solve
@@ -1934,5 +1971,32 @@ mod phase1_certificate_tests {
     fn the_same_state_on_an_infeasible_model_is_declared_infeasible() {
         let verdict = phase1_verdict(&one_row(3.0));
         assert_eq!(verdict, Some(Status::Infeasible));
+    }
+
+    /// An uncertified minimum is read again on a factorization rebuilt at a stricter pivot
+    /// threshold before it ends the solve, and only once the threshold is at its cap does it end
+    /// it. stat96v1's post-dual cleanup stopped on 34 basics off by at most 3e-6 at the default
+    /// threshold and ended the solve as a numerical failure; rebuilt at the stricter one, the
+    /// cleanup prices on.
+    // Before the rebuild the first call returned `IterationLimit`.
+    #[test]
+    fn an_uncertified_minimum_is_read_again_on_a_stricter_factorization() {
+        let lp = one_row(1.0);
+        let mut s = stalled(&lp);
+        assert_eq!(
+            s.phase1_handle_no_progress(),
+            None,
+            "the first uncertified minimum rebuilds and prices again"
+        );
+        assert_eq!(s.core.pivot_threshold_escalations, 1);
+        assert!(s.primal.phase1_verdict_threshold > 0.1);
+        assert!(!s.core.infeasible_point);
+        assert_eq!(
+            s.phase1_handle_no_progress(),
+            Some(Status::IterationLimit),
+            "at the threshold's cap the minimum ends the solve"
+        );
+        assert!(s.core.infeasible_point);
+        assert_eq!(s.core.pivot_threshold_escalations, 1);
     }
 }

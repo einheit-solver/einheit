@@ -2296,6 +2296,7 @@ impl<'a> Solver<'a> {
                 stall_bounds: Vec::new(),
                 phase1_widened: false,
                 stall_perturbations: 0,
+                phase1_verdict_threshold: 0.0,
             },
             // The dual backend's strategies + the state they maintain (Phase 4), likewise.
             dual: DualSimplex {
