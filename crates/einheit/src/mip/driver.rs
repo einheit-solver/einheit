@@ -4620,6 +4620,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 if let Some(r) = self.probe_checkpoint() {
                     return self.restart_outcome(r);
                 }
+                // An incumbent found beside the root LP (Local-MIP, feasibility jump) may already
+                // sit within the gap limit of its bound: the search stops there, as the tree's
+                // loop would at its first node.
+                if self.root_within_gap(root.objective) {
+                    return self.end_race(Stop::Gap);
+                }
                 // With [`Options::fix_propagate_before_cuts`], fix-and-propagate walks from the root LP's
                 // own point and basis, before the cut loop: the loop can spend the time the walks
                 // need, the cut point can send both walks into contradictions that the root LP's
@@ -9491,6 +9497,18 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         k
     }
 
+    /// Whether the incumbent sits within the gap limit ([`Options::mip_gap`]) of the root's LP
+    /// bound `objective` (model sense) and above it: the root's bound bounds every point, so the
+    /// gap the tree's loop reads at its first node is this one.
+    fn root_within_gap(&self, objective: f64) -> bool {
+        let inc = self.shared.incumbent_key();
+        if self.opts.mip_gap <= 0.0 || !inc.is_finite() || !objective.is_finite() {
+            return false;
+        }
+        let raw = inc - self.key(objective);
+        raw > 0.0 && raw <= self.opts.mip_gap * inc.abs().max(1.0)
+    }
+
     /// The current global relative gap `(incumbent − best open bound) / max(1, |incumbent|)`, in
     /// key space. `None` when it cannot stop the search: no incumbent, an empty frontier (the
     /// next pop closes the exact proof — report `Optimal`, not an under-claimed `GapLimit`), or
@@ -12832,6 +12850,50 @@ mod tests {
             assert!(o.root.lp_bound.is_nan(), "{halt:?}: the root LP concluded");
             assert_eq!(root.0, want, "{halt:?}");
         }
+    }
+
+    /// An incumbent within the gap limit of the root LP's bound ends the search at the root, before
+    /// its cut loop: the tree's loop would stop at its first node on the same gap, after the root's
+    /// cuts and processing had been paid for.
+    #[test]
+    fn an_incumbent_within_the_gap_of_the_root_lp_stops_the_search_at_the_root() {
+        // min −3x − 2y  s.t.  3x + 4y ≤ 6,  x, y binary: the root LP is −4.5, the incumbent −3,
+        // a gap of 1.5 over |−3|, which a gap limit of 0.5 accepts.
+        let mut b = ModelBuilder::new();
+        let x = b.add_var("x", -3.0, 0.0, 1.0);
+        let y = b.add_var("y", -2.0, 0.0, 1.0);
+        b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        let opts = Options {
+            racers: 1,
+            mip_gap: 0.5,
+            root_lp: RootLp::Dual,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![1.0, 0.0],
+                objective: -3.0,
+            },
+            false
+        ));
+        let mut quiet = Silent;
+        let o = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet).run();
+        let o = merge(&shared, vec![o]);
+        assert_eq!(o.status, Status::GapLimit);
+        assert!(
+            (o.root.lp_bound + 4.5).abs() < 1e-9,
+            "the root LP concluded at {}",
+            o.root.lp_bound
+        );
+        assert_eq!(o.root.cut_rounds, 0, "the cut loop ran");
+        assert!(
+            (o.dual_key + 4.5).abs() < 1e-9,
+            "the bound reported is the root LP's, not {}",
+            o.dual_key
+        );
     }
 
     /// The root event carries the root's LP bound when an incumbent came first: the root is in
