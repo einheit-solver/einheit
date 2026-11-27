@@ -1769,7 +1769,10 @@ impl<'a> Solver<'a> {
                 // a pivot below the resolution of its entering column is refused the same way,
                 // until a pick stands or the row has no entering.
                 while let Some(q) = pick.as_ref().map(|e| e.0)
-                    && let Some(bar) = self.unresolved_pivot_bar(p, q, alpha[q])
+                    && let Some(bar) = {
+                        let scale = self.unresolved_scan_scale(alpha[q], &alpha);
+                        self.unresolved_pivot_bar(p, q, alpha[q], scale)
+                    }
                 {
                     pick = self.dual_ratio_test_bfrt_retry(
                         bar,
@@ -1839,7 +1842,11 @@ impl<'a> Solver<'a> {
                 };
                 // a pivot below the resolution of its entering column (see the BFRT arm above).
                 while let Some(q) = pick.map(|e| e.0)
-                    && let Some(bar) = self.unresolved_pivot_bar(p, q, self.core.alpha_buf[q])
+                    && let Some(bar) = {
+                        let scale = self
+                            .unresolved_scan_scale(self.core.alpha_buf[q], &self.core.alpha_buf);
+                        self.unresolved_pivot_bar(p, q, self.core.alpha_buf[q], scale)
+                    }
                 {
                     pick = self.dual_ratio_test_retry(
                         bar,

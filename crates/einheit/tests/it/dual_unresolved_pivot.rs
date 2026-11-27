@@ -30,8 +30,13 @@ use crate::common::fixture;
 
 /// The round's relaxation, the basis its re-solve started from, and the node's bound changes.
 fn round() -> (Model, Vec<BasisStatus>, Vec<(usize, f64, f64)>) {
-    let lp = parse_mps(&fixture("cut-round-cutoff-infeasible.mps")).expect("parse");
-    let basis: Vec<BasisStatus> = fixture("cut-round-cutoff-infeasible.basis")
+    captured("cut-round-cutoff-infeasible")
+}
+
+/// A captured re-solve: the relaxation `<stem>.mps`, its starting basis and its bound changes.
+fn captured(stem: &str) -> (Model, Vec<BasisStatus>, Vec<(usize, f64, f64)>) {
+    let lp = parse_mps(&fixture(&format!("{stem}.mps"))).expect("parse");
+    let basis: Vec<BasisStatus> = fixture(&format!("{stem}.basis"))
         .trim()
         .bytes()
         .map(|b| match b {
@@ -42,7 +47,7 @@ fn round() -> (Model, Vec<BasisStatus>, Vec<(usize, f64, f64)>) {
         })
         .collect();
     assert_eq!(basis.len(), lp.num_cols() + lp.num_rows());
-    let bounds = fixture("cut-round-cutoff-infeasible.bounds")
+    let bounds = fixture(&format!("{stem}.bounds"))
         .lines()
         .map(|line| {
             let mut fields = line.split_whitespace();
@@ -145,6 +150,67 @@ fn without_the_refusal_a_choice_the_repair_outdated_is_made_again() {
 #[test]
 fn the_round_is_infeasible_from_a_cold_start() {
     let (mut lp, _, bounds) = round();
+    for (j, lower, upper) in bounds {
+        lp.col_lower[j] = lower;
+        lp.col_upper[j] = upper;
+    }
+    for opts in [
+        Options::default(),
+        Options {
+            presolve: PresolveMode::Off,
+            ..Options::default()
+        },
+    ] {
+        let sol = solve(&lp, &opts);
+        assert_eq!(
+            sol.status,
+            Status::Infeasible,
+            "presolve {:?}",
+            opts.presolve
+        );
+    }
+}
+
+/// **A pivot that clears the absolute bar only because its row is large.** The second fixture is
+/// a node LP of a mutation sub-MIP (16 columns, 42 rows), with its starting basis and the node's
+/// bound changes. Its warm dual takes a genuine pivot of `9e-7` on its seventh step, which leaves
+/// the basis nearly singular; three pivots later, on fresh factors, the ratio test picks an
+/// element of `1.3e-6` by its row, whose largest entry is about 10, and `5.7e-6`, of the
+/// opposite sign, by its entering column, whose largest entry is `1.1e9`. Read against its row
+/// the pivot is small, its column is read, and it is refused as below the column's resolution.
+fn node() -> (Model, Vec<BasisStatus>, Vec<(usize, f64, f64)>) {
+    captured("node-dual-pivot-sign")
+}
+
+#[test]
+fn the_warm_dual_reads_a_pivot_against_its_rows_scale() {
+    let (lp, basis, bounds) = node();
+    let warm = WarmStart {
+        basis: &basis,
+        bound_changes: &bounds,
+    };
+    let stateless = reoptimize(&lp, &warm, &node_opts());
+    let on_handle = LpReopt::new().reoptimize(&lp, &warm, &node_opts());
+    for (sol, what) in [(&stateless, "stateless"), (&on_handle, "on a fresh handle")] {
+        assert_eq!(
+            (sol.status, sol.stop_reason),
+            (Status::Infeasible, StopReason::Concluded),
+            "the warm start {what} ended {:?} after {} pivots and {} repairs",
+            sol.stop_reason,
+            sol.iters,
+            sol.singular_repairs
+        );
+        assert!(
+            sol.dual_unresolved_pivot_rejects >= 1,
+            "{what}: no pivot was refused, so the node no longer reads the rule"
+        );
+        assert_eq!(sol.singular_repairs, 0, "{what}");
+    }
+}
+
+#[test]
+fn the_node_is_infeasible_from_a_cold_start() {
+    let (mut lp, _, bounds) = node();
     for (j, lower, upper) in bounds {
         lp.col_lower[j] = lower;
         lp.col_upper[j] = upper;

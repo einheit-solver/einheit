@@ -48,9 +48,11 @@ pub(super) const CROSSING_CAP_TIE_WIDTH: usize = 16;
 /// `small_pivot_bar`.
 pub(crate) const SMALL_PIVOT_SCAN_BAR: f64 = 1e-2;
 
-/// Below this absolute magnitude a chosen pivot is checked against its entering column before
-/// it is taken (`unresolved_pivot_bar`). It is the pivot tolerance's top tier: past twenty
-/// updates no smaller pivot is admitted at all, so the check runs on fresh factors only.
+/// Below this magnitude, in units of its row's largest nonbasic entry when that entry exceeds 1,
+/// a chosen pivot is checked against its entering column before it is taken
+/// (`unresolved_pivot_bar`). In absolute terms it is the pivot tolerance's top tier: past twenty
+/// updates no smaller pivot is admitted at all. Read against the row's scale, it also reaches a
+/// pivot that clears the tier only because its row is large.
 pub(crate) const UNRESOLVED_PIVOT_SCAN_BAR: f64 = 1e-6;
 
 /// A pivot element at or below this share of its entering column's largest entry is below the
@@ -120,14 +122,9 @@ impl<'a> Solver<'a> {
         self.small_pivot_scan(q, pivot, rel, alpha)
     }
 
-    /// The rare half of [`small_pivot_bar`](Self::small_pivot_bar): the row scan and the
-    /// refusal. Cold and out of line so the hot compare above is all the loop carries.
-    #[cold]
-    #[inline(never)]
-    #[cfg_attr(not(feature = "iter-profile"), allow(unused_variables))] // `q` names the trace line
-    fn small_pivot_scan(&self, q: usize, pivot: f64, rel: f64, alpha: &[f64]) -> Option<f64> {
-        // The row's largest nonbasic |α_pj|, over the live support when the projection left it
-        // sparse (off-support entries are exactly 0).
+    /// The pivotal row's largest nonbasic `|α_pj|`, over the live support when the projection
+    /// left it sparse (off-support entries are exactly 0).
+    fn nonbasic_row_max(&self, alpha: &[f64]) -> f64 {
         let nonbasic_mag = |j: usize| -> f64 {
             if let VarStatus::Nonbasic(_) = self.core.status.iget(j) {
                 alpha.iget(j).abs()
@@ -137,14 +134,40 @@ impl<'a> Solver<'a> {
         };
         let sparse_alpha =
             !self.core.alpha_dense && self.core.alpha_touched.len() * 4 <= self.core.ntot;
-        let row_max = if sparse_alpha {
+        if sparse_alpha {
             self.core
                 .alpha_touched
                 .iter()
                 .fold(0.0_f64, |m, &j| m.max(nonbasic_mag(j as usize)))
         } else {
             (0..self.core.ntot).fold(0.0_f64, |m, j| m.max(nonbasic_mag(j)))
-        };
+        }
+    }
+
+    /// The scale [`unresolved_pivot_bar`](Self::unresolved_pivot_bar) reads a pivot of
+    /// `|α_pq|` against: its row's largest nonbasic entry when the pivot is at or above
+    /// [`UNRESOLVED_PIVOT_SCAN_BAR`] and under [`SMALL_PIVOT_SCAN_BAR`], where only a row larger
+    /// than 1 can make it small; 1 otherwise, so a healthy pivot costs one compare and no scan.
+    #[inline]
+    pub(super) fn unresolved_scan_scale(&self, alpha_q: f64, alpha: &[f64]) -> f64 {
+        let pivot = alpha_q.abs();
+        if !(UNRESOLVED_PIVOT_SCAN_BAR..SMALL_PIVOT_SCAN_BAR).contains(&pivot)
+            || !self.core.opts.dual.ratio.unresolved_pivot
+        {
+            return 1.0;
+        }
+        self.nonbasic_row_max(alpha)
+    }
+
+    /// The rare half of [`small_pivot_bar`](Self::small_pivot_bar): the row scan and the
+    /// refusal. Cold and out of line so the hot compare above is all the loop carries.
+    #[cold]
+    #[inline(never)]
+    #[cfg_attr(not(feature = "iter-profile"), allow(unused_variables))] // `q` names the trace line
+    fn small_pivot_scan(&self, q: usize, pivot: f64, rel: f64, alpha: &[f64]) -> Option<f64> {
+        // The row's largest nonbasic |α_pj|, over the live support when the projection left it
+        // sparse (off-support entries are exactly 0).
+        let row_max = self.nonbasic_row_max(alpha);
         let bar = rel * row_max;
         if pivot > bar {
             return None;
@@ -175,11 +198,23 @@ impl<'a> Solver<'a> {
     /// times its largest entry. The caller re-runs its ratio test with the admission floor raised
     /// to `bar`, the refused pivot's row reading, as for the relative floor.
     ///
-    /// Only a pivot under [`UNRESOLVED_PIVOT_SCAN_BAR`] is checked, so a healthy pivot costs one
-    /// compare and the extra FTRAN runs on pivots the tolerance admits on fresh factors alone.
+    /// Only a pivot under [`UNRESOLVED_PIVOT_SCAN_BAR`] times `row_scale` is checked
+    /// (`row_scale` from [`unresolved_scan_scale`](Self::unresolved_scan_scale), at least 1), so a
+    /// healthy pivot costs one compare and the extra FTRAN runs on pivots that are small in
+    /// absolute terms or against their row. A pivot that clears the absolute bar only because its
+    /// row is large is read too: after an earlier tiny pivot left the basis nearly singular, one
+    /// such pivot of `1.3e-6` by its row came out `5.7e-6`, of the opposite sign, by a column
+    /// whose largest entry was `1.1e9`.
     #[inline]
-    pub(super) fn unresolved_pivot_bar(&mut self, p: usize, q: usize, alpha_q: f64) -> Option<f64> {
-        if alpha_q.abs() >= UNRESOLVED_PIVOT_SCAN_BAR || !self.core.opts.dual.ratio.unresolved_pivot
+    pub(super) fn unresolved_pivot_bar(
+        &mut self,
+        p: usize,
+        q: usize,
+        alpha_q: f64,
+        row_scale: f64,
+    ) -> Option<f64> {
+        if alpha_q.abs() >= UNRESOLVED_PIVOT_SCAN_BAR * row_scale.max(1.0)
+            || !self.core.opts.dual.ratio.unresolved_pivot
         {
             return None;
         }
