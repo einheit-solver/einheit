@@ -184,12 +184,19 @@ fn tokenize(text: &str) -> Vec<Token> {
                 k += 1;
                 continue;
             }
-            // Otherwise gather a maximal run up to the next whitespace / operator / sign char.
+            // Otherwise gather a maximal run up to the next whitespace / operator / sign char. A sign
+            // right after the exponent mark of a number (`8.73e-5`, `1E+3`) belongs to the number,
+            // not to the next term.
             let start = k;
             while k < chars.len()
                 && !chars[k].is_whitespace()
-                && !matches!(chars[k], '<' | '>' | '=' | '+' | '-')
+                && !matches!(chars[k], '<' | '>' | '=')
             {
+                if matches!(chars[k], '+' | '-')
+                    && !is_exponent_sign(&chars[start..k], chars.get(k + 1))
+                {
+                    break;
+                }
                 k += 1;
             }
             out.push(Token {
@@ -199,6 +206,24 @@ fn tokenize(text: &str) -> Vec<Token> {
         }
     }
     out
+}
+
+/// Whether a `+`/`-` after `run` is the sign of an exponent: `run` is a number's mantissa followed by
+/// `e` or `E` (digits with at most one `.`, at least one digit, starting with a digit or `.`), and a
+/// digit follows the sign. A name such as `xe` never qualifies, since a name cannot start with a
+/// digit or `.`.
+fn is_exponent_sign(run: &[char], next: Option<&char>) -> bool {
+    let Some((&mark, mantissa)) = run.split_last() else {
+        return false;
+    };
+    matches!(mark, 'e' | 'E')
+        && next.is_some_and(char::is_ascii_digit)
+        && mantissa
+            .first()
+            .is_some_and(|c| c.is_ascii_digit() || *c == '.')
+        && mantissa.iter().any(char::is_ascii_digit)
+        && mantissa.iter().all(|c| c.is_ascii_digit() || *c == '.')
+        && mantissa.iter().filter(|c| **c == '.').count() <= 1
 }
 
 struct Parser {

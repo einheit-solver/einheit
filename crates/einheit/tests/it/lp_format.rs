@@ -84,6 +84,58 @@ End
     assert_close(sol.objective, -18.0, TOL, "min -x-2y s.t. x+y=10");
 }
 
+/// A number with a signed exponent (`8.73e-5`, `1E+3`) is one number, wherever it stands: as a
+/// right-hand side, a coefficient, a bound, or an objective coefficient. The tokenizer once cut it at
+/// the exponent's sign, so `8.73e-5` read as `8.73e` and the file failed to parse; energy-model
+/// writers print values this way.
+#[test]
+fn a_signed_exponent_stays_inside_its_number() {
+    let text = "\
+Minimize
+ obj: 2.5e-1 x + 1E+0 y
+Subject To
+ c1: 2e-3 x + y >= 8.73e-5
+ c2: x - 1.5E+2 y <= 1e+3
+Bounds
+ x <= 4e-1
+ y <= 2E+1
+End
+";
+    let lp = parse_lp(text).expect("parse");
+    assert_eq!(lp.obj, [0.25, 1.0]);
+    assert_eq!(lp.row_lower, [8.73e-5, -INF]);
+    assert_eq!(lp.row_upper, [INF, 1e3]);
+    assert_eq!(lp.col_upper, [0.4, 20.0]);
+    assert_eq!(
+        column(&lp, 0),
+        std::collections::BTreeMap::from([(0, 2e-3), (1, 1.0)])
+    );
+    assert_eq!(
+        column(&lp, 1),
+        std::collections::BTreeMap::from([(0, 1.0), (1, -150.0)])
+    );
+}
+
+/// A name that ends in `e` is still a name: `xe-3` is `xe` minus 3 only where a number cannot
+/// start, so `2 xe - y` reads two columns and no exponent.
+#[test]
+fn a_name_ending_in_e_does_not_open_an_exponent() {
+    let text = "\
+Minimize
+ obj: xe + y
+Subject To
+ c1: 2 xe-y >= 1
+End
+";
+    let lp = parse_lp(text).expect("parse");
+    assert_eq!(lp.obj, [1.0, 1.0]);
+    assert_eq!(column(&lp, 0), std::collections::BTreeMap::from([(0, 2.0)]));
+    assert_eq!(
+        column(&lp, 1),
+        std::collections::BTreeMap::from([(0, -1.0)])
+    );
+}
+
 /// A ranged row `2 <= x + y <= 5` (both `<=` and the reversed `>=` spelling) and a free variable.
 #[test]
 fn ranged_rows_and_free_var() {
