@@ -3215,6 +3215,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "Binary probing keeps the implications between binaries it finds and propagates \
+               them beside the rows in every later probe, contrapositives included.",
+        default: Some(|o| on_off(o.probing_budget.pairs)),
+        key: Some("mip.probing.pairs"),
+        fields: &[field!(probing_budget.pairs)],
+        apply: |p, v| {
+            p.opts.probing_budget.pairs = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--probing-both-orders",
         value: ON_OFF,
         group: Group::Presolve,

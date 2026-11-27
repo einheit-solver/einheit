@@ -214,6 +214,7 @@ mod primal_cleanup_stall;
 mod primal_fixed_screen_gate;
 mod primal_perturb_at_entry_gate;
 mod primal_phase1_stall_gate;
+mod probing_pairs_lever;
 mod propagation;
 mod pseudocost_fleet;
 mod race_by_work_gate;

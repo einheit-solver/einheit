@@ -93,8 +93,9 @@ default rule.
 | `probing_budget.side_passes` | `mip.probing.side_passes=S` | <B k="carry">10.0</B> | The budget of one side of one probe, in passes over the nonzeros. |
 | `probing_budget.stall` | `mip.probing.stall=K\|off` | <B k="off">None</B> | Stop after this many probes in a row that find nothing. Not read in race mode. |
 | `probing_budget.fewest_rows_first` | `mip.probing.order=most-rows\|fewest-rows` | <B k="off">false</B> | Probe the binaries in fewer rows first. |
-| `probing_budget.partition_rows` | `mip.probing.partitions=true\|false` | <B k="carry">true</B> | The second racing probe probes each set-partitioning row first, one branch per member. |
+| `probing_budget.partition_rows` | `mip.probing.partitions=true\|false` | <B k="off">false</B> | The second racing probe probes each set-partitioning row first, one branch per member. |
 | `probing_budget.partition_shared` | `mip.probing.partitions_shared=true\|false` | <B k="carry">false</B> | A set-partitioning row's branches share the propagation of the zeros they have in common: the live members split in halves, recursively. |
+| `probing_budget.pairs` | `mip.probing.pairs=true\|false` | <B k="carry">true</B> | Binary probing keeps the implications between binaries it finds and propagates them beside the rows in every later probe, so a side reaches an implication's contrapositive. |
 | `probing_both_orders` | `mip.probing.both_orders=true\|false` | <B k="carry">true</B> | When probing races the root, probe in both orders; the first result that restarts the search decides it. |
 | `implied_parallel` | `mip.probing.parallel=true\|false` | <B k="carry">true</B> | Probe the binaries of the implied-strengthening rounds on every thread of the search's budget, each thread a share of them, before the racers start. A thread sees only its own probes' fixings, so the rounds may take one more pass. |
 | `restart_probe_again` | `mip.restart.probe_again=true\|false` | <B k="off">false</B> | A search restarted on a racing probe's result races the probes again at its own root, and may restart again on what they find. |

@@ -34,7 +34,7 @@
 
 use crate::lp::Model;
 
-use crate::mip::propagate::{Infeasible, Propagate, Propagator, RowView, Tolerances};
+use crate::mip::propagate::{Infeasible, NodeBox, Propagate, Propagator, RowView, Tolerances};
 
 /// Work one side of one probe may spend, in passes over the model's nonzeros. Provisional, not
 /// fitted: a side propagates from one fixed column, and one pass of the matrix is far more than a
@@ -64,9 +64,10 @@ pub struct ProbeBudget {
     /// Probe the binaries in fewer rows first, instead of more rows first.
     pub fewest_rows_first: bool,
     /// Before the binaries, probe each set-partitioning row (`probe_partitions`): set each of
-    /// its members to 1 in turn and keep what every possible member implies. The search asks it
-    /// only of the second probe that races the root ([`Options::probing_both_orders`]); default
-    /// on (ADR 0201, the second racing probe probes the partition rows).
+    /// its members to 1 in turn and keep what every possible member implies. On by the budget's
+    /// own default; the search's options turn it off (ADR 0306, probing propagates its pairs in place of the partition pass), and with it
+    /// on only the second probe that races the root runs it
+    /// ([`Options::probing_both_orders`]).
     ///
     /// [`Options::probing_both_orders`]: crate::mip::Options::probing_both_orders
     pub partition_rows: bool,
@@ -75,6 +76,11 @@ pub struct ProbeBudget {
     /// and propagated once for every branch in the other, recursively, so a member is set to 0
     /// in about `log₂ n` boxes in place of `n − 1`. Default off.
     pub partition_shared: bool,
+    /// Binary probing keeps the implications between binaries it finds as conflicting pairs of
+    /// literals and propagates them beside the rows in every later probe, so a side
+    /// reaches an implication's contrapositive, which the rows alone need not derive. Off by
+    /// the budget's own default; the search's options turn it on (ADR 0306, probing propagates its pairs in place of the partition pass).
+    pub pairs: bool,
 }
 
 impl Default for ProbeBudget {
@@ -86,6 +92,7 @@ impl Default for ProbeBudget {
             fewest_rows_first: false,
             partition_rows: true,
             partition_shared: false,
+            pairs: false,
         }
     }
 }
@@ -166,6 +173,88 @@ pub const IMPLICATION_SHARE: f64 = 10.0;
 
 /// The least number of implication entries probing may record.
 pub const IMPLICATION_FLOOR: usize = 1_000_000;
+
+/// Conflicting literal pairs binary probing may keep for its own propagation ([`ProbeBudget::pairs`]),
+/// as a multiple of the model's nonzeros, at least [`PAIR_FLOOR`]. Provisional, not fitted: a
+/// bound on the memory the adjacency takes, eight bytes a pair.
+pub const PAIR_SHARE: f64 = 8.0;
+
+/// The least number of pairs binary probing may keep.
+pub const PAIR_FLOOR: usize = 100_000;
+
+/// The implications binary probing found, kept as **conflicting pairs of literals** and propagated
+/// beside the rows ([`ProbeBudget::pairs`]). Literal `2j` is `x_j = 1` and `2j + 1` is `x_j = 0`;
+/// a pair says the two literals are not both true at any integer-feasible point. A probe whose side
+/// `x_j = v` fixes the binary `x_k` to `w` gives the pair (`x_j = v`, `x_k = 1 − w`), and a later
+/// side that makes either literal true makes the other false: the implication and its
+/// contrapositive, which the rows alone need not derive (Achterberg 2007, *Constraint Integer
+/// Programming*, §10.6, keeps them in an implication graph).
+#[derive(Debug, Default)]
+struct Pairs {
+    /// Each literal's partners.
+    adj: Vec<Vec<u32>>,
+    pairs: usize,
+    cap: usize,
+    /// How far into the box's change log the last pass read, and under which load.
+    seen: usize,
+    generation: u64,
+}
+
+impl Pairs {
+    fn new(n: usize, cap: usize) -> Self {
+        Pairs {
+            adj: vec![Vec::new(); 2 * n],
+            cap,
+            generation: u64::MAX,
+            ..Pairs::default()
+        }
+    }
+
+    /// Keep the pair (`a`, `b`) while there is room.
+    fn add(&mut self, a: u32, b: u32) {
+        if self.pairs < self.cap {
+            self.adj[a as usize].push(b);
+            self.adj[b as usize].push(a);
+            self.pairs += 1;
+        }
+    }
+
+    /// For every binary the box fixed since the last pass, make each partner of its true literal
+    /// false, spending one unit of `work` a partner. `Ok(true)` when the box moved.
+    ///
+    /// # Errors
+    /// [`Infeasible`] when a partner's binary is already fixed to the value it must not take.
+    fn propagate(
+        &mut self,
+        nb: &mut NodeBox,
+        tol: Tolerances,
+        work: &mut u64,
+    ) -> Result<bool, Infeasible> {
+        if nb.generation() != self.generation {
+            self.generation = nb.generation();
+            self.seen = 0;
+        }
+        let mut moved = false;
+        while self.seen < nb.changed().len() {
+            let j = nb.changed()[self.seen] as usize;
+            self.seen += 1;
+            let (l, h) = (nb.lower()[j], nb.upper()[j]);
+            if l != h || !nb.is_integer(j) || (l != 0.0 && l != 1.0) {
+                continue;
+            }
+            let lit = 2 * j + usize::from(l == 0.0);
+            let partners = &self.adj[lit];
+            *work = work.saturating_sub(partners.len() as u64);
+            for &o in partners {
+                // The partner literal is false: `2m` (x_m = 1) gives x_m = 0, `2m + 1` x_m = 1.
+                let m = (o / 2) as usize;
+                let w = f64::from(o % 2);
+                moved |= nb.tighten(m, w, w, tol)?;
+            }
+        }
+        Ok(moved)
+    }
+}
 
 /// What each side of a binary probed both ways implied: for `x_j = 0` and for `x_j = 1`, the
 /// columns that side's propagation tightened and the box it tightened each to. Every entry holds
@@ -563,6 +652,8 @@ fn probe_with(
     let fewest_rows_first = budget.fewest_rows_first;
     let partition_rows = budget.partition_rows;
     let partition_shared = budget.partition_shared;
+    let pair_cap = ((PAIR_SHARE * nnz) as usize).max(PAIR_FLOOR);
+    let mut pairs = budget.pairs.then(|| Pairs::new(lp.num_cols(), pair_cap));
     let mut budget = ((budget.total_passes * nnz).ceil() as u64).max(WORK_FLOOR);
     let mut prop = Propagator::new(lp, &rows);
 
@@ -655,8 +746,19 @@ fn probe_with(
             side_work,
             &mut budget,
             &mut down,
+            pairs.as_mut(),
         );
-        let up_ok = side(&mut prop, lp, j, 1.0, tol, side_work, &mut budget, &mut up);
+        let up_ok = side(
+            &mut prop,
+            lp,
+            j,
+            1.0,
+            tol,
+            side_work,
+            &mut budget,
+            &mut up,
+            pairs.as_mut(),
+        );
         report.probed += 1;
         let consequences = match (down_ok, up_ok) {
             (false, false) => {
@@ -682,7 +784,18 @@ fn probe_with(
             }
             continue;
         }
-        // Both sides possible: each binary a side fixes conflicts with that side's literal.
+        // Both sides possible: each binary a side fixes conflicts with that side's literal, a
+        // pair the later probes propagate.
+        if let Some(kept) = pairs.as_mut() {
+            for (v, derived) in [(0u32, &down), (1u32, &up)] {
+                let at = 2 * j as u32 + (1 - v);
+                for &(k, l, h) in derived {
+                    if k != j && l == h && lo[k] == 0.0 && hi[k] == 1.0 && lp.is_integer(k) {
+                        kept.add(at, 2 * k as u32 + u32::from(l == 1.0));
+                    }
+                }
+            }
+        }
         if let Some(out) = conflicts.as_deref_mut() {
             for (v, derived) in [(0u32, &down), (1u32, &up)] {
                 let at = 2 * j as u32 + (1 - v);
@@ -872,7 +985,7 @@ fn probe_partitions(
                     cut_short = true;
                     break;
                 }
-                if !side(prop, lp, j, 1.0, tol, side_work, budget, &mut branch) {
+                if !side(prop, lp, j, 1.0, tol, side_work, budget, &mut branch, None) {
                     // Setting it to 1 is impossible: the member is 0.
                     lo[j] = 0.0;
                     hi[j] = 0.0;
@@ -1180,8 +1293,9 @@ impl FewestLive {
 }
 
 /// Propagate the global box (the propagator's base bounds) with column `j` fixed at `v`,
-/// spending at most `side_work` of `budget`. `false` when the side proves the box empty;
-/// otherwise `out` holds the side's own tightenings as absolute `(col, lo, hi)` bounds.
+/// spending at most `side_work` of `budget`, with the kept pairs beside the rows when there are
+/// any. `false` when the side proves the box empty; otherwise `out` holds the side's own
+/// tightenings as absolute `(col, lo, hi)` bounds.
 #[allow(clippy::too_many_arguments)]
 fn side(
     prop: &mut Propagator<'_>,
@@ -1192,12 +1306,25 @@ fn side(
     side_work: u64,
     budget: &mut u64,
     out: &mut Vec<(usize, f64, f64)>,
+    mut pairs: Option<&mut Pairs>,
 ) -> bool {
     prop.load(&[(j, v, v)]);
     prop.seed_column(j);
     let mut work = side_work.min(*budget);
     let given = work;
-    let result = prop.linear.propagate(lp, &mut prop.nb, tol, &mut work);
+    let result = loop {
+        if let Err(e) = prop.linear.propagate(lp, &mut prop.nb, tol, &mut work) {
+            break Err(e);
+        }
+        let Some(kept) = pairs.as_deref_mut() else {
+            break Ok(());
+        };
+        match kept.propagate(&mut prop.nb, tol, &mut work) {
+            Err(e) => break Err(e),
+            Ok(true) if work > 0 => {}
+            Ok(_) => break Ok(()),
+        }
+    };
     *budget -= given - work;
     out.clear();
     if result.is_err() {
@@ -1222,6 +1349,61 @@ mod tests {
         let mut report = ProbeReport::OFF;
         let r = probe(lp, TOL, &ProbeBudget::default(), &mut report);
         (r, report)
+    }
+
+    /// Binaries `x, a, b, y` with `x + a ≤ 1`, `x + b ≤ 1` and `y ≤ a + b`. Probing `x` first
+    /// finds `x = 1` forcing `a = b = 0` and so `y = 0`. With the pairs kept, the later probe of
+    /// `y = 1` takes the contrapositive, `x = 0`; the rows alone leave `x` free there, since
+    /// `y = 1` only asks `a + b ≥ 1`. Without the pairs `y`'s up side implies nothing.
+    #[test]
+    fn kept_pairs_give_a_later_side_the_contrapositive() {
+        let mut b = ModelBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 1.0);
+        let a = b.add_var("a", 1.0, 0.0, 1.0);
+        let bb = b.add_var("b", 1.0, 0.0, 1.0);
+        let y = b.add_var("y", -1.0, 0.0, 1.0);
+        b.add_constraint("xa", &[(x, 1.0), (a, 1.0)], f64::NEG_INFINITY, 1.0);
+        b.add_constraint("xb", &[(x, 1.0), (bb, 1.0)], f64::NEG_INFINITY, 1.0);
+        b.add_constraint(
+            "yab",
+            &[(y, 1.0), (a, -1.0), (bb, -1.0)],
+            f64::NEG_INFINITY,
+            0.0,
+        );
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 4];
+        let up_of_y = |pairs: bool| {
+            let mut report = ProbeReport::OFF;
+            let mut imp = Implications::default();
+            let budget = ProbeBudget {
+                pairs,
+                ..ProbeBudget::default()
+            };
+            probe_recording_until(
+                &lp,
+                TOL,
+                &budget,
+                &mut report,
+                &|| false,
+                None,
+                Some(&mut imp),
+            )
+            .unwrap();
+            // A binary whose two sides imply nothing is not recorded.
+            imp.iter()
+                .find(|&(j, _, _)| j == 3)
+                .map(|(_, _, up)| up.to_vec())
+                .unwrap_or_default()
+        };
+        assert!(
+            up_of_y(false).is_empty(),
+            "the rows alone fix nothing under y = 1"
+        );
+        assert_eq!(
+            up_of_y(true),
+            vec![(0, 0.0, 0.0)],
+            "the pair gives x = 0 under y = 1"
+        );
     }
 
     /// `x ∈ [0, 50]` with `x + 40·y ≤ 50`: `y = 1` implies `x ≤ 10`, `y = 0` implies nothing new.

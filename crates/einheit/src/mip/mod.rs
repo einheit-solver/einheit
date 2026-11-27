@@ -1575,6 +1575,10 @@ impl Default for Options {
             probing: false,
             probing_budget: probing::ProbeBudget {
                 side_passes: SEARCH_SIDE_PASSES,
+                // Probing keeps and propagates its pairs, and no partition pass runs: on ex10 the
+                // binary probe with the pairs finds what the pass did, sooner (ADR 0306, probing propagates its pairs in place of the partition pass).
+                pairs: true,
+                partition_rows: false,
                 ..probing::ProbeBudget::default()
             },
             probing_race: true,
