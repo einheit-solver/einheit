@@ -42,6 +42,25 @@ pure-binary models.
 The command line switches each one on or off with `mip.heuristics.<name>.enabled`. See
 [MIP settings](/cli/config/#mip-settings).
 
+## The heuristics worker
+
+Other heuristics run on the heuristics worker, beside the root LP and the racers, and need no LP
+solve of the full model:
+
+| Name | Default | What it does |
+| --- | --- | --- |
+| `local_mip` | <B k="carry">on</B> | An objective-driven local search over the rows. It runs once from every column's bound nearest zero before feasibility jump, then once from each new incumbent. |
+| `feasibility_jump` | <B k="carry">on</B> | A weighted local search for a first point, from the start, beside the root LP. |
+| `crossover` | <B k="carry">on</B> | A sub-MIP over the columns on which the incumbent and earlier incumbents disagree. |
+| `mutation` | <B k="carry">on</B> | After a job that found no better point, a sub-MIP over the incumbent's neighbourhood with a random share of its integer columns fixed. The share adapts to how the last neighbourhood ended. |
+| `proximity` | <B k="off">off</B> | When a sub-MIP finds no point, a search of the whole model for a better point nearest the incumbent. |
+| `tempering` | <B k="off">off</B> | Parallel tempering on pure-binary models, after feasibility jump. |
+
+Local-MIP's settings sit under `mip.heuristics.local_mip`, for example the walk it takes
+(`walk = "by-start" | "published" | "default"`) and its work budgets in passes over the nonzeros.
+The mutation's sit under `mip.heuristics.mutation`. [Every option at a glance](/milp/options/) lists
+them all.
+
 ## When it matters
 
 Until an integer point is known, the cutoff is infinite and no node can be pruned by its bound: the
@@ -51,7 +70,7 @@ least on models where the root LP or the first dive is already integral.
 
 ## The heuristics queue
 
-### `heuristic_queue` <B k="carry">true</B> · `mip.heuristics.queue.mode=beside|before`
+### `heuristic_queue` <B k="carry">beside</B> · `mip.heuristics.queue.mode=beside|before`
 
 The queue is on by default. Without it, every root heuristic runs before the tree starts. With it, fix-and-propagate and
 inline plugin heuristics still run on the lead, but the pump, the dive, deferred plugin heuristics
@@ -66,14 +85,14 @@ between nodes instead. A budget bounds that work's share of the racer's time
 
 Where the queue's work gets its time:
 
-- **`thread`** <B k="carry">default</B>: with the [pool](#heuristic_pool-on--mipheuristicsqueuepoolenabledtruefalse)
+- **`thread`** <B k="carry">default</B>: with the [pool](#heuristic_pool-true--mipheuristicsqueuepoolenabledtruefalse)
   off, a worker on a thread of its own, taken from the racers. The search runs one racer fewer.
 - **`idle`**: every racer searches, and a racer waiting for a node runs a queued point instead. The
   root's point is run by the first racer that waits.
 
 `stats.heur_jobs` counts the queue's work and `stats.heur_incumbents` the points it found.
 
-### `heuristic_pool` <B k="carry">on</B> · `mip.heuristics.queue.pool.enabled=true|false`
+### `heuristic_pool` <B k="carry">true</B> · `mip.heuristics.queue.pool.enabled=true|false`
 
 On by default. A worker pool in place of a dedicated worker, with a queue capacity above 1. Every thread searches
 the tree, and none is set aside. The pool's size follows the queue's trend: it grows by one racer

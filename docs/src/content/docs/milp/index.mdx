@@ -33,7 +33,7 @@ scratch.
     { label: 'probing', note: 'Binaries fixed both ways, beside the root LP.' },
     { label: 'root LP', note: 'Dual simplex raced against the interior-point method.' },
     { label: 'root cuts', note: 'c-MIR, aggregation, GMI.' },
-    { label: 'heuristics', note: 'Fix-and-propagate, the feasibility pump.' },
+    { label: 'heuristics', note: 'Feasibility jump, Local-MIP, fix-and-propagate, the feasibility pump.' },
     { label: 'tree', mark: true, repeat: true, note: 'Racers: propagate, solve, branch.' },
   ]}
 />
@@ -48,9 +48,11 @@ contradiction modulo 2. A contradiction proves the model infeasible before any L
 ### 2. Presolve
 
 The model is reduced by einheit-lp's presolve in its MIP mode, which keeps every integer solution.
-Every point found later is mapped back and checked on the original model.
+Coefficient strengthening shrinks integer columns' coefficients in one-sided rows, and symmetry
+handling finds permutations of the columns that map the model onto itself and breaks them with cuts
+and fixings. Every point found later is mapped back and checked on the original model.
 
-→ [Presolve](/milp/presolve/)
+→ [Presolve](/milp/presolve/) · [Symmetry handling](/milp/presolve/symmetry/)
 
 ### 3. Probing and root propagation
 
@@ -71,10 +73,13 @@ round improves the bound by less than `1e-3`, relatively.
 
 ### 5. Root heuristics
 
-When the root point is fractional and no integer point is known, fix-and-propagate fixes the
-integer columns one by one, propagating after each fixing, and solves an LP over the remaining
-continuous columns. While no point is known, the feasibility pump then runs on the heuristics
-queue, beside the racers.
+While the root LP solves, the heuristics worker searches for a first point without an LP: Local-MIP
+from the bounds nearest zero, then feasibility jump. When the root point is fractional and no
+integer point is known, fix-and-propagate fixes the integer columns one by one, propagating after
+each fixing, and solves an LP over the remaining continuous columns. While no point is known, the
+feasibility pump then runs on the heuristics queue, beside the racers. Once a point is known, the
+worker keeps improving it: Local-MIP from each new incumbent, crossover with earlier incumbents, and
+a mutation of the incumbent's neighbourhood.
 
 → [Primal heuristics](/milp/heuristics/) · [Fix-and-propagate](/milp/heuristics/fix-and-propagate/) · [Feasibility pump](/milp/heuristics/feasibility-pump/)
 
@@ -84,12 +89,18 @@ Racers search the tree in parallel. Each racer dives into a child of the node it
 takes the open node with the best bound when the dive ends. At each node, domain propagation
 tightens bounds before the LP is solved, and reduced-cost fixing tightens them after it once an
 integer point is known. The branching rule is **reliability branching**: strong branching on
-columns whose pseudocosts are not yet reliable, pseudocosts after that.
+columns whose pseudocosts are not yet reliable, pseudocosts after that. A node LP that is
+infeasible or reaches the incumbent's bound leaves a learned row (conflict analysis) that
+propagation applies at every other node. At every third node a racer takes, the root's cut
+separators except GMI run again, and the rows they add are valid at every node.
 
-→ [Branching](/milp/branching/) · [Search & racing](/milp/search/)
+With an integer point known, when the root's fixings fix at least a fifth of the free integer
+columns, the search restarts on that smaller model, presolved again, and keeps the incumbent.
+
+→ [Branching](/milp/branching/) · [Search & racing](/milp/search/) · [Conflict analysis](/milp/search/conflict-analysis/) · [Restarts](/milp/search/restarts/)
 
 Several more techniques are built in and off by default: clique cuts, zero-half cuts, a rounding
-dive, a sub-MIP heuristic (RINS and RENS) and root restarts. [Every option at a glance](/milp/options/)
+dive and a sub-MIP heuristic (RINS and RENS) at the root. [Every option at a glance](/milp/options/)
 lists how to turn each on.
 
 ## Racing
@@ -126,10 +137,6 @@ the best point it has and the remaining gap; the status names the limit and clai
 
 ## What it does not do yet
 
-- **No conflict analysis.** An infeasible node does not produce a learned constraint.
-- **Cuts at the root only.** einheit's own cut separators run in the root cut loop. The cuts kept
-  there stay in every node's relaxation; no new cuts are separated in the tree, except by a
-  [plugin separator](/plugins/kinds/separator/).
 - **Linear models only.** No quadratic objectives or constraints and no SOS constraints.
   Indicator constraints are read from an MPS file's `INDICATORS` section
   ([MPS format](/formats/mps/#indicators)), not from the LP format.
@@ -150,7 +157,7 @@ the best point it has and the remaining gap; the status names the limit and clai
 | The root cut loop | [Cutting planes](/milp/cuts/) · [c-MIR](/milp/cuts/cmir/) · [Aggregation](/milp/cuts/aggregation/) · [GMI](/milp/cuts/gmi/) · [Clique](/milp/cuts/clique/) · [Zero-half](/milp/cuts/zero-half/) · [Indicator](/milp/cuts/indicator/) |
 | The branching rule | [Branching](/milp/branching/) · [Most-fractional](/milp/branching/most-fractional/) · [Pseudocost](/milp/branching/pseudocost/) · [Reliability](/milp/branching/reliability/) |
 | Primal heuristics | [Primal heuristics](/milp/heuristics/) · [Fix-and-propagate](/milp/heuristics/fix-and-propagate/) · [Feasibility pump](/milp/heuristics/feasibility-pump/) · [Rounding dive](/milp/heuristics/rounding-dive/) · [Sub-MIP](/milp/heuristics/sub-mip/) |
-| Racers and node selection | [Search & racing](/milp/search/) · [Node LPs](/milp/search/node-lps/) · [Reduced-cost fixing](/milp/search/reduced-cost-fixing/) · [Restarts](/milp/search/restarts/) |
+| Racers and node selection | [Search & racing](/milp/search/) · [Node LPs](/milp/search/node-lps/) · [Reduced-cost fixing](/milp/search/reduced-cost-fixing/) · [Restarts](/milp/search/restarts/) · [Conflict analysis](/milp/search/conflict-analysis/) |
 | Plugin branching rules, heuristics, separators, lazy checks | [MIP plugins](/plugins/mip/) |
 
 Every option, with its library field, command-line option and default, is listed together on

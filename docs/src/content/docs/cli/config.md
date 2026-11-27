@@ -274,7 +274,7 @@ $ einheit model.mps --set lp.simplex.method.dual.pricng=devex
 error: --set lp.simplex.method.dual.pricng=devex: unknown setting `lp.simplex.method.dual.pricng` (did you mean `lp.simplex.method.dual.pricing.use`?)
 
 $ einheit model.mps --set lp.simplex.method.dual.pricing.use=dvex
-error: --set lp.simplex.method.dual.pricing.use=dvex: wants one of: dantzig, steepest, devex
+error: --set lp.simplex.method.dual.pricing.use=dvex: wants one of: dantzig, steepest, devex, auto
 ```
 
 A key from before the settings became a tree is refused with the key it is now:

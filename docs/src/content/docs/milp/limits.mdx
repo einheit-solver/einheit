@@ -79,7 +79,14 @@ Every 1,024 nodes, each racer reads the process's memory use and compares it wit
 
 - At **85 %** of the limit, newly stored nodes stop carrying a warm-start basis and start their LP
   from the root's basis instead. The search continues.
-- At **100 %**, the search stops with `memlimit`.
+- At **90 %**, a racer gives batches of its worst open nodes to a shared pool, which keeps a few in
+  memory and writes the rest to disk on a thread of its own. The nodes come back when the search
+  reaches them, and the search continues. This is on by default (`mip.memory.spill.enabled`). The
+  files go under your cache directory unless `mip.memory.spill.dir` names another one, a directory
+  on a memory-backed file system is refused, and `mip.memory.spill.disk_limit_mib` caps the disk
+  they may take. Each search removes its files when it ends.
+- At **100 %** with spilling off, or at **110 %** when spilling has not held the process, the
+  search stops with `memlimit` and reports the incumbent, the dual bound and the gap.
 
 The limit is the smallest of the address-space and data limits, the cgroup's memory limit and
 physical memory, each less an eighth kept in reserve, and `memory_limit` when it is set.

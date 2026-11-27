@@ -84,8 +84,21 @@ keeps all of them. A cut can bind with a zero dual where the root LP is degenera
 LP and nothing to the bound. The root bound is the same under both. `stats.root_cuts_dual_free`
 counts the cuts `dual` leaves out.
 
-einheit's own separators do not run in the tree. A [plugin separator](/plugins/kinds/separator/) can run at
-nodes.
+### Cuts below the root
+
+By default, einheit's own separators except GMI also run below the root, at every third node a racer
+takes from its frontier, for at most three rounds a node. The rows they add are valid at every
+node. A row leaves the relaxation once no node LP has had it binding for 4,000 nodes, and a racer
+whose node loops add no row runs them half as often until one does. A
+[plugin separator](/plugins/kinds/separator/) can also run at nodes.
+
+#### `node_cut_every` <B k="carry">3</B> · `mip.cuts.node.every=N|off`
+
+Run the separators at every N-th node a racer takes. `off` separates at the root only.
+
+#### `node_cut_age` <B k="carry">4000</B> · `mip.cuts.node.age=N|off`
+
+Nodes without binding before a row added below the root leaves the relaxation. `off` keeps every row.
 
 ### When the loop stops
 

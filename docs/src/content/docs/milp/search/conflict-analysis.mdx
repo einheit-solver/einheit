@@ -1,0 +1,85 @@
+---
+title: Conflict analysis
+description: Learn a row from every node LP that is infeasible or reaches the incumbent's bound, and use it to prune other nodes. On by default. A preview.
+sidebar:
+  order: 5
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. Conflict analysis and its defaults may change in any release.
+:::
+
+A node LP that is infeasible, or whose bound reaches the incumbent's objective, proves that its box
+holds no better point. Conflict analysis turns that proof into a row: the LP's dual multipliers
+aggregate the relaxation's rows into one linear inequality that the node's bounds violate. The row is
+valid for the whole model, so any other node whose bounds violate it holds no better point either.
+
+The learned rows are shared by every racer and checked by [domain propagation](/milp/propagation/)
+at every node, so conflict analysis needs `mip.presolve.propagation`. A row that propagation has not
+used for a while is dropped. A node that propagation proves empty also leaves a clause over the
+bounds that emptied it.
+
+Each proof is also resolved along the node's path, back through the bounds that propagation
+derived, by generalized resolution. A short resolvent over integer columns joins the relaxation
+that the node LPs solve, as a cut that leaves once no node LP has had it binding for a while.
+
+## When it matters
+
+Conflict analysis pays on models where many nodes fail for the same few reasons, for example
+models where a few binaries open continuous capacity: one learned row prunes every later node that
+repeats the failing combination. On a model whose tree is small it costs little, because a row is
+built only where a node already failed.
+
+## Options
+
+### `conflict_analysis` <B k="carry">true</B> · `mip.search.conflict.enabled=true|false`
+
+Learn a row from each node LP that is infeasible or reaches the cutoff, and a clause from each node
+proved empty, and propagate them at every node.
+
+### `conflict_shorten` <B k="carry">true</B> · `mip.search.conflict.shorten=true|false`
+
+A proof over many columns is shortened to the columns whose bounds its node changed, the others held
+at their global bounds, and dropped only when it is still too long. On a model with many columns
+that a node never touches, the full proof is nearly always too long to keep.
+
+### `conflict_resolve` <B k="carry">true</B> · `mip.search.conflict.resolve=true|false`
+
+Resolve each proof along its node's path, and add the short resolvents over integer columns to the
+node LPs as cuts.
+
+`--stats` reports what conflict analysis learned and used, in the `stats.conflict_*` lines.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit mip model.mps --set mip.search.conflict.enabled=false --stats
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.conflict_analysis = false;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    The Python bindings run conflict analysis with its defaults and cannot turn it off.
+  </TabItem>
+</Tabs>
+
+## References
+
+- T. Achterberg, *Constraint Integer Programming*, PhD thesis, TU Berlin (2007),
+  doi:10.14279/depositonce-1634 — conflict analysis from infeasible and bound-exceeding node LPs.
+- G. Mexi, F. Serrano, T. Berthold, A. Gleixner, J. Nordström, *Cut-based conflict analysis in mixed
+  integer programming* (2025) — generalized resolution along the node's path.

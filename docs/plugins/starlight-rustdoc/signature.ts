@@ -10,7 +10,7 @@
 
 import type { Generics, RustType, Sig } from "./rustdoc-json.ts";
 
-/** A path as rustdoc emits it — `crate::model::Lp` — shown as its last segment. */
+/** A path as rustdoc emits it — `crate::model::Model` — shown as its last segment. */
 function short(path: string): string {
 	const last = path.split("::").pop();
 	return last && last.length > 0 ? last : path;

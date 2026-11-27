@@ -348,6 +348,7 @@ const topics = [
                   { label: 'Node LPs', slug: 'milp/search/node-lps' },
                   { label: 'Reduced-cost fixing', slug: 'milp/search/reduced-cost-fixing' },
                   { label: 'Restarts', slug: 'milp/search/restarts' },
+                  { label: 'Conflict analysis', slug: 'milp/search/conflict-analysis' },
                 ],
               },
               { label: 'Limits, gap & tolerances', slug: 'milp/limits' },
