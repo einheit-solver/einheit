@@ -1604,3 +1604,54 @@ fn the_mode_off_is_the_lp_presolve_on_an_integer_model() {
         untyped(DefaultPresolve::shipped().presolve(&relaxed)),
     );
 }
+
+/// **Substitution that keeps its row.** On a fixed-charge network's node LP (the fixture
+/// `node-lp-fcn-berlin-80-cuts`) the shipped substitution leaves equations whose continuous pivot
+/// is not implied free. With `keep_row_substitution` such a pivot is substituted out and its row
+/// stays as the bound the pivot's box puts on the rest: the model loses columns, and the reduced
+/// LP's optimum, postsolved, is the shipped presolve's optimum and meets every original row and
+/// box.
+#[test]
+fn a_substitution_that_keeps_its_row_keeps_the_lp_optimum() {
+    let lp = parse_mps(&fixture("node-lp-fcn-berlin-80-cuts.mps")).expect("the fixture parses");
+    let shipped = mip().presolve(&lp);
+    let kept = mip().keep_row_substitution(true).presolve(&lp);
+    assert!(
+        kept.model.num_cols() < shipped.model.num_cols(),
+        "the rule substitutes a column the shipped rule keeps ({} against {})",
+        kept.model.num_cols(),
+        shipped.model.num_cols()
+    );
+    let objective = |x: &[f64]| lp.obj.iter().zip(x).map(|(c, v)| c * v).sum::<f64>();
+    let x_shipped = solve_through(&lp, &shipped);
+    let x_kept = solve_through(&lp, &kept);
+    let (a, b) = (objective(&x_kept), objective(&x_shipped));
+    assert!(
+        (a - b).abs() <= 1e-7 * b.abs().max(1.0),
+        "the LP optimum moved: {a} against {b}"
+    );
+    let tol = 1e-6;
+    for (j, &v) in x_kept.iter().enumerate() {
+        assert!(
+            v >= lp.col_lower[j] - tol && v <= lp.col_upper[j] + tol,
+            "column {j}: {v} outside [{}, {}]",
+            lp.col_lower[j],
+            lp.col_upper[j]
+        );
+    }
+    let mut act = vec![0.0; lp.num_rows()];
+    for (j, &v) in x_kept.iter().enumerate() {
+        for p in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            act[lp.row_idx[p]] += lp.val[p] * v;
+        }
+    }
+    for (i, a) in act.iter().enumerate() {
+        let scale = 1.0f64.max(a.abs());
+        assert!(
+            *a >= lp.row_lower[i] - tol * scale && *a <= lp.row_upper[i] + tol * scale,
+            "row {i}: {a} outside [{}, {}]",
+            lp.row_lower[i],
+            lp.row_upper[i]
+        );
+    }
+}

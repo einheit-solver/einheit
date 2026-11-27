@@ -597,6 +597,7 @@ fn race_model<Br: Brancher, R: Reporter>(
         DefaultPresolve::shipped()
             .mip_mode(opts.int_tol, opts.feas_tol)
             .dominated_pairs(opts.presolve_dominated_pairs)
+            .keep_row_substitution(opts.presolve_keep_row)
             .presolve(model)
     };
     let first = presolve(lp);
@@ -849,6 +850,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
         let presolved = DefaultPresolve::shipped()
             .mip_mode(opts.int_tol, opts.feas_tol)
             .dominated_pairs(opts.presolve_dominated_pairs)
+            .keep_row_substitution(opts.presolve_keep_row)
             .presolve(&model);
         if presolved.status == PresolveStatus::Infeasible {
             sol.restarts += 1;
@@ -1618,6 +1620,7 @@ fn race_on<Br: Brancher, R: Reporter>(
                     let presolved = DefaultPresolve::shipped()
                         .mip_mode(opts.int_tol, opts.feas_tol)
                         .dominated_pairs(opts.presolve_dominated_pairs)
+                        .keep_row_substitution(opts.presolve_keep_row)
                         .presolve(&dual_agg::with_relations(base, &relations));
                     if presolved.status == PresolveStatus::Infeasible {
                         let shared = Shared::new_at(orig, post, opts, 1.0, 1, memory, start);
@@ -5847,6 +5850,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 let presolved = DefaultPresolve::shipped()
                     .mip_mode(self.opts.int_tol, self.opts.feas_tol)
                     .dominated_pairs(self.opts.presolve_dominated_pairs)
+                    .keep_row_substitution(self.opts.presolve_keep_row)
                     .presolve(&preview);
                 if presolved.status == PresolveStatus::Infeasible {
                     return Some(Restart::NothingBetter);

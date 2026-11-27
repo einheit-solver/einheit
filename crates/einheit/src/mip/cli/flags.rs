@@ -3011,6 +3011,20 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "Presolve substitutes a continuous column out of an equation also where its box is \
+               not implied, keeping the row as the bound that box puts on the rest.",
+        default: Some(|o| on_off(o.presolve_keep_row)),
+        key: Some("mip.presolve.substitution.keep_row"),
+        fields: &[field!(presolve_keep_row)],
+        apply: |p, v| {
+            p.opts.presolve_keep_row = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
         value: Value::Choice(&["on", "off", "moved"]),
         group: Group::Presolve,
         help: "Before the root LP, rewrite each set-packing row as the larger clique the clique \

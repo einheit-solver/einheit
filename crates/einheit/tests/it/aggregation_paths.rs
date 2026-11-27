@@ -61,6 +61,9 @@ fn opts(long: bool, racers: usize) -> mip::Options {
             mip::Options::default().aggregation_max_steps
         },
         aggregation_cuts_per_path: if long { 4 } else { 1 },
+        // The arms compare paths through the stock chains; the kept-row substitution takes the
+        // stocks out of the model before the root, so it stays off here.
+        presolve_keep_row: false,
         ..mip::Options::default()
     }
 }

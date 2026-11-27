@@ -856,6 +856,12 @@ pub struct Options {
     /// direction is infinite or implied by one row. Read only with [`presolve`](Self::presolve)
     /// on. Default **on** (ADR 0184, the pairwise dominated-column rule runs by default).
     pub presolve_dominated_pairs: bool,
+    /// The presolve's substitution keeps its row where the pivot is not implied free
+    /// ([`FillRules::keep_row`](crate::lp::presolve::FillRules::keep_row)): a continuous column
+    /// is substituted out of an equation and the row stays as the bound its box puts on the rest.
+    /// Read only with [`presolve`](Self::presolve) on. Default **on** (ADR 0305, presolve
+    /// substitution keeps its row by default); its guards are the field's, not fitted.
+    pub presolve_keep_row: bool,
     /// **Clique strengthening** before the root LP ([`clique::strengthen`]): each set-packing row
     /// the merged clique table holds in a larger clique is rewritten as that clique, the
     /// set-packing rows a written clique or a set-partitioning row implies are dropped, and the
@@ -1562,6 +1568,7 @@ impl Default for Options {
             level2: None,
             presolve: true,
             presolve_dominated_pairs: true,
+            presolve_keep_row: true,
             clique_strengthening: false,
             clique_strengthening_moved: false,
             parity: true,

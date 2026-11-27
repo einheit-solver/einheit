@@ -933,12 +933,14 @@ fn fill_disciplines() -> Vec<FillRules> {
             max_row_fill: 8,
             doubleton_uncapped: false,
             implied_free_per_side: false,
+            keep_row: false,
         },
         FillRules {
             cap: 10,
             max_row_fill: 16,
             doubleton_uncapped: false,
             implied_free_per_side: false,
+            keep_row: false,
         },
         // the shipped admission: doubletons uncapped and the per-side implied-free test —
         // the discipline that substitutes implied-free column singletons with a cost, so the
@@ -948,6 +950,7 @@ fn fill_disciplines() -> Vec<FillRules> {
             max_row_fill: 20,
             doubleton_uncapped: true,
             implied_free_per_side: true,
+            keep_row: false,
         },
     ]
 }
@@ -1061,6 +1064,7 @@ const HARD_TIER_FILL: FillRules = FillRules {
     max_row_fill: 16,
     doubleton_uncapped: false,
     implied_free_per_side: false,
+    keep_row: false,
 };
 
 /// greenbea (the worst broad-9 instance, the one the cap=5 ship actually cashes) under the cap=10

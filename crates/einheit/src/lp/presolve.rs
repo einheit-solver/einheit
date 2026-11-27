@@ -1169,7 +1169,30 @@ pub struct FillRules {
     // `strict()`; `true` in [`shipped()`](DefaultPresolve::shipped)
     // (`lp.simplex.presolve.implied.free = "two_sided"` restores the pre-flip carry).
     pub implied_free_per_side: bool,
+    /// **Substitution that keeps its row** (MIP mode only). A continuous pivot of a longer
+    /// equality row that is *not* implied free is substituted out all the same, and the row stays
+    /// as the bound its box puts on the rest: from `a·x_p + Σ b_k x_k = rhs` with
+    /// `x_p ∈ [lo_p, hi_p]`, the row becomes `rhs − a·hi_p ≤ Σ b_k x_k ≤ rhs − a·lo_p` (sides by
+    /// the sign of `a`). The column leaves the model and the row loses one entry; postsolve
+    /// recovers `x_p` from the equation as for any substitution. A flow balance
+    /// `s_{t−1} + x_t − s_t = d_t` substituted this way through its stock column turns the chain
+    /// into cumulative-demand rows. Guarded as the field guards it: a column with a cost only when
+    /// it is a singleton, at most
+    /// [`KEEP_ROW_MAX_COL_ROWS`] rows in the pivot's column, at most [`KEEP_ROW_FILL`] net new
+    /// nonzeros, and none at all for a pivot with a variable bound (a two-entry row with an
+    /// integer column), whose flows the c-MIR and flow cover separators aggregate through. `false`
+    /// in every constructor; einheit-mip turns it on (ADR 0305, presolve substitution keeps its row
+    /// by default).
+    pub keep_row: bool,
 }
+
+/// [`FillRules::keep_row`]: the most live rows a non-implied-free pivot's column may sit in.
+/// The field's guard (popso: 8); not fitted.
+pub const KEEP_ROW_MAX_COL_ROWS: usize = 8;
+
+/// [`FillRules::keep_row`]: the most net new nonzeros a substitution that keeps its row may add.
+/// The field's default fill-in limit for a continuous column (popso: 8); not fitted.
+pub const KEEP_ROW_FILL: isize = 8;
 
 impl FillRules {
     /// The strict, fill-neutral rules the doubleton seam shipped with (`cap = 0`,
@@ -1181,6 +1204,7 @@ impl FillRules {
             max_row_fill: SUBST_MAX_ROW_FILL,
             doubleton_uncapped: false,
             implied_free_per_side: false,
+            keep_row: false,
         }
     }
 }
@@ -1286,6 +1310,7 @@ impl DefaultPresolve {
                 max_row_fill,
                 doubleton_uncapped: false,
                 implied_free_per_side: false,
+                keep_row: false,
             },
             multi_substitution: false,
             drain_cursor: true,
@@ -1347,6 +1372,7 @@ impl DefaultPresolve {
             max_row_fill,
             doubleton_uncapped: self.fill.doubleton_uncapped,
             implied_free_per_side: self.fill.implied_free_per_side,
+            keep_row: self.fill.keep_row,
         };
         self
     }
@@ -1564,6 +1590,13 @@ impl DefaultPresolve {
     #[must_use]
     pub fn implied_free_per_side(mut self, on: bool) -> Self {
         self.fill.implied_free_per_side = on;
+        self
+    }
+
+    /// Substitution that keeps its row ([`FillRules::keep_row`]); MIP mode only, default off.
+    #[must_use]
+    pub fn keep_row_substitution(mut self, on: bool) -> Self {
+        self.fill.keep_row = on;
         self
     }
 
@@ -4292,7 +4325,7 @@ fn reduce_one_substitution(
         let chosen = choose_substitution_pivot(w, i, entries, errs, stability_floor, fill);
         #[cfg(feature = "presolve-profile")]
         pprof::add("e2-choose", _t2.elapsed());
-        let Some((elim_j, elim_a, net_fill)) = chosen else {
+        let Some((elim_j, elim_a, net_fill, keep_row)) = chosen else {
             #[cfg(feature = "presolve-profile")]
             pprof::memo_dry(i, _fp);
             continue; // no admissible pivot for this row — try the next
@@ -4428,16 +4461,57 @@ fn reduce_one_substitution(
             }
         }
 
-        // Remove each dep's entry for the equality row from its column store.
-        for &(dep_j, _) in &deps {
-            if let Some(ce) = w.cols[dep_j].as_mut() {
-                ce.retain(|&(r, _)| r != i);
+        if keep_row {
+            // The row stays as the bound the pivot's box puts on the deps:
+            // `rhs − a·hi_p ≤ Σ b_k x_k ≤ rhs − a·lo_p` for `a > 0`, the sides swapped for `a < 0`.
+            let (lo_p, hi_p) = (w.col_lower[elim_j], w.col_upper[elim_j]);
+            let side = |bound: f64| rhs - elim_a * bound;
+            let (from_lo, from_hi) = (side(lo_p), side(hi_p));
+            let (new_lo, new_hi) = if elim_a > 0.0 {
+                (from_hi, from_lo)
+            } else {
+                (from_lo, from_hi)
+            };
+            let new_lo = if new_lo.is_nan() {
+                f64::NEG_INFINITY
+            } else {
+                new_lo
+            };
+            let new_hi = if new_hi.is_nan() {
+                f64::INFINITY
+            } else {
+                new_hi
+            };
+            let e_c = w.remove_row_col(i, elim_j);
+            w.row_nnz[i] -= 1;
+            w.row_lower[i] = new_lo;
+            w.row_upper[i] = new_hi;
+            let mag = |b: f64| if b.is_finite() { b.abs() } else { 0.0 };
+            w.rhs_err[i] += e_c * mag(lo_p).max(mag(hi_p))
+                + UNIT_ROUNDOFF * (mag(new_lo).max(mag(new_hi)) + mag(rhs));
+            w.dirty_row(i);
+            w.bump_row_type_gen();
+            w.cols[elim_j] = None;
+            if !new_lo.is_finite() && !new_hi.is_finite() {
+                for &(dep_j, _) in &deps {
+                    if let Some(ce) = w.cols[dep_j].as_mut() {
+                        ce.retain(|&(r, _)| r != i);
+                    }
+                }
+                drop_row(w, i);
             }
-        }
+        } else {
+            // Remove each dep's entry for the equality row from its column store.
+            for &(dep_j, _) in &deps {
+                if let Some(ce) = w.cols[dep_j].as_mut() {
+                    ce.retain(|&(r, _)| r != i);
+                }
+            }
 
-        // Drop the equality row and the eliminated column.
-        drop_row(w, i);
-        w.cols[elim_j] = None;
+            // Drop the equality row and the eliminated column.
+            drop_row(w, i);
+            w.cols[elim_j] = None;
+        }
 
         #[cfg(feature = "presolve-profile")]
         pprof::add("e3-apply", _t3.elapsed());
@@ -5032,6 +5106,22 @@ fn column_admits_pivot(w: &Working, j: usize, a: f64) -> bool {
         })
 }
 
+/// Whether column `j` has a variable bound: a live two-entry row whose other column is integer
+/// ([`FillRules::keep_row`] leaves such a column, a flow of a fixed-charge network, to the
+/// separators that aggregate through its bound).
+fn has_variable_bound(w: &Working, j: usize) -> bool {
+    let Some(rows) = w.cols[j].as_ref() else {
+        return false;
+    };
+    rows.iter().any(|&(r, _)| {
+        w.row_alive[r]
+            && w.row_nnz[r] == 2
+            && w.row_entries[r]
+                .iter()
+                .any(|&(k, _)| k != j && w.cols[k].is_some() && w.is_int(k))
+    })
+}
+
 fn choose_substitution_pivot(
     w: &Working,
     i: usize,
@@ -5039,11 +5129,15 @@ fn choose_substitution_pivot(
     errs: &[f64],
     stability_floor: f64,
     fill: FillRules,
-) -> Option<(usize, f64, isize)> {
+) -> Option<(usize, f64, isize, bool)> {
     let is_doubleton = entries.len() == 2;
     let reclaimed = entries.len() as isize; // the dropped equality row's nonzeros
+    // [`FillRules::keep_row`] applies only where integrality is known (the MIP mode): the kept
+    // row has no dual postsolve.
+    let keep_allowed = fill.keep_row && !is_doubleton && !w.int_col.is_empty();
 
-    let mut best: Option<(usize, f64, isize)> = None;
+    // (pivot, coefficient, net fill, keeps the row)
+    let mut best: Option<(usize, f64, isize, bool)> = None;
     // The row's activity over the members' model boxes, built ONCE per row: every candidate's
     // implied-free test reads its own residual off it in O(1) (`RowActivity::residual`), where the
     // carry re-summed the other members per candidate — O(row²) per equality row, 74M terms and
@@ -5081,7 +5175,10 @@ fn choose_substitution_pivot(
             }
         }
         // Aggregator pivots must be free / implied-free to avoid dropping a
-        // coupling bound constraint. Doubleton pivots are always admissible.
+        // coupling bound constraint. Doubleton pivots are always admissible. Under
+        // [`FillRules::keep_row`] a continuous pivot that is not implied free keeps the row as its
+        // bound instead.
+        let mut keep = false;
         if !is_doubleton
             && !pivot_is_implied_free(
                 w,
@@ -5093,11 +5190,23 @@ fn choose_substitution_pivot(
                 fill.implied_free_per_side,
             )
         {
-            #[cfg(feature = "presolve-profile")]
+            let col_rows = w.cols[cand_j].as_ref().map_or(0, Vec::len);
+            // A column with a cost that is not a singleton keeps its own bounds, as in the field:
+            // substituting it would move a priced bound into a row.
+            if keep_allowed
+                && !w.is_int(cand_j)
+                && (col_rows == 1 || w.col_obj[cand_j] == 0.0)
+                && col_rows <= KEEP_ROW_MAX_COL_ROWS
+                && (entries.len() - 1) * col_rows.saturating_sub(1) <= KEEP_ROW_MAX_COL_ROWS * 4
             {
-                n_rej_free += 1;
+                keep = true;
+            } else {
+                #[cfg(feature = "presolve-profile")]
+                {
+                    n_rej_free += 1;
+                }
+                continue;
             }
-            continue;
         }
 
         // Exact net fill: deps that would be freshly added to each other row of
@@ -5170,7 +5279,8 @@ fn choose_substitution_pivot(
         if row_pathology {
             continue;
         }
-        let net_fill = added - reclaimed;
+        // A kept row reclaims only the pivot's own entry.
+        let net_fill = if keep { added - 1 } else { added - reclaimed };
         // doubletons are exempt from the matrix-wide cap when the exemption is on (parity with
         // HiGHS's doubleton-equation reduction — a doubleton adds at most one nonzero per touched
         // row, so only this cap ever rejected one). `net_fill` still feeds the least-fill
@@ -5178,15 +5288,22 @@ fn choose_substitution_pivot(
         if net_fill > fill.cap && !(is_doubleton && fill.doubleton_uncapped) {
             continue;
         }
-        // Prefer least fill; break ties toward the larger pivot (more stable).
+        if keep && (net_fill > KEEP_ROW_FILL || (net_fill > 0 && has_variable_bound(w, cand_j))) {
+            continue;
+        }
+        // Prefer a row that leaves, then least fill; break ties toward the larger pivot (more
+        // stable).
         let better = match best {
             None => true,
-            Some((_, best_a, best_fill)) => {
-                net_fill < best_fill || (net_fill == best_fill && cand_a.abs() > best_a.abs())
+            Some((_, best_a, best_fill, best_keep)) => {
+                (best_keep && !keep)
+                    || (best_keep == keep
+                        && (net_fill < best_fill
+                            || (net_fill == best_fill && cand_a.abs() > best_a.abs())))
             }
         };
         if better {
-            best = Some((cand_j, cand_a, net_fill));
+            best = Some((cand_j, cand_a, net_fill, keep));
         }
     }
     #[cfg(feature = "presolve-profile")]
