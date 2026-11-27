@@ -129,3 +129,46 @@ fn the_search_with_the_widening_mutation_keeps_the_optimum() {
     // `an_empty_mutation_neighbourhood_widens_the_next` pins that the share moves.
     eprintln!("{runs} mutation sub-MIPs");
 }
+
+/// The root mutation ([`mip::Options::mutation_root`]): the root's heuristics job mutates the
+/// incumbent, so more mutation runs happen than with the node jobs' own rule alone, and the
+/// optimum is the one the search without it proves.
+#[test]
+fn the_root_mutation_runs_and_keeps_the_optimum() {
+    let run = |lp: &Model, root: bool| {
+        mip::solve(
+            lp,
+            &mip::Options {
+                // One racer: the runs are counted run to run.
+                racers: 1,
+                heuristic_queue: true,
+                // As in `solve`: feasibility jump's point is no centre for a neighbourhood.
+                feasibility_jump: false,
+                mutation: true,
+                mutation_root: root,
+                node_limit: Some(200_000),
+                ..mip::Options::default()
+            },
+        )
+    };
+    let mut rng = Lcg(9119);
+    let (mut with_root, mut without) = (0, 0);
+    for model in 0..10 {
+        let lp = knapsack(&mut rng, 90);
+        let base = run(&lp, false);
+        let on = run(&lp, true);
+        assert_eq!(on.status, mip::Status::Optimal, "model {model}");
+        assert!(
+            (on.objective - base.objective).abs() <= 1e-6 * base.objective.abs().max(1.0),
+            "model {model}: {} with the root mutation, {} without",
+            on.objective,
+            base.objective
+        );
+        with_root += on.mutation_runs;
+        without += base.mutation_runs;
+    }
+    assert!(
+        with_root > without,
+        "the root mutation added no run: {with_root} with it, {without} without"
+    );
+}

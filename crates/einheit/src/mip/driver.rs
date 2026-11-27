@@ -82,6 +82,9 @@ const CONFLICT_CUT_MAX: usize = 512;
 /// The node LPs a conflict row may go without binding before it leaves the relaxation.
 /// Provisional, not fitted: a node LP pays for every row it carries.
 const CONFLICT_CUT_AGE: u64 = 1_000;
+/// The most mutation rounds the root's job runs while each finds a better point
+/// ([`Options::mutation_root`]). Provisional, not fitted.
+const ROOT_MUTATION_ROUNDS: usize = 8;
 
 /// [`search_with`] for a search run as a heuristic inside another: it stops, as a
 /// controller would stop it, once the search whose halt code is `outer` halts. It races at most
@@ -5655,6 +5658,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if job.root {
             self.deferred_heuristics(&job.basis, &job.x, job.root_lp_iters);
             self.maybe_crossover();
+            // With [`Options::mutation_root`], the root's job mutates the incumbent too, round
+            // after round while a round finds a better point.
+            if self.opts.mutation && self.opts.mutation_root {
+                for _ in 0..ROOT_MUTATION_ROUNDS {
+                    let before = self.shared.incumbent_key();
+                    self.mutate();
+                    if self.shared.incumbent_key() >= before {
+                        break;
+                    }
+                }
+            }
         } else if self.opts.lns_rotate {
             self.rotate_neighbourhood(&job.x, inc_key);
         } else {

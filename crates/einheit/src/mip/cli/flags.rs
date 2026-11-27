@@ -2567,6 +2567,19 @@ pub static FLAGS: &[Flag] = &[
         name: "",
         value: ON_OFF,
         group: Group::Heuristics,
+        help: "The root's heuristics job also mutates the incumbent, round after round while a round finds a better point.",
+        default: Some(|o| on_off(o.mutation_root)),
+        key: Some("mip.heuristics.mutation.root"),
+        fields: &[field!(mutation_root)],
+        apply: |p, v| {
+            p.opts.mutation_root = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
         help: "The share of the integer columns the mutation fixes adapts: a neighbourhood \
                searched to the end without a better point fixes less next time, one the budget \
                ran out on fixes more.",

@@ -947,6 +947,9 @@ pub struct Options {
     /// [`mutation_adaptive`](Self::mutation_adaptive) and
     /// [`mutation_root_stalls`](Self::mutation_root_stalls).
     pub mutation_carried: bool,
+    /// The root's heuristics job also mutates the incumbent ([`mutation`](Self::mutation)),
+    /// round after round while a round finds a better point. Default **off**.
+    pub mutation_root: bool,
     /// With [`mutation`](Self::mutation), the share of the integer columns the mutation fixes
     /// adapts from one neighbourhood to the next, as in the published method (Rothberg 2007;
     /// adaptive large neighbourhood search, Hendel 2022): a neighbourhood searched to the end
@@ -1576,6 +1579,7 @@ impl Default for Options {
             crossover: true,
             mutation: true,
             mutation_carried: true,
+            mutation_root: false,
             mutation_adaptive: true,
             mutation_root_stalls: 10,
             restart_pool: false,
