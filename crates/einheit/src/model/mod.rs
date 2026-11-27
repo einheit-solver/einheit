@@ -43,6 +43,9 @@ pub mod lp_format;
 #[allow(clippy::module_inception)]
 mod model;
 pub mod mps;
+// Reading an instance file, plain or gzipped: the CLI's LP path and the MIP command line.
+#[cfg(any(feature = "cli", feature = "mip"))]
+pub(crate) mod instance_file;
 // `--solution-file`: the CLI's LP path and the MIP search's command line both write it.
 #[cfg(any(feature = "cli", feature = "mip"))]
 pub(crate) mod solution_file;

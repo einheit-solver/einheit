@@ -664,10 +664,8 @@ pub fn usage(command: &str) -> String {
 ///
 /// An MPS file's `INDICATORS` section is read into the model's indicator constraints.
 fn load_with(path: &str, format: mps::MpsFormat) -> Result<IndicatorModel, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    let is_lp_format = std::path::Path::new(path)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("lp"));
+    let text = crate::model::instance_file::read_instance_text(path)?;
+    let is_lp_format = crate::model::instance_file::is_lp_format(path);
     let model = if is_lp_format {
         IndicatorModel::new(lp_format::parse_lp(&text).map_err(|e| e.to_string())?)
     } else {

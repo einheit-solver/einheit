@@ -99,10 +99,8 @@ pub fn load(path: &str) -> Result<Model, String> {
 /// The layout is a parameter because no single rule reads every MPS file: some parse only as
 /// free-form and some only as fixed-column. `format` is ignored for `.lp` input.
 pub fn load_with(path: &str, format: mps::MpsFormat) -> Result<Model, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    let is_lp_format = std::path::Path::new(path)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("lp"));
+    let text = crate::model::instance_file::read_instance_text(path)?;
+    let is_lp_format = crate::model::instance_file::is_lp_format(path);
     let lp = if is_lp_format {
         lp_format::parse_lp(&text).map_err(|e| e.to_string())?
     } else {

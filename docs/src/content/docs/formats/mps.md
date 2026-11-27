@@ -6,7 +6,8 @@ sidebar:
 ---
 
 MPS is the format MIPLIB and Netlib ship in, and it is what Einheit reads for any file whose
-extension is not `.lp`.
+extension is not `.lp`. A gzipped file (`afiro.mps.gz`) is read as it is, without unpacking it
+first.
 
 ## Two record layouts, chosen automatically
 

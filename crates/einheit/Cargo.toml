@@ -115,6 +115,12 @@ tracing = { version = "0.1", optional = true, default-features = false, features
   "std",
 ] }
 
+# Reading a gzipped instance (`afiro.mps.gz`, `model.lp.gz`) on the command line. Optional: the
+# `cli` and `mip` features turn it on; the library's parsers take text and need it not.
+flate2 = { version = "1", optional = true, default-features = false, features = [
+  "rust_backend",
+] }
+
 # The command-line parser. Optional so a library user of `einheit` does not build it: the `cli`
 # feature (on by default) is what the `einheit` binary needs. `string` lets the `--no-…` forms be
 # built from each option's name; `wrap_help` wraps `--help` to the terminal width.
@@ -191,10 +197,10 @@ all-features = true
 
 [features]
 default = ["cli", "mip", "form"]
-cli = ["dep:clap", "dep:toml", "dep:anstream", "dep:ctrlc"]
+cli = ["dep:clap", "dep:toml", "dep:anstream", "dep:ctrlc", "dep:flate2"]
 # The MILP engine (a preview): `einheit::mip`, and branch and bound in the CLI. Without it the CLI
 # refuses an integer model and says this build has no `mip` feature.
-mip = ["dep:toml", "exact"]
+mip = ["dep:toml", "exact", "dep:flate2"]
 # Exact re-checks of a result in rational arithmetic: `einheit::lp::exact`, an LP basis certificate
 # and an exact point check. The MILP engine needs the same arithmetic for its cuts.
 exact = ["dep:num-rational", "dep:num-traits", "dep:num-bigint"]

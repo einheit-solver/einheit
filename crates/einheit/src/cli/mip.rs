@@ -174,7 +174,10 @@ fn help_command() -> clap::Command {
             Arg::new("instance")
                 .value_name("INSTANCE")
                 .required(true)
-                .help("The model to solve: an MPS file, or a CPLEX LP file when the name ends in `.lp`"),
+                .help(
+                    "The model to solve: an MPS file, or a CPLEX LP file when the name ends in \
+                     `.lp`; either may be gzipped (`.mps.gz`, `.lp.gz`)",
+                ),
         )
         .after_help(MIP_SHORT_FOOTER)
         .after_long_help(MIP_LONG_FOOTER);

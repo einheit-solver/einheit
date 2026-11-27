@@ -3007,7 +3007,10 @@ fn instance_arg() -> Arg {
     Arg::new("instance")
         .value_name("INSTANCE")
         .required(true)
-        .help("The model to solve: an MPS file, or a CPLEX LP file when the name ends in `.lp`")
+        .help(
+            "The model to solve: an MPS file, or a CPLEX LP file when the name ends in `.lp`; \
+             either may be gzipped (`.mps.gz`, `.lp.gz`)",
+        )
 }
 
 /// The `einheit lp` subcommand.
@@ -3078,7 +3081,8 @@ const ABOUT: &str = if cfg!(feature = "mip") {
 
 /// The `einheit` command's `--help` description.
 const LONG_ABOUT: &str = if cfg!(feature = "mip") {
-    "einheit — a linear and mixed-integer programming solver. Solves an MPS or CPLEX LP file.\n\n\
+    "einheit — a linear and mixed-integer programming solver. Solves an MPS or CPLEX LP file, \
+     plain or gzipped.\n\n\
      With no subcommand the model is classified after it is read. A linear program is solved \
      with the simplex method and reported in the same shape as HiGHS's. A model with integer \
      or binary variables is solved by branch and bound, takes the options `einheit mip --help` \
@@ -3088,7 +3092,8 @@ const LONG_ABOUT: &str = if cfg!(feature = "mip") {
      MILP is a preview: its interfaces and defaults may change between releases. A MILP solve \
      says so on stderr; `--set cli.preview_notice=false` turns that line off."
 } else {
-    "einheit — a linear-programming solver. Solves an MPS or CPLEX LP file and prints a report \
+    "einheit — a linear-programming solver. Solves an MPS or CPLEX LP file, plain or gzipped, \
+     and prints a report \
      in the same shape as HiGHS's.\n\n\
      With no subcommand the model is classified after it is read: a linear program is solved, \
      and a model with integer variables is refused rather than silently relaxed, since this \

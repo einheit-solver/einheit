@@ -54,7 +54,8 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Arguments:
-  <INSTANCE>  The model to solve: an MPS file, or a CPLEX LP file when the name ends in `.lp`
+  <INSTANCE>  The model to solve: an MPS file, or a CPLEX LP file when the name ends in `.lp`;
+              either may be gzipped (`.mps.gz`, `.lp.gz`)
 
 Options:
   -h, --help     Print help (see more with '--help')
@@ -121,7 +122,9 @@ for the relaxation.
 
 Chosen by extension: `.lp` is read as [CPLEX LP format](/formats/lp/), anything else
 (including `.mps`) as [MPS](/formats/mps/). Both readers produce the same model, so
-everything downstream is format-agnostic.
+everything downstream is format-agnostic. A file whose name ends in `.gz` is decompressed as it
+is read, and the extension before `.gz` picks the format: `afiro.mps.gz` is MPS and
+`model.lp.gz` is LP.
 
 ## Exit status
 
