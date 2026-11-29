@@ -495,17 +495,17 @@ fn a_point_from_a_search_inside_the_tolerance_postsolves_onto_the_absorbed_colum
 }
 
 #[test]
-fn a_point_from_a_search_the_original_rejects_postsolves_and_is_rejected_there() {
-    // x0 + x1 = 2.999995 misses the slot by 2·10⁻⁶. The reduced row's activity is near 3, so its
-    // allowance is 3·10⁻⁶ and the reduced model accepts the point; the original row's activity is
-    // near 0, its allowance 10⁻⁶, and the original rejects it. Postsolve returns the point and
-    // the rejection is the verification's.
+fn a_point_beyond_the_tolerance_is_rejected_on_both_models() {
+    // x0 + x1 = 2.999995 misses the slot by 2·10⁻⁶. A row holds within the feasibility tolerance of
+    // its range whatever its activity, so the reduced row (activity near 3) and the original row
+    // (activity near 0) both reject the miss: the reduction cannot widen the tolerance a point is
+    // held to. Postsolve still returns the point, and the original's verification rejects it.
     let lp = pinned_slack();
     let res = mip().presolve(&lp);
     let reduced = pinned_slack_point(&res, 2.999_995);
     assert!(
-        verify(&res.model, &reduced, INT_TOL, FEAS_TOL).is_some(),
-        "the reduced model accepts the point"
+        verify(&res.model, &reduced, INT_TOL, FEAS_TOL).is_none(),
+        "the reduced model rejects the point"
     );
     let x = res.reductions.postsolve(&reduced);
     assert_eq!(x[2], 2.999_997, "x2 sits on its lower bound: {x:?}");

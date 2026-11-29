@@ -58,8 +58,11 @@ pub fn verify(lp: &Model, x: &[f64], int_tol: f64, feas_tol: f64) -> Option<Incu
             act[lp.row_idx[k]] += lp.val[k] * v;
         }
     }
+    // A row holds within `feas_tol` of its range, whatever its activity. A tolerance that grew with
+    // the activity admitted, on a row with an activity near 4e8, a point that broke it by 162: a
+    // point of no model, and on two infeasible models a reported optimum.
     for (i, &a) in act.iter().enumerate() {
-        let tol = feas_tol * a.abs().max(1.0);
+        let tol = feas_tol;
         if a < lp.row_lower[i] - tol || a > lp.row_upper[i] + tol {
             return None;
         }
@@ -175,6 +178,23 @@ mod tests {
         assert_eq!(repaired[0], 0.0, "the integer stays where it was");
         assert!(verify(&lp, &repaired, 1e-6, 1e-6).is_some(), "{repaired:?}");
         assert!(resolve_continuous(&lp, &[2.0, 0.0, -0.75], &opts).is_none());
+    }
+
+    /// A row's tolerance does not grow with its activity. The row `4e8·z − x ≥ 4e8` at `z = 1`
+    /// asks `x ≤ 0`; a point with `x = 100` misses it by 100 on an activity of about `4e8`, a
+    /// relative miss of `2.5e-7` that a tolerance of `1e-6 · |activity|` admitted. Such a point is
+    /// not a point of the model, and two of the MIPLIB infeasible models were reported feasible
+    /// on points like it.
+    #[test]
+    fn a_large_activity_does_not_widen_a_rows_tolerance() {
+        let mut b = ModelBuilder::new();
+        let z = b.add_var("z", 0.0, 0.0, 1.0);
+        let x = b.add_var("x", 0.0, 0.0, 1e3);
+        b.add_constraint("big", &[(z, 4e8), (x, -1.0)], 4e8, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type[z.index()] = VarType::Integer;
+        assert!(verify(&lp, &[1.0, 100.0], 1e-6, 1e-6).is_none());
+        assert!(verify(&lp, &[1.0, 0.0], 1e-6, 1e-6).is_some());
     }
 
     /// max x + y  s.t.  2x + 2y ≤ 3,  x, y binary — MIP optimum 1 at (1,0)/(0,1).

@@ -595,13 +595,14 @@ fn a_model_whose_postsolve_can_break_its_point_is_proven() {
     assert!(sol.objective.abs() < 1e-9, "got {}", sol.objective);
 }
 
-/// The presolved search's point breaks the original row `from[p0,p1]` by `3.4e-6`: the
-/// substitution of `pick[p0,p1]` moved the constant 6 into that row, so the presolved model judged
-/// it at a tolerance six times wider. Its integers are sound, and re-solving its continuous
-/// columns on the original carries it there, so no candidate is rejected and the presolved search
-/// proves the optimum without falling back to the model as given.
+/// The substitution of `pick[p0,p1]` moves the constant 6 into the row `from[p0,p1]`. Under a row
+/// tolerance that grew with the activity, the presolved model accepted a point that broke the
+/// original row by `3.4e-6`, which the re-solve then carried onto the original. A row now holds
+/// within the feasibility tolerance whatever its activity, so the presolved model refuses that
+/// point itself: no candidate is rejected after postsolve, and the presolved search still proves
+/// the optimum without falling back to the model as given.
 #[test]
-fn a_point_the_original_rejects_by_a_hair_is_carried_onto_it() {
+fn a_substitution_that_moves_a_constant_into_a_row_widens_no_tolerance() {
     let lp = einheit::model::mps::parse_mps(REJECTED_BY_POSTSOLVE).unwrap();
     let sol = mip::solve(
         &lp,
@@ -617,11 +618,7 @@ fn a_point_the_original_rejects_by_a_hair_is_carried_onto_it() {
     assert_eq!(sol.status, mip::Status::Optimal);
     assert_eq!(
         sol.postsolve_rejects, 0,
-        "every rejected point is carried onto the original"
-    );
-    assert!(
-        sol.postsolve_repairs > 0,
-        "the search met the rejected point"
+        "no point the presolved model accepts is rejected on the original"
     );
     assert!(sol.objective.abs() < 1e-9, "got {}", sol.objective);
 }

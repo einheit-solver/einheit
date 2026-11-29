@@ -104,8 +104,8 @@ applies on Linux; elsewhere no limit is known and memory is not checked.
 Every point, from the tree, a heuristic, presolve's reduced model or a plugin, is checked on the
 original model before it is reported: its integer columns are rounded to the nearest integer and
 must have been within `int_tol` of it; every column bound holds within `feas_tol · max(1, |value|)`;
-every row's activity, recomputed on the original model, holds within
-`feas_tol · max(1, |activity|)`; and the objective is recomputed from the original costs.
+every row's activity, recomputed on the original model, holds within `feas_tol` of the row's
+range, however large the activity; and the objective is recomputed from the original costs.
 
 Neither tolerance is a command-line option or a Python argument. Set them through the Rust
 library. The node LPs use
