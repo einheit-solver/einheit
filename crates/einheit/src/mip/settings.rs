@@ -1348,6 +1348,27 @@ impl Block {
     }
 }
 
+/// The block of the component table `strategy.item`, opened at the end of `blocks` unless an
+/// earlier block already declared it. A plugin item's qualified name is quoted.
+fn component_block<'b>(blocks: &'b mut Vec<Block>, strategy: &str, item: &str) -> &'b mut Block {
+    let bare = item
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    let table = if bare {
+        format!("{strategy}.{item}")
+    } else {
+        format!("{strategy}.{}", quote(item))
+    };
+    let at = match blocks.iter().position(|b| b.table == table) {
+        Some(at) => at,
+        None => {
+            blocks.push(Block::new(&table));
+            blocks.len() - 1
+        }
+    };
+    &mut blocks[at]
+}
+
 /// A settings-file literal for a setting's text: a number or a boolean bare, anything else a
 /// quoted string.
 fn literal(text: &str) -> String {
@@ -1475,22 +1496,51 @@ pub(crate) fn render_with(registry: &Registry, tree: &Tree) -> String {
         let block = blocks.last_mut().expect("pushed above");
         block.setting(help, name, default, value_set(key));
     }
-    // The components' settings the run gave, each component's in a table of its own; the last
-    // assignment of a key wins.
-    let mut components: BTreeMap<(&str, &str), BTreeMap<&str, &str>> = BTreeMap::new();
+    // The components' settings the run gave; the last assignment of a key wins.
+    let mut given: BTreeMap<(&str, &str), BTreeMap<&str, &str>> = BTreeMap::new();
     for s in &tree.settings {
-        components
+        given
             .entry((s.strategy, s.item.as_str()))
             .or_default()
             .insert(s.key.as_str(), s.text.as_str());
     }
-    for ((strategy, item), settings) in components {
-        let mut block = Block::new(&format!("{strategy}.{}", quote(item)));
+    // Each component's settings sit in the table `strategy.item`. The selected branching rule's
+    // every setting is printed, live when the run gave it and commented with its default
+    // otherwise; its statistics table is `mip.branching.table`, printed above. A table an
+    // option's setting already opened (`[mip.branching.reliability]`) takes them, since TOML
+    // declares a table once.
+    let strategies = keys(registry);
+    for key in strategies.iter().filter(|k| !k.list) {
+        let Some(strategy) = key.key.strip_suffix(".use") else {
+            continue;
+        };
+        let item = tree
+            .selected(strategy)
+            .and_then(|names| names.first().cloned())
+            .unwrap_or_else(|| key.default.trim_matches('"').to_owned());
+        let mut set = given
+            .keys()
+            .copied()
+            .find(|&(s, i)| s == strategy && i == item)
+            .and_then(|k| given.remove(&k))
+            .unwrap_or_default();
+        let block = component_block(&mut blocks, strategy, &item);
+        for spec in registry.settings(&item).iter().filter(|s| s.key != "table") {
+            let value = set.remove(spec.key.as_str()).map(literal);
+            block.setting(&spec.help, &spec.key, &spec.default.to_toml(), value);
+        }
+        // A key the rule does not declare stays in the file, for the run to refuse by name.
+        for (key, text) in set {
+            block.lines.push(format!("{key} = {}", literal(text)));
+            block.live = true;
+        }
+    }
+    for ((strategy, item), settings) in given {
+        let block = component_block(&mut blocks, strategy, item);
         for (key, text) in settings {
             block.lines.push(format!("{key} = {}", literal(text)));
         }
         block.live = true;
-        blocks.push(block);
     }
     for block in blocks {
         let mark = if block.live { "" } else { "# " };
@@ -1720,6 +1770,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The selected branching rule's own settings are printed with their defaults, in the table
+    /// its option settings share.
+    #[test]
+    fn the_printed_settings_hold_the_branching_rules_own_settings() {
+        let text = render(&plugin::registry());
+        let table = text
+            .split("\n# [mip.branching.reliability]\n")
+            .nth(1)
+            .unwrap_or_else(|| panic!("no reliability table:\n{text}"));
+        let table = table.split("\n\n").next().unwrap_or_default();
+        for line in [
+            "# parallel_root = false",
+            "# sb_budget = \"off\"",
+            "# sb_allowance = \"0.5\"",
+            "# sb_allowance_free = 100000",
+            "# chain = false",
+            "# cutoff_history = true",
+        ] {
+            assert!(table.contains(line), "`{line}` missing:\n{table}");
+        }
+        assert_eq!(
+            text.matches("[mip.branching.reliability]").count(),
+            1,
+            "{text}"
+        );
+    }
+
+    /// A run that sets an option under `[mip.branching.reliability]` and one of the rule's own
+    /// settings prints them in one table, so the file loads back.
+    #[test]
+    fn an_option_and_a_rule_setting_print_in_one_table_that_loads_back() {
+        let mut tree = Tree::default();
+        tree.set_text("mip.branching.reliability.parallel_root=true")
+            .unwrap();
+        tree.set_text("mip.branching.reliability.sb_budget=0.5")
+            .unwrap();
+        let text = render_with(&plugin::registry(), &tree);
+        let live: String = text
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let mut back = Tree::default();
+        back.read_toml(&live)
+            .unwrap_or_else(|e| panic!("{e}:\n{live}"));
+        assert_eq!(back.values, tree.values);
+        assert_eq!(back.settings, tree.settings);
     }
 
     #[test]
