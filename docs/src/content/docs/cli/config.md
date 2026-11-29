@@ -83,7 +83,7 @@ The key is optional. A file without it is read as the current version, which is 
 states a newer version than the binary reads is refused, because its settings may mean something
 this binary does not know. `--set` takes no version; it always uses the current names.
 
-Version 0 is the schema einheit 0.8.0-rc.9 read. A file that states `config_version = 0` is translated
+Version 0 is the schema einheit 0.8.0-rc.10 read. A file that states `config_version = 0` is translated
 to version 1 before it is read: each setting that moved is read under its new name, and settings
 that version 1 folded into one choice are read as that choice, so the file loads with the meaning
 it was written with. For example, this version-0 file loads as `lp.simplex.presolve.mode =

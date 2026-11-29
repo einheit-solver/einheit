@@ -1,4 +1,4 @@
-Running einheit-lp 0.8.0-rc.9
+Running einheit-lp 0.8.0-rc.10
 c-counter: 4 progress reports, objective -12
 Model status: Optimal
 Objective value: -12.000000000000
