@@ -1,7 +1,7 @@
 status=optimal
 objective=29
-plugins.contributed=einheit-example-plugin.cover@0.8.0-rc.4
-plugins.trusted=einheit-example-plugin.cover@0.8.0-rc.4
+plugins.contributed=einheit-example-plugin.cover@0.8.0-rc.5
+plugins.trusted=einheit-example-plugin.cover@0.8.0-rc.5
 stats.nodes=11
 stats.root_lp_bound=30.142857142857142
 stats.root_cut_bound=30
