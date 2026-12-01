@@ -15,12 +15,13 @@ fits, write one bullet per change, and delete the other sections. Commit the fil
 
 | Category | Use it for |
 |---|---|
+| Upgrading | a change that can break an existing command line, settings file, script or program: a rename, a removal, a changed meaning, an input now refused. Say what changed and what to do. It is listed only here, not again under Changed or Removed |
 | Added | a new setting, command, function, file-format feature or platform |
 | Changed | a different default, output, behaviour or requirement |
 | Performance | a change that makes a solve faster or use less memory |
 | Fixed | a wrong result, a crash or an error that is now corrected |
 | Deprecated | something that still works and will be removed |
-| Removed | something that no longer exists |
+| Removed | something that no longer exists and that no user can have relied on; anything a user could be using goes under Upgrading |
 
 A bullet says what changed for the user, in one or two sentences:
 
@@ -28,6 +29,15 @@ A bullet says what changed for the user, in one or two sentences:
 ### Fixed
 
 - `einheit mip` no longer reports a model with an empty objective row as infeasible.
+```
+
+A breaking change says what to do:
+
+```markdown
+### Upgrading
+
+- `--racers` counts only the threads that search the tree. Use `--workers N` where you passed
+  `--racers N` for N threads in all.
 ```
 
 ## When a change needs no fragment

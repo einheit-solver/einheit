@@ -1,3 +1,8 @@
+### Upgrading
+
+- **The Rust and Python problem types are renamed.** The problem type is `Model` and its builder `ModelBuilder` (formerly `Lp` and `LpBuilder`); the linear model with indicator constraints, formerly `Model`, is `IndicatorModel`. In Python, `einheit.Model` and `einheit.ModelBuilder`. There are no aliases for the old names: rename `Model` to `IndicatorModel` first, then `Lp` to `Model` and `LpBuilder` to `ModelBuilder`.
+- einheit refuses a model with a matrix entry above 1e15 before it solves, and the error names the entries. Rescale such a model before solving it.
+
 ### Added
 
 - `einheit mip` reads the `INDICATORS` section of an MPS file and solves the indicator constraints with the MILP search.
@@ -6,7 +11,7 @@
 - When the MILP search runs out of memory, it writes the worst open nodes to disk in batches and continues, instead of stopping with `memlimit` (`mip.memory.spill.enabled`, on by default; `mip.memory.spill.dir` and `mip.memory.spill.disk_limit_mib` choose where and how much). A racer with no node to spare hands an idle racer a spilled batch.
 - `--stats` names the heuristic or search component that found each incumbent.
 - The MIP progress table reports the root while it is still running.
-- A plugin primal heuristic run at a node is told the node's depth and its bound changes: `Ctx::node_depth()` and `Ctx::node_bounds()` in the Rust SDK, and `node_depth`, `node_bounds` and `n_node_bounds` appended to `EhMipCtx`. A plugin built against an earlier SDK reads the context as before.
+- A plugin primal heuristic run at a node is told the node's depth and its bound changes: `Ctx::node_depth()` and `Ctx::node_bounds()` in the Rust SDK, and `node_depth`, `node_bounds` and `n_node_bounds` appended to `EhMipCtx`.
 - `mip.heuristics.sub_mip_time_share` (0.1) sets the share of the remaining solve time that a sub-MIP, a crossover or a closed-root RENS may spend, at most 10 s.
 - Python: `LpReopt.set_root_edge_weights` passes the root's dual steepest-edge weights to a warm re-solve, `LpReopt.reoptimize` takes `dual_form` and `dual_steepest_edge`, and `Solution` reports `reopt_form`, `reopt_race`, `reopt_race_work` and `tau_abort`.
 - The interior-point report and `--stats` name the crossover arm that produced the answer, and `stats.iters_total` counts the pivots of an abandoned bound-flip phase 1.
@@ -14,8 +19,6 @@
 
 ### Changed
 
-- **The Rust and Python problem types are renamed.** The problem type is `Model` and its builder `ModelBuilder` (formerly `Lp` and `LpBuilder`); the linear model with indicator constraints, formerly `Model`, is `IndicatorModel`. In Python, `einheit.Model` and `einheit.ModelBuilder`. There are no aliases for the old names.
-- einheit refuses a model with a matrix entry above 1e15 before it solves, as HiGHS does, and the error names the entries.
 - The MILP search handles symmetry by default (`mip.presolve.symmetry.enabled`): it finds the model's symmetries and breaks them with cuts, orbitope fixings and orbital fixing at the nodes. The optimal value does not change; which optimal point is returned can.
 - Local-MIP runs by default on the heuristics worker (`mip.heuristics.local_mip.enabled`): once before feasibility jump, then from each new incumbent.
 - The MILP search counts continuous columns that are implied integers in the objective lattice it prunes by (`mip.presolve.implied_integers`, on by default).
@@ -38,7 +41,7 @@
 
 ### Fixed
 
-- A MILP solve with several racers could report a wrong optimum on a model whose symmetry goes to orbital fixing (for example `neos-950242`): a node passed between racers lost its branching decisions. Orbital fixing also now holds every branched column that is not fixed at 0, not only those fixed at 1.
+- A MILP solve with several racers could report a wrong optimum on a model whose symmetry goes to orbital fixing: a node passed between racers lost its branching decisions. Orbital fixing also now holds every branched column that is not fixed at 0, not only those fixed at 1.
 - A root restart no longer carries an orbitope into a model whose presolve kept only one optimum.
 - An LP solved without scaling could stop `Optimal` at a vertex below the optimum when a row's entries were large: an optimum reached without scaling is now checked against each row's scale, and the model is solved again scaled when a row fails.
 - Presolve tracks the rounding error of costs moved by substitution, so the empty-column and dominated-column rules no longer read a rounding residual as a cost's sign.
