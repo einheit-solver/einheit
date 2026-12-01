@@ -6,7 +6,7 @@
 # the other.
 [project]
 name = "einheit-cli"
-version = "0.8.0rc11"
+version = "0.8.0rc12"
 description = "The einheit command line: a linear and mixed-integer programming solver written in Rust."
 requires-python = ">=3.11"
 readme = "README.md"
