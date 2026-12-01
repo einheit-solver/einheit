@@ -27,7 +27,7 @@ fn opts(bar: Option<usize>) -> mip::Options {
     // One racer: the arms are compared on exact node, iteration and recompute counts, which only
     // a single racer reproduces run to run, and only from the dual-simplex root (a raced root can
     // take either method's basis).
-    o.racers = 1;
+    o.workers = Some(1);
     o.root_lp = mip::RootLp::Dual;
     // The stateless node re-solve: the routing bar is read by `einheit::lp::reoptimize`, which
     // the node LPs take only with the node handle off (ADR 0140: the node handle runs by default).

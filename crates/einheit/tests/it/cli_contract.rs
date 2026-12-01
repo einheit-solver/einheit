@@ -176,13 +176,13 @@ fn branching_rule_setting_survives_intact() {
     // (3) the DEFAULT is reliability (the carry) — the re-default guard. Only reliability
     // strong-branches, so equal probe counts tell it from the other two. One racer on both
     // sides, so the two runs walk the same tree.
-    let dflt = run(&["--stats", "--set", "mip.racers=1"]);
+    let dflt = run(&["--stats", "--set", "mip.workers=1"]);
     let rel = run(&[
         "--set",
         "mip.branching.use=reliability",
         "--stats",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
     ]);
     assert_eq!(
         dflt["fp.obj_bits"], rel["fp.obj_bits"],
@@ -382,31 +382,31 @@ fn mps_format_is_parsed_not_swallowed() {
     );
 }
 
-/// `--racers auto` (or `mip.racers=auto`) races one thread per physical core the process may run on, and says so on
-/// `stats.racers` and `stats.heur_worker` (a heuristics worker takes one racer's thread); a count
-/// is taken as given; zero and junk are refused.
+/// `--workers auto` (or `mip.workers=auto`) runs one thread per physical core the process may run
+/// on, and says so on `stats.racers` and `stats.heur_worker` (a heuristics worker takes one racer's
+/// thread); a count is taken as given; zero and junk are refused.
 #[test]
-fn racers_option_and_setting_take_a_count_or_auto() {
+fn workers_option_and_setting_take_a_count_or_auto() {
     let threads = |out: &std::collections::HashMap<String, String>| {
         let racers: usize = out["stats.racers"].parse().unwrap();
         racers + usize::from(out["stats.heur_worker"] == "on")
     };
-    let auto = run(&["--racers", "auto", "--stats"]);
+    let auto = run(&["--workers", "auto", "--stats"]);
     assert_eq!(auto["status"], "optimal");
     assert_eq!(
         threads(&auto),
         einheit::mip::physical_cores(),
         "auto must run the physical-core count"
     );
-    let three = run(&["--racers", "3", "--stats"]);
+    let three = run(&["--workers", "3", "--stats"]);
     assert_eq!(threads(&three), 3);
     assert_eq!(three["objective"], auto["objective"]);
     for bad in ["0", "many"] {
-        let set = format!("mip.racers={bad}");
+        let set = format!("mip.workers={bad}");
         let (ok, text) = raw(&["--set", &set]);
         assert!(!ok, "{set} must be refused, got: {text}");
-        let (ok, text) = raw(&["--racers", bad]);
-        assert!(!ok, "--racers {bad} must be refused, got: {text}");
+        let (ok, text) = raw(&["--workers", bad]);
+        assert!(!ok, "--workers {bad} must be refused, got: {text}");
     }
 }
 
@@ -423,7 +423,7 @@ fn root_cuts_setting_runs_the_loop_and_reports_it() {
         "--set",
         "mip.presolve.coefficient_strengthening=false",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--stats",
     ]);
     let on = run(&[
@@ -432,7 +432,7 @@ fn root_cuts_setting_runs_the_loop_and_reports_it() {
         "--set",
         "mip.presolve.coefficient_strengthening=false",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--stats",
     ]);
     assert_eq!(word["stats.root_cut_bound"], on["stats.root_cut_bound"]);
@@ -457,7 +457,7 @@ fn root_cuts_setting_runs_the_loop_and_reports_it() {
         "--set",
         "mip.presolve.coefficient_strengthening=false",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--stats",
     ]);
     assert_eq!(off["stats.root_cut_rounds"], "0");
@@ -482,7 +482,7 @@ fn root_cut_stop_settings_reach_the_loop() {
         "--set",
         "mip.cuts.root.rounds=0",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--stats",
     ]);
     assert_eq!(capped["status"], "optimal");
@@ -509,7 +509,7 @@ fn root_cut_stop_settings_reach_the_loop() {
         "--set",
         "mip.cuts.root.tailoff=0",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--stats",
     ]);
     assert_eq!(open["status"], "optimal");
@@ -533,7 +533,7 @@ fn cmir_f0_max_setting_reaches_the_options_and_is_reported() {
         "--set",
         "mip.cuts.root.enabled=true",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--stats",
     ]);
     let lowered = run(&[
@@ -542,7 +542,7 @@ fn cmir_f0_max_setting_reaches_the_options_and_is_reported() {
         "--set",
         "mip.cuts.cmir.f0_max=0.99",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--stats",
     ]);
     assert_eq!(lowered["stats.cmir_f0_max"], "0.99");
@@ -564,7 +564,7 @@ fn cut_aggregation_rules_setting_reaches_the_options_and_is_reported() {
         "--set",
         "mip.cuts.aggregation.rules=nearest",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--stats",
     ]);
     assert_eq!(nearest["stats.aggregation_rules"], "nearest");
@@ -574,7 +574,7 @@ fn cut_aggregation_rules_setting_reaches_the_options_and_is_reported() {
         "--set",
         "mip.cuts.aggregation.rules=signed",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--stats",
     ]);
     assert_eq!(signed["stats.aggregation_rules"], "signed");
@@ -595,7 +595,7 @@ fn presolve_setting_reaches_the_search_and_reports_it() {
         "--set",
         "mip.presolve.enabled=true",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--stats",
         "--solution",
     ]);
@@ -611,7 +611,7 @@ fn presolve_setting_reaches_the_search_and_reports_it() {
         "--set",
         "mip.presolve.enabled=false",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--stats",
     ]);
     assert_eq!(off["stats.presolve"], "off");
@@ -622,10 +622,10 @@ fn presolve_setting_reaches_the_search_and_reports_it() {
         "--set",
         "mip.presolve.enabled=default",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--stats",
     ]);
-    let unset = run(&["--set", "mip.racers=1", "--stats"]);
+    let unset = run(&["--set", "mip.workers=1", "--stats"]);
     assert_eq!(named["stats.presolve"], unset["stats.presolve"]);
     assert_eq!(
         named.get("stats.presolve_rows"),
@@ -651,7 +651,7 @@ fn memory_limit_flag_stops_with_memlimit_and_reports_the_limit() {
         "--memory-limit",
         "1",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--set",
         "mip.probing.cutoff=false",
         // No restart: the restarted model can close at its root, before a node loop reads memory.
@@ -734,7 +734,7 @@ fn a_settings_file_selects_what_set_selects() {
         "--set",
         "mip.branching.use=pseudocost",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--set",
         "mip.lp.root.use=dual",
         "--stats",
@@ -773,4 +773,53 @@ fn a_settings_file_selects_what_set_selects() {
         "--stats",
     ]);
     assert_eq!(none["stats.root_cuts"], "0");
+}
+
+/// `--racers` and `--heuristic-workers` split the workers: given together they set the workers,
+/// and a split that does not add up, or jumpers that would leave no racer on the tree, is refused
+/// before the search starts, naming the values.
+#[test]
+fn the_thread_options_must_add_up() {
+    let threads = |out: &std::collections::HashMap<String, String>| {
+        let racers: usize = out["stats.racers"].parse().unwrap();
+        racers + usize::from(out["stats.heur_worker"] == "on")
+    };
+    let split = run(&["--racers", "2", "--heuristic-workers", "1", "--stats"]);
+    assert_eq!(split["status"], "optimal");
+    assert_eq!(
+        threads(&split),
+        3,
+        "two racers and one heuristic worker are three workers"
+    );
+    let share = run(&["--workers", "4", "--racers", "0.75", "--stats"]);
+    assert_eq!(threads(&share), 4);
+    for (args, why) in [
+        (
+            &[
+                "--workers",
+                "8",
+                "--racers",
+                "6",
+                "--heuristic-workers",
+                "3",
+            ][..],
+            "6 racers and 3 heuristic workers do not sum to the 8 workers",
+        ),
+        (
+            &["--workers", "4", "--racers", "5"][..],
+            "5 racers is more than the 4 workers",
+        ),
+        (
+            &["--workers", "4", "--jumpers", "3"][..],
+            "3 jumpers leave none of the 3 racers on the tree",
+        ),
+        (
+            &["--racers", "0.5", "--heuristic-workers", "0.25"][..],
+            "must sum to 1",
+        ),
+    ] {
+        let (ok, text) = raw(args);
+        assert!(!ok, "{args:?} must be refused, got: {text}");
+        assert!(text.contains(why), "{args:?}: {text}");
+    }
 }

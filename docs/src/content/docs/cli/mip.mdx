@@ -80,10 +80,12 @@ generated from the option table the parser reads, so they list exactly the optio
 accepts. An option's value can also follow an equals sign: `--time-limit=60`.
 
 The options are the input format (`--mps-format`), the limits (`--time-limit`, `--node-limit`,
-`--memory-limit`, `--mip-gap`), the number of racers (`--racers`), the output (`--stats`,
-`--solution`, `--solution-file`, `--solution-format`, `--output`) and the settings inputs
-(`--set`, `--config`, `--plugin`). `--racers` is also the setting `mip.racers`, so a settings file
-can fix it; the later of the two on a command line wins.
+`--memory-limit`, `--mip-gap`), the threads (`--workers`, `--racers`, `--heuristic-workers`,
+`--jumpers`), the output (`--stats`, `--solution`, `--solution-file`, `--solution-format`,
+`--output`) and the settings inputs (`--set`, `--config`, `--plugin`). Each thread option is also a
+setting (`mip.workers`, `mip.racers`, `mip.heuristic_workers`, `mip.jumpers`), so a settings file
+can fix it; the later of the two on a command line wins. The thread options must add up; the
+[search page](/milp/search/#threads) gives the rules.
 
 ## Settings
 
@@ -131,8 +133,8 @@ and settings are checked before the model is read.
 # A time limit and a 1 % gap: stops at whichever comes first.
 $ einheit mip model.mps --time-limit 60 --mip-gap 0.01
 
-# A deterministic search: the same node count and point on every run.
-$ einheit mip model.mps --racers 1
+# One thread: the search runs on the calling thread.
+$ einheit mip model.mps --workers 1
 
 # The statistics and the best point, without the preview notice.
 $ einheit mip model.mps --stats --solution --set cli.preview_notice=false

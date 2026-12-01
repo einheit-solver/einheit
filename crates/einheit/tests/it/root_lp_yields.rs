@@ -39,7 +39,7 @@ fn chain() -> Model {
 
 fn opts(racers: usize, yields: bool, fewest: bool, both: bool) -> mip::Options {
     let mut o = mip::Options {
-        racers,
+        workers: Some(racers),
         root_lp_yields: yields,
         probing_both_orders: both,
         ..mip::Options::default()
@@ -82,7 +82,7 @@ fn blocking_probing_in_either_order_keeps_the_optimum() {
     let lp = chain();
     let probe = |fewest| {
         let mut o = mip::Options {
-            racers: 1,
+            workers: Some(1),
             probing: true,
             probing_race: false,
             ..mip::Options::default()

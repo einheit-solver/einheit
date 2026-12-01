@@ -118,12 +118,15 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 fn interrupt() -> Option<&'static AtomicBool> {
     let installed = ctrlc::set_handler(|| {
         if INTERRUPTED.swap(true, Ordering::Relaxed) {
+            // The full-screen display holds the terminal in raw mode: give it back first.
+            #[cfg(feature = "tui")]
+            crate::mip::restore_terminal();
             std::process::exit(130);
         }
-        eprintln!(
+        crate::mip::reporter::write_note(format_args!(
             "einheit: interrupted, stopping the search and reporting its best solution \
              (Ctrl-C again quits at once)"
-        );
+        ));
     });
     installed.is_ok().then_some(&INTERRUPTED)
 }
@@ -220,7 +223,7 @@ components (the branching rule, the heuristics, the cut separators, lazy constra
 and controllers) are selected in the `mip.*` strategies. Settings go in a TOML file read by \
 -c/--config, or one at a time with -s/--set mip.key=value, for example \
 `--set mip.cuts.clique.enabled=true`; `einheit config` prints them with their defaults. Settings, and \
---racers with its setting mip.racers, apply left to right, so a later one wins; a strategy that is \
+the thread options with their settings (--workers, --racers, --heuristic-workers, --jumpers), apply left to right, so a later one wins; a strategy that is \
 set decides over the settings that switch its components. An on|off setting takes true or false. A settings file may also hold `lp.*` \
 settings, which `einheit lp` reads and a MIP solve leaves alone.";
 

@@ -45,7 +45,7 @@ fn the_search_takes_any_time_limit() {
                 &lp,
                 &Options {
                     time_limit: Some(limit),
-                    racers,
+                    workers: Some(racers),
                     root_lp,
                     ..Options::default()
                 },

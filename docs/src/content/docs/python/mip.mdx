@@ -67,7 +67,10 @@ These keyword arguments apply to a MIP solve:
 | `time_limit` | `float \| None` | none | Stop after this many seconds with status `"time_limit"`. |
 | `node_limit` | `int \| None` | none | Stop after this many nodes with status `"node_limit"`. |
 | `mip_gap` | `float \| None` | `0` | Stop with status `"gap_limit"` once the relative gap is at most this value, in `[0, 1)`. |
-| `racers` | `int \| None` | one per physical core | The number of racers. `1` is a deterministic search. |
+| `workers` | `int \| None` | one per physical core | Every thread the search runs on. |
+| `racers` | `int \| float \| str \| None` | `"auto"` | The workers that search the tree: a count, a fraction of the workers, or `"auto"`, what the heuristic workers leave. |
+| `heuristic_workers` | `int \| float \| str \| None` | `"auto"` | The workers that run the heuristics queue: a count, a fraction of the workers, or `"auto"`, what the racers leave when they are given and otherwise one. |
+| `jumpers` | `int \| float \| str \| None` | `"auto"` | The racers that visit the heuristics queue while it is full: a count, a fraction of the racers, or `"auto"`, none. |
 | `presolve` | `bool \| None` | `True` | Presolve the model before the search. |
 | `brancher` | `str \| None` | `"reliability"` | The branching rule, as `mip.branching.use`. |
 | `heuristics` | `list[str] \| None` | `["fix_propagate", "pump_dp4"]` | The primal heuristics; a list replaces the default set, as turning the `mip.heuristics.<name>.enabled` switches does. |

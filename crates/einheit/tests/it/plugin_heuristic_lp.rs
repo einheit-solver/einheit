@@ -129,7 +129,7 @@ fn bare(heuristics: Vec<Heuristic>) -> mip::Options {
         // The rows as written: the tests name a row's side and read the LP's optimum on them.
         coefficient_strengthening: false,
         // One racer: the node-count comparison needs one search path.
-        racers: 1,
+        workers: Some(1),
         // No restart: a heuristic runs at every root, and the tests count its runs at one root.
         restart: false,
         ..mip::Options::default()

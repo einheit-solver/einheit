@@ -112,7 +112,7 @@ set_tests_properties(c-box-prices-the-dual-simplex PROPERTIES
 # One racer, so each run takes one path.
 set(knapsack "${CMAKE_CURRENT_SOURCE_DIR}/../../einheit/examples/knapsack.lp")
 set(tsp6 "${CMAKE_CURRENT_SOURCE_DIR}/../../einheit/tests/tsp-plugin/tsp6.lp")
-set(mip_common --racers 1 --set cli.preview_notice=false --set "plugins.path=$<TARGET_FILE:c-mip>")
+set(mip_common --workers 1 --set cli.preview_notice=false --set "plugins.path=$<TARGET_FILE:c-mip>")
 # einheit's own default heuristics and separators off, so a plugin's runs alone.
 set(no_heuristics --set mip.heuristics.fix_propagate.enabled=false
     --set mip.heuristics.pump_dp4.enabled=false)

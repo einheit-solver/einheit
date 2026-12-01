@@ -247,7 +247,7 @@ fn the_search_with_cover_cuts_proves_the_enumerated_optimum() {
             let got = mip::solve(
                 &lp,
                 &mip::Options {
-                    racers,
+                    workers: Some(racers),
                     root_cuts: true,
                     aggregation_cuts: true,
                     cover_cuts: true,
@@ -304,7 +304,7 @@ fn a_lifted_cover_keeps_the_packing_that_fills_the_knapsack() {
             &mip::Options {
                 // One racer: with several, a heuristic's point can report 2.5 beside the wrong
                 // bound.
-                racers: 1,
+                workers: Some(1),
                 presolve,
                 ..mip::Options::default()
             },
@@ -383,7 +383,7 @@ fn decimal_battery(seed: u64, count: usize) -> (usize, usize) {
             mip::solve(
                 &lp,
                 &mip::Options {
-                    racers: 1,
+                    workers: Some(1),
                     presolve,
                     cover_cuts,
                     ..mip::Options::default()

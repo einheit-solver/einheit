@@ -91,7 +91,7 @@ implement a MIP kind against the C header `einheit_mip_plugin.h`.
 <Tabs syncKey="plugin-language">
 <TabItem label="Rust">
 <Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/brancher.rs" />
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --workers 1 --set cli.preview_notice=false \\
     --set plugins.path=target/debug/libeinheit_example_plugin.so \\
     --set mip.branching.use=einheit-example-plugin.max-cost \\
     --set mip.branching.einheit-example-plugin.max-cost.log=true
@@ -99,7 +99,7 @@ ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
 <Code code={c} lang="c" title="crates/einheit-plugin-sdk/examples/c-mip/brancher.c" />
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --workers 1 --set cli.preview_notice=false \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
     --set mip.branching.use=c-mip.max-cost --set mip.branching.c-mip.max-cost.log=true
 ${cOut}`} />

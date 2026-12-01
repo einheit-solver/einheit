@@ -73,13 +73,13 @@ A file can state the version of the settings schema it was written for, as a top
 any table. `einheit config` writes it on the file's first setting line:
 
 ```toml
-config_version = 1
+config_version = 2
 
 [lp.simplex.presolve]
 mode = "off"
 ```
 
-The key is optional. A file without it is read as the current version, which is 1. A file that
+The key is optional. A file without it is read as the current version, which is 2. A file that
 states a newer version than the binary reads is refused, because its settings may mean something
 this binary does not know. `--set` takes no version; it always uses the current names.
 
@@ -101,8 +101,18 @@ enabled = true
 ```
 
 A version-0 combination that version 1 cannot express is refused with the keys named, so rewrite
-those settings under their version-1 names. A file without `config_version` is read as version 1,
-so an old setting name in it is refused with its new name.
+those settings under their current names. A version-0 file then goes through the version-1
+translation below.
+
+Version 1 counted every thread of a MILP search as a racer. Version 2 calls every thread a
+worker, split into racers and heuristic workers (see [threads](/milp/search/#threads)). A file
+that states `config_version = 1` is translated: `mip.racers` is read as `mip.workers`,
+`mip.heuristics.queue.pool.workers` as `mip.heuristic_workers`, and
+`mip.heuristics.queue.pool.jumpers.count` as `mip.jumpers`, so the file runs on the same threads
+as before.
+
+A file without `config_version` is read as the current version, so an old setting name in it is
+refused with its new name, and `mip.racers` in it counts racers only.
 
 A later rename comes with a new version and a translation from the version before it.
 
@@ -225,7 +235,7 @@ $ einheit config > einheit.toml
 # file like this one with `einheit model.mps --config FILE`, or change one setting with `--set
 # section.key=value`.
 
-config_version = 1
+config_version = 2
 
 [lp.ipm]
 
@@ -247,7 +257,7 @@ $ einheit config --config base.toml --set lp.simplex.presolve.mode=off > run.tom
 ```
 
 The same holds for the MIP search's settings: a file's `[mip]` table and a `--set mip.…` are
-printed as live lines under their `[mip.…]` tables. `einheit config --set mip.racers=1` prints
+printed as live lines under their `[mip.…]` tables. `einheit config --set mip.workers=1` prints
 `racers = 1` under `[mip]`. They are checked as a MIP solve checks them, so a value the search
 would refuse is refused here too.
 
@@ -333,7 +343,7 @@ $ einheit mip model.mps --set mip.cuts.root.rounds=10
 ```
 
 `--config` files and `--set` settings apply from left to right, so the later one wins.
-`-c tuned.toml --set mip.racers=1` runs one racer whatever `tuned.toml` says.
+`-c tuned.toml --set mip.workers=1` runs one worker whatever `tuned.toml` says.
 
 ### Selecting components
 

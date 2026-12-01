@@ -37,7 +37,7 @@ fn opts(fix_propagate: bool, fix_propagate_before_cuts: bool) -> mip::Options {
     mip::Options {
         // One racer and no presolve: the root LP solves this model as given, the same way every
         // run.
-        racers: 1,
+        workers: Some(1),
         presolve: false,
         // Symmetry handling off: x and y are interchangeable, and its fixing closes the root LP
         // at the optimum, which leaves the walk and the cut loop nothing to do.

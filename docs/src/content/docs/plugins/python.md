@@ -86,7 +86,7 @@ its parts:
 | `lazy` | the lazy-constraint checks; a list | the `mip.lazy.<plugin>.<item>.enabled` switches |
 
 ```python
-sol = einheit.solve(lp, lazy=["tsp.subtours"], racers=1)
+sol = einheit.solve(lp, lazy=["tsp.subtours"], workers=1)
 ```
 
 A list replaces the default list. `plugin_settings` sets their settings the same way.

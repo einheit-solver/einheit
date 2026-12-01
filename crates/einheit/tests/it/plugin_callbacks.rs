@@ -106,7 +106,7 @@ fn an_integral_root_reports_the_root_before_its_incumbent() {
     // Presolve and root cuts off: the root LP itself must be the integral point, with nothing
     // solved before it.
     let mut opts = mip::Options {
-        racers: 1,
+        workers: Some(1),
         presolve: false,
         root_cuts: false,
         ..defaults()
@@ -385,7 +385,7 @@ fn a_plugin_heuristic_at_nodes_is_held_to_the_time_budget() {
         let sol = mip::solve(
             &lp,
             &mip::Options {
-                racers: 1,
+                workers: Some(1),
                 heuristics: vec![plugin::heuristic(&registry, "count").unwrap()],
                 heuristic_budget_share: budget,
                 root_cuts: false,

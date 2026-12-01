@@ -116,7 +116,7 @@ fn lot_sizing(rng: &mut Lcg, periods: usize) -> Model {
 
 fn with_bases(racers: usize, bases: u32) -> mip::Options {
     mip::Options {
-        racers,
+        workers: Some(racers),
         gmi_bases: bases,
         ..mip::Options::default()
     }

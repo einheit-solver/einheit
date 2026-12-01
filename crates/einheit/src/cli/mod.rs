@@ -5,7 +5,7 @@
 //! einheit afiro.mps                       # classify, then solve the LP
 //! einheit air03.mps --time-limit 60       # integer markers: branch and bound (`mip` feature)
 //! einheit lp air03.mps                    # force the LP engine: solve the relaxation
-//! einheit mip air03.mps --racers 1        # force branch and bound, one racer
+//! einheit mip air03.mps --workers 1        # force branch and bound, one racer
 //! einheit lp model.mps --set lp.simplex.presolve.mode=off --solution-file model.sol
 //! einheit model.mps --config tuned.toml   # solver settings from a file
 //! einheit config                          # every setting with its default, as TOML

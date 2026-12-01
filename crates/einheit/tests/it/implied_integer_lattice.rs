@@ -97,7 +97,7 @@ fn cover(weights: &[f64], values: &[f64], demand: f64) -> Model {
 
 fn opts(racers: usize, implied_integers: bool) -> mip::Options {
     mip::Options {
-        racers,
+        workers: Some(racers),
         implied_integers,
         ..mip::Options::default()
     }
@@ -203,7 +203,7 @@ fn the_default_search_reads_the_lattice() {
             (1, 1.0),
             "{name}"
         );
-        let off = mip::solve(&lp, &opts(defaults.racers, false));
+        let off = mip::solve(&lp, &opts(defaults.crew().unwrap().workers, false));
         assert_eq!(
             (off.implied_integers, off.objective_lattice),
             (0, 0.0),

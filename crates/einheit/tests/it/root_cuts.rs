@@ -344,7 +344,7 @@ fn the_complementation_step_proves_the_same_optimum_at_one_and_four_racers() {
         let base = mip::solve(
             lp,
             &mip::Options {
-                racers: 1,
+                workers: Some(1),
                 root_cuts: false,
                 ..mip::Options::default()
             }
@@ -355,7 +355,7 @@ fn the_complementation_step_proves_the_same_optimum_at_one_and_four_racers() {
                 let on = mip::solve(
                     lp,
                     &mip::Options {
-                        racers,
+                        workers: Some(racers),
                         cmir_flips: true,
                         ..mip::Options::default()
                     }
@@ -438,7 +438,7 @@ fn the_cmir_f0_limit_reaches_the_root_loop() {
     let mut lp = b.build().unwrap();
     lp.col_type = vec![VarType::Integer, VarType::Continuous];
     let opts = |cmir_f0_max: f64| mip::Options {
-        racers: 1,
+        workers: Some(1),
         root_cuts: true,
         cmir_f0_max,
         // Propagation, presolve and probing would round the row to the bound `x ≤ 3` before the
@@ -483,7 +483,7 @@ fn cmir_closes_the_even_knapsack_at_the_root() {
     let off = mip::solve(
         &lp,
         &mip::Options {
-            racers: 1,
+            workers: Some(1),
             // Presolve off: it tightens the knapsack's coefficients itself, and the test reads
             // what the cut loop does to the original row.
             presolve: false,
@@ -498,7 +498,7 @@ fn cmir_closes_the_even_knapsack_at_the_root() {
     let on = mip::solve(
         &lp,
         &mip::Options {
-            racers: 1,
+            workers: Some(1),
             root_cuts: true,
             presolve: false,
             symmetry: false,
@@ -784,7 +784,7 @@ fn root_cuts_prove_the_same_optimum_at_one_and_four_racers() {
         let base = mip::solve(
             lp,
             &mip::Options {
-                racers: 1,
+                workers: Some(1),
                 ..mip::Options::default()
             }
             .with_brancher(
@@ -799,7 +799,7 @@ fn root_cuts_prove_the_same_optimum_at_one_and_four_racers() {
                 let on = mip::solve(
                     lp,
                     &mip::Options {
-                        racers,
+                        workers: Some(racers),
                         root_cuts: true,
                         ..mip::Options::default()
                     }
@@ -1282,7 +1282,7 @@ fn the_dual_freeze_keeps_the_root_bound() {
 fn the_dual_freeze_proves_the_same_optimum_at_one_and_four_racers() {
     let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
     let opts = |racers, freeze| mip::Options {
-        racers,
+        workers: Some(racers),
         presolve: false,
         coefficient_strengthening: false,
         propagation: false,
@@ -1497,7 +1497,7 @@ fn node_cuts_hold_outside_the_node(cmir: bool, gmi: bool) {
 fn node_cuts_prove_the_same_optimum_at_one_and_four_racers() {
     let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
     let opts = |racers, every| mip::Options {
-        racers,
+        workers: Some(racers),
         node_cut_every: every,
         ..mip::Options::default()
     };
@@ -1546,7 +1546,7 @@ fn node_cuts_prove_the_same_optimum_at_one_and_four_racers() {
 fn node_cuts_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
     let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
     let opts = |racers, every, age| mip::Options {
-        racers,
+        workers: Some(racers),
         node_cut_every: every,
         node_cut_rows_share: f64::INFINITY,
         node_cut_age: age,
@@ -1611,7 +1611,7 @@ fn node_cuts_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
 fn root_pool_rows_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
     let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
     let opts = |racers, cuts, age| mip::Options {
-        racers,
+        workers: Some(racers),
         root_cuts: cuts,
         root_cut_age: age,
         // The test compares optima and counts rows; the lone racer's sub-MIPs are not its subject.
@@ -1674,7 +1674,7 @@ fn root_pool_rows_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
 fn root_pool_rows_that_leave_search_paths_prove_the_same_optimum_at_one_and_four_racers() {
     let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
     let opts = |racers, cuts, age| mip::Options {
-        racers,
+        workers: Some(racers),
         root_cuts: cuts,
         root_cut_path_age: age,
         // The test compares optima and counts rows; the lone racer's sub-MIPs are not its subject.
@@ -1740,7 +1740,7 @@ fn a_root_pool_handed_over_with_no_row_leaving_searches_as_the_carry() {
     let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
     let opts = |age, path_age| mip::Options {
         // Exact node counts are compared run to run.
-        racers: 1,
+        workers: Some(1),
         root_cut_age: age,
         root_cut_path_age: path_age,
         heuristic_queue_one_racer: false,
@@ -1783,7 +1783,7 @@ fn a_root_pool_handed_over_with_no_row_leaving_searches_as_the_carry() {
 #[test]
 fn a_closed_root_loop_through_unmoved_rounds_proves_the_same_optimum() {
     let opts = |racers, cuts, streak, floor| mip::Options {
-        racers,
+        workers: Some(racers),
         root_cuts: cuts,
         closed_root_unmoved_stall_rounds: streak,
         closed_root_floor_secs: floor,
@@ -1842,7 +1842,7 @@ fn a_closed_root_loop_through_unmoved_rounds_proves_the_same_optimum() {
 fn node_cuts_that_back_off_prove_the_same_optimum_and_run_fewer_loops() {
     let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
     let opts = |racers, every, backoff| mip::Options {
-        racers,
+        workers: Some(racers),
         node_cut_every: every,
         node_cut_rows_share: f64::INFINITY,
         node_cut_backoff: backoff,
@@ -1947,7 +1947,7 @@ fn the_node_cut_row_budget_binds() {
     let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
     let lp = correlated_knapsack(24, 2, 1);
     let opts = |rows| mip::Options {
-        racers: 1,
+        workers: Some(1),
         node_cut_every: 1,
         node_cut_rows_share: rows,
         ..mip::Options::default()
@@ -1970,7 +1970,7 @@ fn the_node_cut_row_budget_binds() {
 #[test]
 fn the_tree_started_before_the_closed_loop_proves_the_same_optimum() {
     let opts = |racers, early| mip::Options {
-        racers,
+        workers: Some(racers),
         root_tree_early: early,
         closed_root_trigger: mip::ClosedRootTrigger::Stalled,
         ..mip::Options::default()
@@ -2011,7 +2011,7 @@ fn the_tree_started_before_the_closed_loop_proves_the_same_optimum() {
 #[test]
 fn the_tree_started_before_the_root_heuristics_proves_the_same_optimum() {
     let opts = |racers, beside| mip::Options {
-        racers,
+        workers: Some(racers),
         root_tree_early: false,
         root_heuristics_beside_tree: beside,
         ..mip::Options::default()
@@ -2093,7 +2093,7 @@ fn facility(seed: u64, facilities: usize, customers: usize) -> Model {
 #[test]
 fn implied_bound_cuts_below_the_root_keep_the_optimum() {
     let opts = |racers, on| mip::Options {
-        racers,
+        workers: Some(racers),
         implied_bound_cuts: on,
         // Separation at every node, so the battery's small trees reach the loop.
         node_cut_every: 1,

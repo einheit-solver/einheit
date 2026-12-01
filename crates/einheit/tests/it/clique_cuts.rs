@@ -188,7 +188,7 @@ fn run(
     mip::solve(
         lp,
         &mip::Options {
-            racers,
+            workers: Some(racers),
             presolve,
             // With probing, its conflicts join the clique table; without it, probing races the
             // root (the default) and the table takes the racing probe's conflicts once published.

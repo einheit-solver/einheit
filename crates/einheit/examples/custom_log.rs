@@ -76,7 +76,7 @@ fn main() {
     opts.lp.callbacks = callbacks.clone();
     opts.mip.callbacks = callbacks;
     // One racer, so the search takes one path and the log is the same on every run.
-    opts.mip.racers = 1;
+    opts.mip.workers = Some(1);
 
     // The knapsack's continuous relaxation, solved by the simplex.
     opts.relax = true;

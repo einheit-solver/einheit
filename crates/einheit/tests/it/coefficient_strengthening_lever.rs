@@ -17,7 +17,7 @@ use crate::common::decimal::{Lcg, decimal_model};
 /// compares two searches of one model, and one racer keeps each of them on one path.
 fn opts(on: bool, presolve: bool) -> mip::Options {
     mip::Options {
-        racers: 1,
+        workers: Some(1),
         presolve,
         coefficient_strengthening: on,
         // A restart (the cutoff probe's bounds restart this model) runs probing's rounds, whose

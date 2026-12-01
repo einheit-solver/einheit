@@ -498,8 +498,14 @@ fn parse_lp(text: &str) -> PyResult<PyLp> {
 /// - `node_limit` — stop after this many branch-and-bound nodes (`"node_limit"`).
 /// - `mip_gap` — stop once the relative gap is at most this, in `[0, 1)` (`"gap_limit"`; only the
 ///   exact proof is `"optimal"`).
-/// - `racers` — searchers racing over one tree; one per physical core by default. With one, the
-///   search is the same run to run.
+/// - `workers` — every thread the search runs on; one per physical core by default. With one,
+///   the search is the same run to run.
+/// - `racers` — workers that search the tree: a count, a fraction of the workers, or `"auto"`,
+///   what the heuristic workers leave.
+/// - `heuristic_workers` — workers that run the heuristics queue: a count, a fraction of the
+///   workers, or `"auto"`, what the racers leave when they are given and otherwise one.
+/// - `jumpers` — racers that visit the heuristics queue while it is full: a count, a fraction of
+///   the racers, or `"auto"`, none. Thread options that do not add up raise `ValueError`.
 /// - `brancher`, `heuristics`, `separators`, `lazy` — the search's components by name, as the
 ///   strategies select them: einheit's own (`"reliability"`, `"pump"`, `"gmi"`) or a plugin's, a list
 ///   here replacing the default set as the `mip.*.<name>.enabled` switches do.
@@ -542,7 +548,7 @@ fn parse_lp(text: &str) -> PyResult<PyLp> {
 /// solve starts. The solve releases the GIL so other Python threads make progress while the CPU-bound
 /// simplex runs.
 #[pyfunction]
-#[pyo3(signature = (lp, *, max_iters=None, time_limit=None, driver=None, presolve=None, edge_weight=None, backend=None, observers=None, controllers=None, plugin_settings=None, dual_pricer=None, primal_pricer=None, ratio_test=None, relax=false, node_limit=None, mip_gap=None, racers=None, brancher=None, heuristics=None, separators=None, lazy=None))]
+#[pyo3(signature = (lp, *, max_iters=None, time_limit=None, driver=None, presolve=None, edge_weight=None, backend=None, observers=None, controllers=None, plugin_settings=None, dual_pricer=None, primal_pricer=None, ratio_test=None, relax=false, node_limit=None, mip_gap=None, workers=None, racers=None, heuristic_workers=None, jumpers=None, brancher=None, heuristics=None, separators=None, lazy=None))]
 // the Python signature IS the argument list: every knob a solve exposes is a keyword, and
 // grouping them behind a struct would hide them from `help()` and from the caller.
 #[allow(clippy::too_many_arguments)]
@@ -564,7 +570,10 @@ fn solve(
     relax: bool,
     node_limit: Option<u64>,
     mip_gap: Option<f64>,
-    racers: Option<usize>,
+    workers: Option<usize>,
+    racers: Option<Bound<'_, PyAny>>,
+    heuristic_workers: Option<Bound<'_, PyAny>>,
+    jumpers: Option<Bound<'_, PyAny>>,
     brancher: Option<String>,
     heuristics: Option<Vec<String>>,
     separators: Option<Vec<String>>,
@@ -575,7 +584,10 @@ fn solve(
     let mip_only = [
         ("node_limit", node_limit.is_some()),
         ("mip_gap", mip_gap.is_some()),
+        ("workers", workers.is_some()),
         ("racers", racers.is_some()),
+        ("heuristic_workers", heuristic_workers.is_some()),
+        ("jumpers", jumpers.is_some()),
         ("brancher", brancher.is_some()),
         ("heuristics", heuristics.is_some()),
         ("separators", separators.is_some()),
@@ -603,7 +615,10 @@ fn solve(
             presolve,
             node_limit,
             mip_gap,
-            racers,
+            workers,
+            racers: share("racers", racers.as_ref())?,
+            heuristic_workers: share("heuristic_workers", heuristic_workers.as_ref())?,
+            jumpers: share("jumpers", jumpers.as_ref())?,
             components: einheit::mip::settings::Components {
                 brancher,
                 heuristics,
@@ -776,8 +791,41 @@ struct Mip {
     presolve: Option<bool>,
     node_limit: Option<u64>,
     mip_gap: Option<f64>,
-    racers: Option<usize>,
+    workers: Option<usize>,
+    racers: einheit::mip::Share,
+    heuristic_workers: einheit::mip::Share,
+    jumpers: einheit::mip::Share,
     components: einheit::mip::settings::Components,
+}
+
+/// A thread option's value: an `int` count, a `float` fraction from 0 to 1, or `"auto"`.
+fn share(name: &str, value: Option<&Bound<'_, PyAny>>) -> PyResult<einheit::mip::Share> {
+    use einheit::mip::Share;
+    let Some(v) = value else {
+        return Ok(Share::Auto);
+    };
+    let bad = || {
+        PyValueError::new_err(format!(
+            "{name} must be a count, a fraction from 0 to 1, or \"auto\""
+        ))
+    };
+    if v.is_instance_of::<pyo3::types::PyBool>() {
+        return Err(bad());
+    }
+    if let Ok(n) = v.extract::<usize>() {
+        return Ok(Share::Count(n));
+    }
+    if let Ok(f) = v.extract::<f64>() {
+        return if (0.0..=1.0).contains(&f) {
+            Ok(Share::Fraction(f))
+        } else {
+            Err(bad())
+        };
+    }
+    match v.extract::<String>() {
+        Ok(text) if text == "auto" => Ok(Share::Auto),
+        _ => Err(bad()),
+    }
 }
 
 /// Branch and bound on `lp` — the search `einheit model.mps` runs, with the components the
@@ -798,18 +846,22 @@ fn solve_branch_and_bound(py: Python<'_>, lp: &PyLp, args: Mip) -> PyResult<PySo
         }
         opts.mip_gap = g;
     }
-    if let Some(n) = args.racers {
-        if n == 0 {
-            return Err(PyValueError::new_err("racers must be at least 1"));
-        }
-        opts.racers = n;
+    if args.workers == Some(0) {
+        return Err(PyValueError::new_err("workers must be at least 1"));
     }
+    opts.workers = args.workers;
+    opts.racers = args.racers;
+    opts.heuristic_workers = args.heuristic_workers;
+    opts.jumpers = args.jumpers;
     if let Some(p) = args.presolve {
         opts.presolve = p;
     }
     let mut registry = plugins::fresh()?;
     einheit::mip::settings::configure(&mut registry, &args.components, &mut opts)
         .map_err(PyValueError::new_err)?;
+    // The thread options must add up before the search starts.
+    opts.crew()
+        .map_err(|why| PyValueError::new_err(why.to_string()))?;
     // Drop the GIL for the search; nothing in it calls back into Python.
     let sol = py.detach(|| einheit::mip::solve(&lp.inner, &opts));
     drop(registry);

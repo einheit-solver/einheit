@@ -41,7 +41,6 @@ use std::time::{Duration, Instant};
 use crate::lp::solution::BasisStatus;
 use crate::lp::{Model, Options as LpOptions};
 
-use crate::mip::Options;
 use crate::mip::brancher::{BranchHistory, ProbeHelpers, ProbeLedger, ProbeOutcome, ProbeTask};
 use crate::mip::conflict::SharedProofs;
 use crate::mip::cuts::Cut;
@@ -64,12 +63,14 @@ use crate::mip::propagate::{Infeasible, RowView};
 use crate::mip::prune::PruneRule;
 use crate::mip::pump::EventPump;
 use crate::mip::redcost::Certificate;
+use crate::mip::reporter::HeuristicsQueue;
 use crate::mip::reporter::Workers;
 use crate::mip::schedule::{self, Ledger};
 use crate::mip::spill::{Batch, NodeSpillIo, SpillDir, SpillStats};
 use crate::mip::symmetry::ChainOffer;
 use crate::mip::tree::Tree;
 use crate::mip::tree::{Basis, BranchStep};
+use crate::mip::{Crew, Options};
 
 /// Why the search halted — the first reason any racer reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,9 +263,11 @@ pub(crate) fn backlog_full(queued: u64, limit: Option<u64>) -> bool {
 /// Maps a point of the presolved model to the original model: the reduction log's postsolve.
 pub(crate) type Postsolve<'a> = &'a (dyn Fn(&[f64]) -> Vec<f64> + Sync);
 
-/// What found an incumbent: the search's own leaves and dives, or one of its heuristics. `--stats`
-/// names it beside each installed incumbent when the `stats` feature is on.
+/// What found an incumbent: the search's own leaves and dives, or one of its heuristics. The
+/// full-screen display names it beside each new incumbent, and `--stats` beside each installed
+/// incumbent when the `stats` feature is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub(crate) enum Found {
     /// An integral node LP, or the re-solve of a node with every integer fixed.
     Leaf,
@@ -295,13 +298,35 @@ pub(crate) enum Found {
     /// A point a plugin or another level offered.
     Offered,
     /// The incumbent a restart carried over from the search before it.
-    #[cfg(feature = "stats")]
     Carried,
 }
 
-#[cfg(feature = "stats")]
 impl Found {
-    /// The lowercase token `--stats` prints.
+    /// Every source, in declaration order: `ALL[found as usize] == found`.
+    const ALL: [Found; 15] = [
+        Found::Leaf,
+        Found::Dive,
+        Found::FixPropagate,
+        Found::Pump,
+        Found::Rounding,
+        Found::SubMip,
+        Found::ClosedRens,
+        Found::Proximity,
+        Found::Crossover,
+        Found::Mutation,
+        Found::FeasibilityJump,
+        Found::LocalMip,
+        Found::Tempering,
+        Found::Offered,
+        Found::Carried,
+    ];
+
+    /// The source stored as `code` ([`Shared::found_by`]): `found as u8 + 1`, 0 for none.
+    fn decode(code: u8) -> Option<Found> {
+        Found::ALL.get(usize::from(code).checked_sub(1)?).copied()
+    }
+
+    /// The lowercase token the display and `--stats` print.
     #[must_use]
     pub(crate) fn as_str(self) -> &'static str {
         match self {
@@ -382,6 +407,11 @@ pub(crate) struct Shared<'a> {
     /// The incumbent's key as `f64` bits; `+inf` until the first incumbent. Written only under
     /// the `incumbent` lock, so it only ever decreases.
     inc_key: AtomicU64,
+    /// What found the incumbent: `Found as u8 + 1`, 0 before the first. Written by
+    /// [`Self::offer`] beside [`Self::inc_key`], read lock-free by the reporter.
+    found_by: AtomicU8,
+    /// The key of the last incumbent the lead told its reporter about ([`Self::unreported`]).
+    reported_key: AtomicU64,
     incumbent: Mutex<Option<Incumbent>>,
     /// Nodes solved by every racer (root and probe nodes included).
     nodes: AtomicU64,
@@ -391,6 +421,9 @@ pub(crate) struct Shared<'a> {
     pub(crate) pump: Option<EventPump>,
 
     racers: usize,
+    /// The search's threads as its options resolve them ([`Options::crew`]), read once here so
+    /// the pool's checks between nodes stay atomic loads.
+    crew: Crew,
     pool: Mutex<Pool>,
     work: Condvar,
     /// The root branching's posted child LPs, and the signal that one of them is done.
@@ -727,12 +760,15 @@ impl<'a> Shared<'a> {
             #[cfg(feature = "stats")]
             trail: Mutex::new(Vec::new()),
             inc_key: AtomicU64::new(f64::INFINITY.to_bits()),
+            found_by: AtomicU8::new(0),
+            reported_key: AtomicU64::new(f64::INFINITY.to_bits()),
             incumbent: Mutex::new(None),
             nodes: AtomicU64::new(0),
             level2_imports: AtomicU64::new(0),
             level2_rejects: AtomicU64::new(0),
             pump: EventPump::start(&opts.callbacks),
             racers,
+            crew: opts.checked_crew(),
             pool: Mutex::new(Pool {
                 nodes: Vec::new(),
                 batches: Vec::new(),
@@ -1270,17 +1306,14 @@ impl<'a> Shared<'a> {
         self.heur_jobs.as_ref().map_or(0, ValueQueue::len)
     }
 
-    /// The heuristics workers: racers that leave the tree for the queue for good
-    /// ([`Options::heuristic_pool_workers`]): a count, or below 1 a share of the racers, rounded; never so
-    /// many that no racer stays on the tree.
+    /// The heuristic workers: threads that leave the tree for the queue for good
+    /// ([`Options::heuristic_workers`], resolved by [`Options::crew`]); never so many that no
+    /// racer stays on the tree, which a search that runs alone because its brancher cannot be
+    /// copied would otherwise allow.
     pub(crate) fn pool_workers(&self) -> usize {
-        let w = self.opts.heuristic_pool_workers;
-        let n = if w >= 1.0 {
-            w as usize
-        } else {
-            (w.max(0.0) * self.racers as f64).round() as usize
-        };
-        n.min(self.racers.saturating_sub(1))
+        self.crew
+            .heuristic_workers
+            .min(self.racers.saturating_sub(1))
     }
 
     /// Whether a racer, between nodes, should become a heuristics worker for good: fewer racers
@@ -1304,7 +1337,7 @@ impl<'a> Shared<'a> {
     }
 
     /// Whether a racer, between nodes, should jump from its tree to the queue: it is one of at
-    /// most [`Options::heuristic_pool_jumpers`] racers that do, the queue holds at least its high band
+    /// most [`Options::jumpers`] racers that do, the queue holds at least its high band
     /// ([`Options::heuristic_pool_jump_high`]) and another racer stays on the tree. `true` makes it a
     /// jumper until [`Shared::jump_back`].
     pub(crate) fn join_pool(&self) -> bool {
@@ -1314,7 +1347,7 @@ impl<'a> Shared<'a> {
             return false;
         }
         let worker = usize::from(self.heur_worker());
-        let jumpers = self.opts.heuristic_pool_jumpers;
+        let jumpers = self.crew.jumpers;
         let members = self.pool_members.load(Ordering::Acquire);
         if self.racers.saturating_sub(worker + members) <= 1 {
             return false;
@@ -2247,6 +2280,41 @@ impl<'a> Shared<'a> {
         self.postsolve_repairs.load(Ordering::Relaxed)
     }
 
+    /// What found the incumbent, when there is one. One relaxed load: an incumbent installed
+    /// at the same moment can pair a newer source with an older objective.
+    pub(crate) fn found_by(&self) -> Option<Found> {
+        Found::decode(self.found_by.load(Ordering::Relaxed))
+    }
+
+    /// Record that the reporter was told of the incumbent of key `key`.
+    pub(crate) fn mark_reported(&self, key: f64) {
+        self.reported_key.store(key.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Whether the incumbent is better than the last one the reporter was told of. Only the lead
+    /// reports, and it learns of another thread's incumbent at the top of its loop; one that ends
+    /// the search (proved optimal at the objective's floor, or within the gap) can arrive after
+    /// the lead's last look, and the search reports it once every racer has returned.
+    pub(crate) fn unreported(&self) -> bool {
+        self.incumbent_key() < f64::from_bits(self.reported_key.load(Ordering::Relaxed))
+    }
+
+    /// The heuristics queue now, read with relaxed loads and no lock, so a reader never waits
+    /// on the racers or makes them wait ([`HeuristicsQueue`]).
+    pub(crate) fn queue_status(&self) -> HeuristicsQueue {
+        let (queued, capacity) = match &self.heur_jobs {
+            Some(queue) => (queue.len(), queue.capacity()),
+            None => (usize::from(self.heur_posted.load(Ordering::Relaxed)), 1),
+        };
+        HeuristicsQueue {
+            on: self.heuristic_queue,
+            queued,
+            capacity,
+            jobs_run: self.node_jobs_run.load(Ordering::Relaxed) as u64,
+            jobs_paid: self.node_jobs_paid.load(Ordering::Relaxed) as u64,
+        }
+    }
+
     /// Record that `found` installed an incumbent of `objective` ([`Found`]). Measurement only.
     #[cfg(feature = "stats")]
     pub(crate) fn record_found(&self, objective: f64, found: Found) {
@@ -2258,9 +2326,12 @@ impl<'a> Shared<'a> {
     }
 
     /// Install a VERIFIED original-space point if it beats the incumbent; `true` when it did.
-    /// `publish` sends it to level 2 (a point taken from level 2 is not sent back).
-    pub(crate) fn offer(&self, inc: Incumbent, publish: bool) -> bool {
+    /// `publish` sends it to level 2 (a point taken from level 2 is not sent back). `found` is
+    /// what found it ([`Self::found_by`]; with the `stats` feature, `--stats`' trail).
+    pub(crate) fn offer(&self, inc: Incumbent, publish: bool, found: Found) -> bool {
         let key = self.dir * inc.objective;
+        #[cfg(feature = "stats")]
+        let objective = inc.objective;
         let mut slot = self.lock_incumbent();
         if key >= self.incumbent_key() {
             return false;
@@ -2272,9 +2343,12 @@ impl<'a> Shared<'a> {
             });
         }
         *slot = Some(inc);
+        self.found_by.store(found as u8 + 1, Ordering::Relaxed);
         self.inc_key.store(key.to_bits(), Ordering::Release);
         self.fj_incumbent.store(false, Ordering::Release);
         drop(slot);
+        #[cfg(feature = "stats")]
+        self.record_found(objective, found);
         // No point of the model has a key below the objective's floor: one at it is optimal.
         if key <= self.floor_key {
             self.halt(Halt::Proven);
@@ -2324,12 +2398,8 @@ impl<'a> Shared<'a> {
             );
         match verified {
             Some(inc) => {
-                #[cfg(feature = "stats")]
-                let objective = inc.objective;
-                let installed = self.offer(inc, false);
+                let installed = self.offer(inc, false, Found::Offered);
                 if installed {
-                    #[cfg(feature = "stats")]
-                    self.record_found(objective, Found::Offered);
                     self.level2_imports.fetch_add(1, Ordering::Relaxed);
                 }
                 installed

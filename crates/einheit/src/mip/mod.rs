@@ -33,6 +33,7 @@ pub mod brancher;
 pub mod clique;
 pub mod conflict;
 pub mod cores;
+mod crew;
 pub mod cuts;
 mod dive;
 pub mod driver;
@@ -68,6 +69,7 @@ pub mod restart;
 pub(crate) mod schedule;
 pub mod settings;
 mod settings_v0;
+mod settings_v1;
 pub(crate) mod spill;
 pub mod strengthen;
 pub mod submip;
@@ -80,6 +82,7 @@ pub use brancher::{
     ProbeOutcome, ProbeTask, Pseudocost, PseudocostTable, RacerTable, Reliability,
 };
 pub use cores::physical_cores;
+pub use crew::{Crew, CrewError, Share};
 pub use driver::{solve_model, solve_node, solve_node_on, solve_reported};
 pub use indicator::{Indicator, IndicatorModel};
 
@@ -105,7 +108,9 @@ pub struct LastRoot {
 pub use einheit_plugin_sdk::mip as sdk;
 pub use plugin::{BranchingRule, HeurTime, Heuristic, Lazy, Separator, TableBrancher};
 pub use prune::PruneRule;
-pub use reporter::{Familiar, Fancy, Reporter, ReporterObserver, SearchEvent, Silent};
+pub use reporter::{Familiar, Reporter, ReporterObserver, SearchEvent, Silent};
+#[cfg(feature = "tui")]
+pub use reporter::{Fancy, restore_terminal};
 
 /// Solve `lp` as a MIP with the components `opts` selects. Without a
 /// [`brancher`](Options::brancher) it branches with the default rule
@@ -1160,8 +1165,8 @@ pub struct Options {
     /// is coming for (at least 1): a free worker is what makes a node worth posting.
     pub heuristic_queue_post_below: usize,
     /// The heuristics worker pool: with a job queue ([`Options::heuristic_queue_capacity`] above 1),
-    /// no thread is a dedicated worker. [`Options::heuristic_pool_workers`] racers park their trees and
-    /// work the queue for good, and up to [`Options::heuristic_pool_jumpers`] more jump to it while it
+    /// no thread is a dedicated worker. [`Options::heuristic_workers`] threads work the queue
+    /// for good, and up to [`Options::jumpers`] racers jump to it while it
     /// holds its high band and back once it falls to its low band, so racers never change jobs
     /// otherwise and at least one always searches. A racer waiting for a node takes the root's
     /// job (and node jobs with [`Options::heuristic_pool_waiting`]), and the first one runs the start
@@ -1170,13 +1175,6 @@ pub struct Options {
     pub heuristic_pool: bool,
     /// Seconds between a racer's checks of the pool. Provisional, not fitted.
     pub heuristic_pool_poll_secs: f64,
-    /// The heuristics workers: racers that work the queue for good. At least 1, a count; below
-    /// 1, a share of the racers, rounded. Provisional, not fitted.
-    pub heuristic_pool_workers: f64,
-    /// The jumpers: racers beside the workers that may leave the tree for the queue and come
-    /// back, by its bands ([`Options::heuristic_pool_jump_high`], [`Options::heuristic_pool_jump_low`]). Off: on the
-    /// synthetic tuning corpus a jumper cost the tree more than its jobs returned.
-    pub heuristic_pool_jumpers: usize,
     /// The queue's length, as a share of its capacity, at which a jumper leaves its tree for the
     /// queue. Provisional, not fitted.
     pub heuristic_pool_jump_high: f64,
@@ -1272,14 +1270,35 @@ pub struct Options {
     /// ([`node_cut_every`](Self::node_cut_every)) beside its other families. The root's loops do
     /// not read them. Default **off**.
     pub implied_bound_cuts: bool,
-    /// Racers in the search, each on its own thread: they share the incumbent, and a racer that
-    /// runs out of nodes is fed nodes the others donate. The default is [`physical_cores`], one
-    /// racer per physical core the process may run on; `1` is one racer on the calling thread.
-    /// More racers need a branching rule that can be copied for each of them; one that cannot
-    /// runs alone. With more than one racer the search path, and which optimal point is
-    /// returned, vary from run to run; the optimal value does not. [`physical_cores`] is the
-    /// count `mip.racers=auto` uses: one racer per physical core the process may run on.
-    pub racers: usize,
+    /// The workers: every thread the search runs on, the racers and the heuristic workers
+    /// together ([`Options::crew`]). `None` (the default, `mip.workers=auto`) is the racers and
+    /// the default heuristic workers when [`racers`](Self::racers) is a count, and otherwise
+    /// [`physical_cores`], one per physical core the process may run on. `Some(1)` is one racer
+    /// on the calling thread, which runs the heuristics itself. The search path, and which
+    /// optimal point is returned, vary from run to run, with one worker as with more: the
+    /// heuristics' budgets read wall time. The optimal value does not vary.
+    pub workers: Option<usize>,
+    /// The racers: workers that search the tree, each on its own thread. They share the
+    /// incumbent, and a racer that runs out of nodes is fed nodes the others donate. More racers
+    /// need a branching rule that can be copied for each of them; one that cannot runs alone. A
+    /// count, a fraction of the workers, or [`Share::Auto`] (the default): the workers the
+    /// heuristic workers leave.
+    pub racers: Share,
+    /// The heuristic workers: workers that run the heuristics queue for good
+    /// ([`heuristic_queue`](Self::heuristic_queue)). A count, a fraction of the workers, or
+    /// [`Share::Auto`] (the default): the workers the racers leave when the racers are given,
+    /// and otherwise one while the queue runs on threads of its own (none with one worker, with
+    /// the queue off, or with the queue in the racers' idle time). The default of one is
+    /// provisional, not fitted.
+    pub heuristic_workers: Share,
+    /// The jumpers: racers that may leave the tree for the heuristics queue while it holds its
+    /// high band and come back once it falls to its low band
+    /// ([`heuristic_pool_jump_high`](Self::heuristic_pool_jump_high),
+    /// [`heuristic_pool_jump_low`](Self::heuristic_pool_jump_low)). A count, a fraction of the
+    /// racers, or [`Share::Auto`] (the default), none: on the synthetic tuning corpus a jumper
+    /// cost the tree more than its jobs returned. They need the worker pool
+    /// ([`heuristic_pool`](Self::heuristic_pool)), and one racer always stays on the tree.
+    pub jumpers: Share,
 }
 
 /// What the closed-root loop and phase read in the shipped root cut loop to decide whether they
@@ -1623,8 +1642,6 @@ impl Default for Options {
             heuristic_queue_post_promise: false,
             heuristic_queue_post_below: 0,
             heuristic_pool: true,
-            heuristic_pool_workers: 1.0,
-            heuristic_pool_jumpers: 0,
             heuristic_pool_jump_high: 0.5,
             heuristic_pool_jump_low: 0.125,
             heuristic_queue_post_min_value: 0.0,
@@ -1640,7 +1657,10 @@ impl Default for Options {
             clique_paired_rows: false,
             zero_half_cuts: false,
             implied_bound_cuts: false,
-            racers: cores::physical_cores(),
+            workers: None,
+            racers: Share::Auto,
+            heuristic_workers: Share::Auto,
+            jumpers: Share::Auto,
         }
     }
 }
@@ -1808,8 +1828,6 @@ impl std::fmt::Debug for Options {
             .field("heuristic_queue_capacity", &self.heuristic_queue_capacity)
             .field("heuristic_pool", &self.heuristic_pool)
             .field("heuristic_pool_poll_secs", &self.heuristic_pool_poll_secs)
-            .field("heuristic_pool_workers", &self.heuristic_pool_workers)
-            .field("heuristic_pool_jumpers", &self.heuristic_pool_jumpers)
             .field("heuristic_pool_jump_high", &self.heuristic_pool_jump_high)
             .field("heuristic_pool_jump_low", &self.heuristic_pool_jump_low)
             .field("heuristic_budget_share", &self.heuristic_budget_share)
@@ -1829,7 +1847,10 @@ impl std::fmt::Debug for Options {
             )
             .field("tempering", &self.tempering)
             .field("tempering_params", &self.tempering_params)
+            .field("workers", &self.workers)
             .field("racers", &self.racers)
+            .field("heuristic_workers", &self.heuristic_workers)
+            .field("jumpers", &self.jumpers)
             .finish()
     }
 }

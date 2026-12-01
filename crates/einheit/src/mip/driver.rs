@@ -48,7 +48,7 @@ use crate::mip::local_mip;
 use crate::mip::memory::{MemoryWatch, Pressure, SPILL_HARD};
 use crate::mip::orbitope::{self, Entry, PackingOrbitope};
 use crate::mip::parity::{self, ParityOutcome, ParityReport};
-use crate::mip::plugin::{self, Call, HeurTime, Heuristic, LpService, Placement, Separator};
+use crate::mip::plugin::{self, Call, Heuristic, LpService, Placement, Separator};
 use crate::mip::probing::Implications;
 use crate::mip::probing::{self, ProbeBudget, ProbeReport};
 use crate::mip::propagate::{Infeasible, NodeBox, Propagator, RowView, Tolerances};
@@ -64,7 +64,7 @@ use crate::mip::submip;
 use crate::mip::symmetry::{self, ChainChoice, ChainOffer, SymmetryReport};
 use crate::mip::tempering;
 use crate::mip::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree, TreeMemory};
-use crate::mip::{ClosedRootRestart, ClosedRootTrigger, Options, RootLp, Solution, Status};
+use crate::mip::{ClosedRootRestart, ClosedRootTrigger, Options, RootLp, Share, Solution, Status};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -194,7 +194,10 @@ fn without_fixed(lp: &Model) -> Option<(Model, Vec<usize>)> {
 /// eight-racer sub-MIP would load 64 threads (USER-directed, 2026-11-14).
 fn nested_options(opts: &Options, threads: usize) -> Options {
     Options {
-        racers: threads.clamp(1, opts.racers.max(1)),
+        workers: Some(threads.clamp(1, opts.checked_crew().workers)),
+        racers: Share::Auto,
+        heuristic_workers: Share::Auto,
+        jumpers: Share::Auto,
         heuristic_queue: false,
         probing_cutoff: false,
         // A search inside another is run for a point within a node budget: a restart of it
@@ -233,6 +236,10 @@ pub(crate) fn search_reported<Br: Brancher, R: Reporter>(
     // The solve clock starts here, before the MIP-mode presolve, so `wall_secs` and the time
     // limit cover every stage of the solve, as the field's own clocks do.
     let start = Instant::now();
+    if let Err(why) = opts.crew() {
+        crate::mip::reporter::note!("einheit mip: the search's threads do not add up: {why}");
+        return not_started(lp, opts);
+    }
     race(
         lp,
         opts,
@@ -289,6 +296,11 @@ fn refused(
         "einheit mip: the branching rule `{}` could not be created: {error}",
         rule.name()
     );
+    not_started(lp, opts)
+}
+
+/// A solve that did not start: status [`Status::Unknown`], no point and no bound.
+fn not_started(lp: &Model, opts: &Options) -> Solution {
     let memory = MemoryWatch::for_process(opts.memory_limit);
     let shared = Shared::new_at(lp, None, opts, 1.0, 1, memory, Instant::now());
     finish(shared, Outcome::at_root(Status::Unknown, f64::NEG_INFINITY))
@@ -1476,7 +1488,7 @@ fn race_on<Br: Brancher, R: Reporter>(
     // Strengthening by probing's implications probes before the search, every binary, and
     // iterates: each round's tightened rows let the next round's propagation reach further, as
     // the field's presolve rounds do. The search then starts on the model the rounds leave.
-    let probe_first = opts.probing || rounds_on || (probe_race && opts.racers <= 1);
+    let probe_first = opts.probing || rounds_on || (probe_race && opts.checked_crew().workers <= 1);
     let probe_race = probe_race && !probe_first;
     let mut implied_done = strengthen::Strengthened::default();
     let mut implied_rounds = 0usize;
@@ -1537,7 +1549,7 @@ fn race_on<Br: Brancher, R: Reporter>(
             // The rounds run before any racer starts, so every thread of the search's budget is
             // free to probe a share of the binaries ([`Options::implied_parallel`]).
             let threads = if rounds_on && opts.implied_parallel {
-                opts.racers.max(1)
+                opts.checked_crew().workers
             } else {
                 1
             };
@@ -1558,7 +1570,7 @@ fn race_on<Br: Brancher, R: Reporter>(
                 Err(Infeasible) => {
                     let shared = Shared::new_at(orig, post, opts, 1.0, 1, memory, start);
                     if let Some(inc) = seed {
-                        shared.offer(inc, false);
+                        shared.offer(inc, false, Found::Carried);
                     }
                     let mut sol =
                         finish(shared, Outcome::at_root(Status::Infeasible, f64::INFINITY));
@@ -1625,7 +1637,7 @@ fn race_on<Br: Brancher, R: Reporter>(
                     if presolved.status == PresolveStatus::Infeasible {
                         let shared = Shared::new_at(orig, post, opts, 1.0, 1, memory, start);
                         if let Some(inc) = seed {
-                            shared.offer(inc, false);
+                            shared.offer(inc, false, Found::Carried);
                         }
                         let mut sol =
                             finish(shared, Outcome::at_root(Status::Infeasible, f64::INFINITY));
@@ -2158,7 +2170,8 @@ fn race_shared<Br: Brancher, R: Reporter>(
     };
     // Each helper racer gets its own copy of the brancher; a rule that cannot be copied races
     // alone.
-    let mut racers = opts.racers.max(1);
+    let crew = opts.checked_crew();
+    let mut racers = crew.workers;
     let mut forks: Vec<Box<dyn Brancher + Send>> = if racers > 1 {
         (1..racers)
             .map(|_| brancher.fork())
@@ -2181,7 +2194,8 @@ fn race_shared<Br: Brancher, R: Reporter>(
     // In the worker pool there is no dedicated worker: every thread is a racer, and any racer
     // works the queue for a time ([`Options::heuristic_pool`]).
     let pool = opts.heuristic_pool && opts.heuristic_queue_capacity > 1;
-    let worker = if queue && racers > 1 && opts.heuristic_queue_time == HeurTime::Thread && !pool {
+    // The single slot's worker is the one heuristic worker it can have ([`Options::crew`]).
+    let worker = if queue && racers > 1 && !pool && crew.heuristic_workers > 0 {
         racers -= 1;
         forks.pop()
     } else {
@@ -2218,12 +2232,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     .with_conflicts(conflicts)
     .within(outer);
     if let Some(inc) = seed {
-        #[cfg(feature = "stats")]
-        let objective = inc.objective;
-        if shared.offer(inc, false) {
-            #[cfg(feature = "stats")]
-            shared.record_found(objective, Found::Carried);
-        }
+        shared.offer(inc, false, Found::Carried);
     }
     let probes_cutoff = opts.probing_cutoff && racers > 1;
     let outcomes = if forks.is_empty() && worker.is_none() {
@@ -2324,9 +2333,25 @@ fn race_shared<Br: Brancher, R: Reporter>(
         )
     });
     let rule = shared.prune_rule(lp);
+    // An incumbent another thread installed after the lead last looked: the one that ended the
+    // search, as a rule. The reporter hears of it here, with the search's final numbers.
+    let missed = (R::ACTIVE && shared.unreported())
+        .then(|| (shared.found_by().map(Found::as_str), shared.elapsed()));
     let mut sol = finish(shared, outcome);
     sol.implied_integers = rule.implied;
     sol.objective_lattice = rule.granularity;
+    if let Some((by, elapsed)) = missed {
+        let e = SearchEvent {
+            nodes: sol.nodes,
+            frontier: 0,
+            incumbent: Some(sol.objective),
+            dual_bound: sol.dual_bound.is_finite().then_some(sol.dual_bound),
+            gap: sol.gap.is_finite().then_some(sol.gap),
+            lp_iters: sol.lp_iters,
+            elapsed,
+        };
+        rep.on_incumbent_by(&e, by);
+    }
     (sol, restart)
 }
 
@@ -4628,6 +4653,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 if R::ACTIVE && self.rep.progress_due(self.elapsed()) {
                     let e = root_event(self.shared, self.dir, root.objective, self.elapsed());
                     self.rep.on_workers(self.shared.workers());
+                    self.rep.on_queue(self.shared.queue_status());
                     self.rep.on_progress(&e);
                 }
                 assert_eq!(
@@ -6410,6 +6436,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             let elapsed = shared.elapsed();
             if rep.progress_due(elapsed) {
                 rep.on_workers(shared.workers());
+                rep.on_queue(shared.queue_status());
                 rep.on_progress(&root_event(shared, dir, objective, elapsed));
             }
         };
@@ -7766,8 +7793,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // Another racer's incumbent (this racer's own already moved the cutoff).
             let improved = self.sync_cutoff();
             if improved && R::ACTIVE {
-                let e = self.event();
-                self.rep.on_incumbent(&e);
+                self.report_incumbent();
             }
             if let Some(Restart::NothingBetter) = self.cutoff_probe() {
                 return Stop::Proven;
@@ -7908,6 +7934,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             if R::ACTIVE && self.rep.progress_due(self.elapsed()) {
                 let e = self.event();
                 self.rep.on_workers(self.shared.workers());
+                self.rep.on_queue(self.shared.queue_status());
                 self.rep.on_progress(&e);
             }
             if self.lead()
@@ -9506,15 +9533,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let Some(inc) = self.shared.to_original(inc) else {
             return Offer::Unverifiable;
         };
-        #[cfg(feature = "stats")]
-        let objective = inc.objective;
-        let installed = self.shared.offer(inc, true);
-        #[cfg(feature = "stats")]
-        if installed {
-            self.shared.record_found(objective, found);
-        }
-        #[cfg(not(feature = "stats"))]
-        let _ = found;
+        let installed = self.shared.offer(inc, true, found);
         if installed {
             self.installs += 1;
             if let Some(point) = point {
@@ -9630,12 +9649,20 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     fn on_installed(&mut self) {
         let _ = self.sync_cutoff();
         if R::ACTIVE {
-            let e = self.event();
-            self.rep.on_incumbent(&e);
+            self.report_incumbent();
         }
         if let Some(pump) = &self.shared.pump {
             pump.incumbent(self.event());
         }
+    }
+
+    /// Tell the reporter of the incumbent with what found it, and note that it was told
+    /// ([`Shared::unreported`]). Every call site is `R::ACTIVE`-gated.
+    fn report_incumbent(&mut self) {
+        let e = self.event();
+        let by = self.shared.found_by().map(Found::as_str);
+        self.shared.mark_reported(self.shared.incumbent_key());
+        self.rep.on_incumbent_by(&e, by);
     }
 
     /// Snapshot the search for the reporter (model sense; only built when a hook will consume
@@ -10323,6 +10350,7 @@ mod tests {
 
     use super::*;
     use crate::lp::VarType;
+    use crate::mip::plugin::HeurTime;
     use crate::model::ModelBuilder;
     use std::sync::atomic::AtomicUsize;
 
@@ -10352,7 +10380,7 @@ mod tests {
     fn no_heuristic_starts_after_the_search_halts() {
         let lp = binary_knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         // An integral point: its neighbourhood fixes every column, so the sub-MIP searches it.
@@ -10410,14 +10438,14 @@ mod tests {
             x: x.to_vec(),
             objective,
         };
-        assert!(shared.offer(inc([0.0, 0.0], 0.0), false));
+        assert!(shared.offer(inc([0.0, 0.0], 0.0), false, Found::Offered));
         assert_eq!(shared.halt_reason(), None, "no racer published a bound");
         // Racer 0 holds the root's nodes at −4.5; racer 1 waits with none.
         shared.publish_open(0, -4.5, 2);
         shared.publish_open(1, f64::INFINITY, 0);
-        assert!(shared.offer(inc([0.0, 1.0], -2.0), false));
+        assert!(shared.offer(inc([0.0, 1.0], -2.0), false, Found::Offered));
         assert_eq!(shared.halt_reason(), None, "a gap of 2.5/2 is past 0.6");
-        assert!(shared.offer(inc([1.0, 0.0], -3.0), false));
+        assert!(shared.offer(inc([1.0, 0.0], -3.0), false, Found::Offered));
         assert_eq!(
             shared.halt_reason(),
             Some(Halt::Gap),
@@ -10658,7 +10686,7 @@ mod tests {
     fn carried_conflicts_reach_the_clique_table() {
         let lp = binary_knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             clique_cuts: true,
             // No probing: the table's conflicts are the carried ones alone.
             probing_race: false,
@@ -10772,7 +10800,7 @@ mod tests {
         // instead of waiting for racer 1's probing to end.
         let lp = binary_knapsack();
         let opts = Options {
-            racers: 2,
+            workers: Some(2),
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
@@ -10818,7 +10846,7 @@ mod tests {
     fn a_node_job_runs_only_within_the_sub_mips_share() {
         let lp = binary_knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             heuristic_budget_share: 0.1,
             ..Options::default()
         };
@@ -10866,7 +10894,7 @@ mod tests {
     fn a_lone_racers_node_jobs_run_only_within_their_share() {
         let lp = binary_knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             heuristic_budget_share: 0.0,
             heuristic_budget_share_one_racer: 0.1,
             ..Options::default()
@@ -11100,8 +11128,9 @@ mod tests {
         let opts = Options {
             heuristic_queue_capacity: 8,
             heuristic_pool: true,
-            heuristic_pool_workers: 1.0,
-            heuristic_pool_jumpers: 2,
+            workers: Some(4),
+            heuristic_workers: crate::mip::Share::Count(1),
+            jumpers: crate::mip::Share::Count(2),
             // Four jobs to jump in, one or none to jump back.
             heuristic_pool_jump_high: 0.5,
             heuristic_pool_jump_low: 0.125,
@@ -11138,7 +11167,7 @@ mod tests {
     fn a_pool_worker_searches_from_a_new_incumbent_before_its_next_job() {
         let lp = binary_knapsack();
         let opts = Options {
-            racers: 2,
+            workers: Some(2),
             local_mip: true,
             heuristic_queue_capacity: 8,
             heuristic_pool: true,
@@ -11153,7 +11182,8 @@ mod tests {
                 x: vec![0.0, 1.0],
                 objective: 2.0,
             },
-            false
+            false,
+            Found::Offered
         ));
         shared.set_search_point(vec![0.0, 1.0]);
         assert!(shared.try_post(1.0, || job(false)));
@@ -11187,7 +11217,7 @@ mod tests {
         pooled[..4].fill(1.0);
         for keep in [false, true] {
             let opts = Options {
-                racers: 2,
+                workers: Some(2),
                 restart_pool: keep,
                 ..Options::default()
             };
@@ -11207,7 +11237,8 @@ mod tests {
                     x: vec![0.0; 10],
                     objective: 0.0,
                 },
-                false
+                false,
+                Found::Offered
             ));
             racer.on_job = true;
             racer.maybe_crossover();
@@ -11232,7 +11263,7 @@ mod tests {
         lp.col_type = vec![VarType::Binary; 10];
         for carried in [false, true] {
             let opts = Options {
-                racers: 2,
+                workers: Some(2),
                 mutation: true,
                 mutation_carried: carried,
                 ..Options::default()
@@ -11248,7 +11279,8 @@ mod tests {
                     x: vec![0.0; 10],
                     objective: 0.0,
                 },
-                false
+                false,
+                Found::Offered
             ));
             racer.on_job = true;
             racer.maybe_mutation();
@@ -11280,7 +11312,7 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; 10];
         let opts = Options {
-            racers: 2,
+            workers: Some(2),
             mutation: true,
             ..Options::default()
         };
@@ -11293,7 +11325,8 @@ mod tests {
                 x: vec![0.0; 10],
                 objective: 0.0,
             },
-            false
+            false,
+            Found::Offered
         ));
         shared.set_search_point(vec![0.0; 10]);
         racer.on_job = true;
@@ -11338,7 +11371,7 @@ mod tests {
         let best: Vec<f64> = (0..10).map(|j| f64::from(u8::from(j >= 6))).collect();
         for adaptive in [false, true] {
             let opts = Options {
-                racers: 2,
+                workers: Some(2),
                 mutation: true,
                 mutation_adaptive: adaptive,
                 ..Options::default()
@@ -11352,7 +11385,8 @@ mod tests {
                     x: best.clone(),
                     objective: 34.0,
                 },
-                false
+                false,
+                Found::Offered
             ));
             shared.set_search_point(best.clone());
             racer.on_job = true;
@@ -11372,20 +11406,27 @@ mod tests {
         }
     }
 
-    /// The workers are a count, or below 1 a share of the racers, and never every racer.
+    /// The pool's workers are the crew's heuristic workers: a count, or a share of the workers.
     #[test]
-    fn the_workers_are_a_count_or_a_share_of_the_racers() {
+    fn the_pool_workers_are_the_crews_heuristic_workers() {
+        use crate::mip::Share::{Count, Fraction};
         let lp = binary_knapsack();
-        for (workers, racers, want) in [(1.0, 7, 1), (0.3, 7, 2), (0.0, 7, 0), (10.0, 4, 3)] {
+        for (heur, workers, want) in [
+            (Count(1), 7, 1),
+            (Fraction(0.3), 7, 2),
+            (Count(0), 7, 0),
+            (Count(3), 4, 3),
+        ] {
             let opts = Options {
                 heuristic_queue_capacity: 8,
                 heuristic_pool: true,
-                heuristic_pool_workers: workers,
+                workers: Some(workers),
+                heuristic_workers: heur,
                 ..Options::default()
             };
-            let shared = Shared::new(&lp, None, &opts, 1.0, racers, MemoryWatch::none())
+            let shared = Shared::new(&lp, None, &opts, 1.0, workers, MemoryWatch::none())
                 .with_heur_queue(true, HeurTime::Thread);
-            assert_eq!(shared.pool_workers(), want, "{workers} of {racers}");
+            assert_eq!(shared.pool_workers(), want, "{heur} of {workers}");
         }
     }
 
@@ -11407,6 +11448,8 @@ mod tests {
         assert_eq!((w.tree, w.heuristics, w.idle), (2, 1, 0));
 
         let opts = Options {
+            // The threads `Shared` is given, so the crew does not follow this box's cores.
+            workers: Some(3),
             heuristic_queue_capacity: 16,
             heuristic_pool: true,
             ..Options::default()
@@ -11479,6 +11522,8 @@ mod tests {
     fn a_pool_member_with_no_node_lets_the_proof_close() {
         let lp = binary_knapsack();
         let opts = Options {
+            // The threads `Shared` is given, so the crew does not follow this box's cores.
+            workers: Some(2),
             heuristic_queue_capacity: 8,
             heuristic_pool: true,
             feasibility_jump: false,
@@ -11553,7 +11598,7 @@ mod tests {
         all.col_upper = vec![0.0, 1.0];
         assert!(without_fixed(&all).is_none(), "everything fixed");
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let outer = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
@@ -11569,7 +11614,7 @@ mod tests {
     fn a_racers_lps_stop_once_the_search_halts() {
         let lp = binary_knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
@@ -11709,14 +11754,14 @@ mod tests {
             x: x.to_vec(),
             objective,
         };
-        assert!(shared.offer(inc([0.0, 1.0], 2.0), false));
+        assert!(shared.offer(inc([0.0, 1.0], 2.0), false, Found::Offered));
         assert!(
             shared.node_job_novel(),
             "nothing missed against this incumbent yet"
         );
         shared.node_job_done(false, shared.incumbent_key());
         assert!(!shared.node_job_novel(), "the last job missed against it");
-        assert!(shared.offer(inc([1.0, 0.0], 3.0), false));
+        assert!(shared.offer(inc([1.0, 0.0], 3.0), false, Found::Offered));
         assert!(shared.node_job_novel(), "a new incumbent");
         shared.node_job_done(false, shared.incumbent_key());
         assert!(!shared.node_job_novel());
@@ -11724,7 +11769,7 @@ mod tests {
         assert!(shared.node_job_novel(), "a job that paid");
         let carry = Options::default();
         let off = Shared::new(&lp, None, &carry, -1.0, 2, MemoryWatch::none());
-        assert!(off.offer(inc([1.0, 0.0], 3.0), false));
+        assert!(off.offer(inc([1.0, 0.0], 3.0), false, Found::Offered));
         off.node_job_done(false, off.incumbent_key());
         assert!(off.node_job_novel(), "the rule is off");
     }
@@ -11756,7 +11801,7 @@ mod tests {
                 x: vec![0.0, 1.0],
                 objective: -2.0,
             };
-            assert!(shared.offer(inc, false));
+            assert!(shared.offer(inc, false, Found::Offered));
             // The gap runs from −4.5 to −2: its better half ends at −3.25.
             let got = [-4.0, -3.25, -3.0].map(|k| racer.node_job_promising(k));
             assert_eq!(got, [want[0], want[1], want[2]], "promise {promise}");
@@ -11926,7 +11971,7 @@ mod tests {
         b.add_constraint("r", &[(x, 1.0), (y, 1.0)], 1.0, 1.0);
         let lp = b.build().unwrap();
         let opts = Options {
-            racers: 2,
+            workers: Some(2),
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 0.0, 2, MemoryWatch::none());
@@ -11938,7 +11983,8 @@ mod tests {
                 x: vec![1.0, 0.0],
                 objective: 0.0,
             },
-            false
+            false,
+            Found::Offered
         ));
         assert_eq!(shared.halt_reason(), Some(Halt::Proven));
         let out = racer.solve_as_pure_lp();
@@ -11959,7 +12005,7 @@ mod tests {
         b.add_constraint("r", &[(x, 1.0)], 31.0, f64::INFINITY);
         let lp = b.build().unwrap();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
@@ -11972,7 +12018,8 @@ mod tests {
                 x: vec![23.0],
                 objective: 23.0,
             },
-            false
+            false,
+            Found::Offered
         ));
         let out = racer.solve_as_pure_lp();
         assert_eq!(out.status, Status::Optimal);
@@ -12001,7 +12048,8 @@ mod tests {
                 x: vec![5.0],
                 objective: 5.0
             },
-            false
+            false,
+            Found::Offered
         ));
         assert_eq!(above.halt_reason(), None, "5 is above the floor of 3");
         let at = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none()).with_floor(Some(3.0));
@@ -12010,7 +12058,8 @@ mod tests {
                 x: vec![3.0],
                 objective: 3.0
             },
-            false
+            false,
+            Found::Offered
         ));
         assert_eq!(
             at.halt_reason(),
@@ -12024,7 +12073,8 @@ mod tests {
                 x: vec![3.0],
                 objective: 3.0
             },
-            false
+            false,
+            Found::Offered
         ));
         assert_eq!(none.halt_reason(), None);
     }
@@ -12059,7 +12109,7 @@ mod tests {
         b.add_constraint("r", &[(x, 1.0)], 2.0, f64::INFINITY);
         let lp = b.build().unwrap();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             presolve: false,
             ..Options::default()
         };
@@ -12071,7 +12121,8 @@ mod tests {
                 x: vec![0.5],
                 objective: 0.5,
             },
-            false
+            false,
+            Found::Offered
         ));
         let out = racer.solve_as_pure_lp();
         assert_eq!(out.status, Status::Infeasible);
@@ -12096,7 +12147,7 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Integer, VarType::Continuous];
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
@@ -12119,7 +12170,7 @@ mod tests {
     fn local_mip_from_an_incumbent_is_held_to_the_time_budget() {
         let lp = binary_knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             local_mip: true,
             heuristic_budget_share: 0.1,
             ..Options::default()
@@ -12135,7 +12186,7 @@ mod tests {
         shared
             .ledger()
             .charge(schedule::LOCAL_MIP, Duration::from_millis(5), false);
-        assert!(shared.offer(inc([0.0, 1.0], 2.0), false));
+        assert!(shared.offer(inc([0.0, 1.0], 2.0), false, Found::Offered));
         // Local-MIP starts from the incumbent's point in the searched model.
         shared.set_search_point(vec![0.0, 1.0]);
         let mut runs = LocalRuns::default();
@@ -12198,7 +12249,7 @@ mod tests {
     fn a_search_run_inside_another_runs_no_heuristics_of_a_lone_racer() {
         let lp = fractional_knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             presolve: false,
             // No root walk and no root cuts: the root stays fractional and the tree branches.
             fix_propagate: false,
@@ -12232,7 +12283,7 @@ mod tests {
     fn a_lone_racer_keeps_the_incumbents_point_for_its_node_jobs() {
         let lp = fractional_knapsack();
         let lone = Options {
-            racers: 1,
+            workers: Some(1),
             heuristic_queue: true,
             heuristic_queue_one_racer: true,
             ..Options::default()
@@ -12279,7 +12330,7 @@ mod tests {
     fn a_lone_racers_node_jobs_find_only_better_points() {
         let lp = long_knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             presolve: false,
             fix_propagate: false,
             root_cuts: false,
@@ -12328,7 +12379,7 @@ mod tests {
     fn a_search_run_inside_another_races_only_the_threads_it_is_granted() {
         let lp = fractional_knapsack();
         let opts = Options {
-            racers: 4,
+            workers: Some(4),
             presolve: false,
             fix_propagate: false,
             root_cuts: false,
@@ -12393,12 +12444,15 @@ mod tests {
     #[test]
     fn the_sub_search_profile_overrides_exactly_its_listed_fields() {
         let opts = Options {
-            racers: 4,
+            workers: Some(4),
             ..Options::default()
         };
         let nested = nested_options(&opts, 2);
         let listed = Options {
+            workers: nested.workers,
             racers: nested.racers,
+            heuristic_workers: nested.heuristic_workers,
+            jumpers: nested.jumpers,
             heuristic_queue: nested.heuristic_queue,
             probing_cutoff: nested.probing_cutoff,
             restart_probe_again: nested.restart_probe_again,
@@ -12409,12 +12463,13 @@ mod tests {
         assert_eq!(format!("{nested:?}"), format!("{listed:?}"));
         assert_eq!(
             (
+                nested.workers,
                 nested.racers,
                 nested.heuristic_queue,
                 nested.probing_cutoff,
                 nested.restart
             ),
-            (2, false, false, false)
+            (Some(2), Share::Auto, false, false, false)
         );
     }
 
@@ -12423,7 +12478,7 @@ mod tests {
     fn a_search_run_inside_another_stops_when_it_halts() {
         let lp = binary_knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             presolve: false,
             root_cuts: false,
             ..Options::default()
@@ -12478,7 +12533,7 @@ mod tests {
             let mut lp = b.build().unwrap();
             lp.col_type = vec![VarType::Binary; 40];
             let opts = Options {
-                racers: 1,
+                workers: Some(1),
                 restart: true,
                 // Any root fixing restarts.
                 restart_min_fixed_share: 1e-9,
@@ -12511,7 +12566,7 @@ mod tests {
     fn a_search_run_inside_another_stops_its_root_lp_when_the_outer_one_halts() {
         let lp = binary_knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let outer = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
@@ -12634,7 +12689,8 @@ mod tests {
                     x: vec![0.0; lp.num_cols()],
                     objective: 10.0,
                 },
-                false
+                false,
+                Found::Offered
             ));
             let mut o = Outcome::at_root(Status::MemLimit, f64::NAN);
             o.root.cut_bound = root_cut_bound;
@@ -12803,7 +12859,7 @@ mod tests {
             objective: 3.0,
         };
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let sol = race_restarting(
@@ -12837,7 +12893,7 @@ mod tests {
             out
         };
         let opts = Options {
-            racers: 1, // one racer: the rejected leaves and the node count are then exact
+            workers: Some(1), // one racer: the rejected leaves and the node count are then exact
             // No queue on the racer: feasibility jump's point x = 0 is one the corrupt postsolve
             // maps to a feasible point, and the test needs every candidate to fail.
             heuristic_queue_one_racer: false,
@@ -12901,7 +12957,7 @@ mod tests {
             out
         };
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let (sol, as_given) = race_presolved(
@@ -12940,7 +12996,7 @@ mod tests {
     fn a_node_whose_integral_looking_point_fails_verification_is_split_not_closed() {
         let (lp, sol) = linked_with_an_unverifiable_point();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
@@ -12957,7 +13013,7 @@ mod tests {
     fn a_fixed_node_whose_point_fails_verification_is_re_solved_cold() {
         let (lp, sol) = linked_with_an_unverifiable_point();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
@@ -13003,7 +13059,7 @@ mod tests {
         // rounding error counts, the pass rewrites the row, and the LP of the rewritten row
         // never proposes (1, 1).
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             feas_tol: 0.0,
             presolve: false,
             root_lp: RootLp::Dual,
@@ -13029,7 +13085,7 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary];
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         for (open, want) in [
@@ -13044,7 +13100,7 @@ mod tests {
                 x: vec![0.0],
                 objective: 0.0,
             };
-            assert!(shared.offer(inc, true));
+            assert!(shared.offer(inc, true, Found::Offered));
             // The racer holds one node open at bound `open` when the gap stop ends it.
             racer.in_flight = open;
             let o = merge(&shared, vec![racer.end_race(Stop::Gap)]);
@@ -13075,7 +13131,7 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; 2];
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             root_lp: RootLp::Dual,
             ..Options::default()
         };
@@ -13086,7 +13142,8 @@ mod tests {
                     x: vec![1.0, 0.0],
                     objective: -3.0,
                 },
-                false
+                false,
+                Found::Offered
             ));
             shared.halt(halt);
             let mut root = Root::default();
@@ -13111,7 +13168,7 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; 2];
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             mip_gap: 0.5,
             root_lp: RootLp::Dual,
             ..Options::default()
@@ -13122,7 +13179,8 @@ mod tests {
                 x: vec![1.0, 0.0],
                 objective: -3.0,
             },
-            false
+            false,
+            Found::Offered
         ));
         let mut quiet = Silent;
         let o = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet).run();
@@ -13166,7 +13224,7 @@ mod tests {
         lp.col_type = vec![VarType::Binary; 2];
         // No cuts: the root's bound is its LP's, the dual simplex's exactly.
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             root_cuts: false,
             root_lp: RootLp::Dual,
             ..Options::default()
@@ -13178,7 +13236,8 @@ mod tests {
                 x: vec![0.0, 0.0],
                 objective: 0.0,
             },
-            false
+            false,
+            Found::Offered
         ));
         let mut root = Root::default();
         let _ = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut root).run();
@@ -13222,7 +13281,7 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; 2];
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             root_lp: RootLp::Dual,
             ..Options::default()
         };
@@ -13232,7 +13291,8 @@ mod tests {
                 x: vec![0.0, 0.0],
                 objective: 0.0,
             },
-            false
+            false,
+            Found::Offered
         ));
         let mut rows = Rows::default();
         let _ = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut rows).run();
@@ -13268,7 +13328,8 @@ mod tests {
                     x: vec![x],
                     objective: x,
                 },
-                false
+                false,
+                Found::Offered
             ));
             let want = halts.then_some(Halt::Proven);
             assert_eq!(shared.halt_reason(), want, "lower bound {lo}, point {x}");
@@ -13295,7 +13356,8 @@ mod tests {
                 x: vec![0.0],
                 objective: 0.0
             },
-            false
+            false,
+            Found::Offered
         ));
         shared.mark_fj_incumbent();
         assert!(racer.wants_first_point(), "only feasibility jump's point");
@@ -13304,7 +13366,8 @@ mod tests {
                 x: vec![1.0],
                 objective: -1.0
             },
-            false
+            false,
+            Found::Offered
         ));
         assert!(!racer.wants_first_point(), "a point of another source");
     }
@@ -13328,7 +13391,8 @@ mod tests {
                 x: vec![0.0],
                 objective: 0.0
             },
-            false
+            false,
+            Found::Offered
         ));
         shared.set_search_point(vec![0.0]);
         shared.mark_fj_incumbent();
@@ -13338,7 +13402,8 @@ mod tests {
                 x: vec![1.0],
                 objective: -1.0
             },
-            false
+            false,
+            Found::Offered
         ));
         shared.set_search_point(vec![1.0]);
         assert_eq!(racer.rins_centre().as_deref(), Some(&vec![1.0]));
@@ -13367,7 +13432,7 @@ mod tests {
         let bare = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
         let mut quiet = Silent;
         let racer = Racer::new(&lp, &opts, &bare, 0, MostFractional, &mut quiet);
-        assert!(bare.offer(carried.clone(), false));
+        assert!(bare.offer(carried.clone(), false, Found::Offered));
         assert!(racer.carried_centre(&lp).is_none());
 
         let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
@@ -13378,7 +13443,7 @@ mod tests {
             racer.carried_centre(&lp).is_none(),
             "no incumbent, no value to beat"
         );
-        assert!(shared.offer(carried, false));
+        assert!(shared.offer(carried, false, Found::Offered));
         assert!(racer.rins_centre().is_none(), "no point of its own yet");
         let (point, z) = racer.carried_centre(&lp).expect("the carried incumbent");
         assert_eq!((point.as_slice(), z), ([0.0, 1.0].as_slice(), 3.0));
@@ -13391,7 +13456,8 @@ mod tests {
                 x: vec![1.0, 0.0],
                 objective: 12.0
             },
-            false
+            false,
+            Found::Offered
         ));
         shared.set_search_point(vec![1.0, 0.0]);
         assert_eq!(racer.rins_centre().as_deref(), Some(&vec![1.0, 0.0]));
@@ -13406,7 +13472,7 @@ mod tests {
     fn a_sub_mip_of_a_restarted_search_is_centred_on_the_incumbent_it_carries() {
         let lp = binary_knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let held = Incumbent {
@@ -13419,7 +13485,7 @@ mod tests {
             .with_reference(Some(vec![0.0, 0.0]));
         let mut quiet = Silent;
         let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
-        assert!(shared.offer(held.clone(), false));
+        assert!(shared.offer(held.clone(), false, Found::Offered));
         let outcome = racer.sub_mip_once(&root_x, submip::FixingRate::default(), false);
         assert_eq!(racer.stats.sub_mip_kind, submip::Kind::Rins);
         assert_eq!(racer.stats.sub_mip_carried, 1);
@@ -13430,7 +13496,7 @@ mod tests {
         let bare = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
         let mut quiet = Silent;
         let mut racer = Racer::new(&lp, &opts, &bare, 0, MostFractional, &mut quiet);
-        assert!(bare.offer(held, false));
+        assert!(bare.offer(held, false, Found::Offered));
         racer.sub_mip_once(&root_x, submip::FixingRate::default(), false);
         assert_eq!(racer.stats.sub_mip_kind, submip::Kind::Rens);
         assert_eq!(racer.stats.sub_mip_carried, 0);
@@ -13582,7 +13648,7 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; 12];
         let opts = Options {
-            racers: 2,
+            workers: Some(2),
             heuristic_queue: true,
             heuristic_queue_time: HeurTime::Thread,
             feasibility_jump: true,
@@ -13651,7 +13717,7 @@ mod tests {
         let lp = multi_knapsack();
         // One racer and a node limit: the search stops mid-tree, deterministically.
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             node_limit: Some(300),
             // Reduced-cost fixing off: it proves this tree inside the node limit, and the test
             // needs nodes left open there.
@@ -13689,7 +13755,7 @@ mod tests {
         let lp = multi_knapsack();
         // One racer and a node limit: the search stops mid-tree, deterministically.
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             node_limit: Some(300),
             propagation: true,
             ..Options::default()
@@ -13728,7 +13794,7 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; 3];
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             reduced_cost_fixing: true,
             ..Options::default()
         };
@@ -13741,6 +13807,7 @@ mod tests {
                 objective: 2.0,
             },
             true,
+            Found::Offered,
         ));
         assert!(racer.sync_cutoff());
         let sol = lp_solve(&lp, &opts.lp);
@@ -13903,7 +13970,7 @@ mod tests {
     fn tight_memory_stops_separation_below_the_root() {
         let lp = multi_knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             node_cut_every: 1,
             // The stages without spilling: a reading at 90 % would move nodes to disk instead.
             spill: false,
@@ -13937,12 +14004,11 @@ mod tests {
     #[test]
     fn tight_memory_stops_new_children_carrying_a_basis_and_the_search_goes_on() {
         let lp = multi_knapsack();
-        // One racer and a node limit: both runs stop at the same point of a deterministic search.
-        // The tree closes near 290 nodes on paths the heuristics' wall budgets pick on a loaded
+        // One racer and a node limit, so both runs stop with nodes open. The tree closes near 290 nodes on paths the heuristics' wall budgets pick on a loaded
         // box, so the limit sits well below that: at 300 a search could prove the optimum first
         // and leave no node open.
         let capped = Options {
-            racers: 1,
+            workers: Some(1),
             node_limit: Some(100),
             // Reduced-cost fixing off: it proves this tree inside the node limit, and the test
             // needs nodes left open there.
@@ -13976,7 +14042,7 @@ mod tests {
 
         // To the end: the same optimum, proven.
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             // The stages without spilling: a reading at 90 % would move nodes to disk instead.
             spill: false,
             ..Options::default()
@@ -14020,7 +14086,7 @@ mod tests {
         for presolve in [false, true] {
             let opts = Options {
                 presolve,
-                racers: 1,
+                workers: Some(1),
                 ..Options::default()
             };
             let start = Instant::now() - Duration::from_millis(400);
@@ -14200,7 +14266,7 @@ mod tests {
     fn a_batch_a_racer_cannot_store_keeps_its_bound_in_what_the_racer_reports() {
         let lp = multi_knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
@@ -14236,7 +14302,7 @@ mod tests {
     fn a_batch_there_is_no_memory_to_encode_stays_in_the_tree() {
         let lp = multi_knapsack();
         let one = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let free = race(
@@ -14253,7 +14319,7 @@ mod tests {
         for (load, halt) in [(GIB / 100 * 95, Halt::Proven), (GIB, Halt::Memory)] {
             let dir = spill_dir(&format!("refused-{load}"));
             let opts = Options {
-                racers: 1,
+                workers: Some(1),
                 spill: true,
                 spill_dir: Some(dir.clone()),
                 ..Options::default()
@@ -14295,7 +14361,7 @@ mod tests {
         let lp = multi_knapsack();
         let dir = spill_dir("halves");
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             spill: true,
             spill_dir: Some(dir.clone()),
             ..Options::default()
@@ -14333,7 +14399,7 @@ mod tests {
     fn a_batch_that_only_ties_the_frontier_stays_in_the_pool() {
         let lp = multi_knapsack();
         let opts = Options {
-            racers: 2,
+            workers: Some(2),
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none());
@@ -14368,7 +14434,7 @@ mod tests {
     fn a_racer_above_its_spills_low_water_takes_a_batch_only_with_an_empty_frontier() {
         let lp = multi_knapsack();
         let opts = Options {
-            racers: 2,
+            workers: Some(2),
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none());
@@ -14451,7 +14517,7 @@ mod tests {
     fn memory_at_its_limit_spills_open_nodes_and_the_search_still_proves_the_optimum() {
         let lp = multi_knapsack();
         let one = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let free = race(
@@ -14467,7 +14533,7 @@ mod tests {
         for racers in [1, 4] {
             let dir = spill_dir(&format!("full-{racers}"));
             let opts = Options {
-                racers,
+                workers: Some(racers),
                 spill: true,
                 spill_dir: Some(dir.clone()),
                 ..Options::default()
@@ -14519,7 +14585,7 @@ mod tests {
     fn a_stop_with_nodes_on_disk_reports_a_bound_that_covers_them() {
         let lp = multi_knapsack();
         let one = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let free = race(
@@ -14536,7 +14602,7 @@ mod tests {
         // 32, well inside half of this small tree): the stop comes while spilled nodes wait on
         // disk.
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             spill: true,
             spill_dir: Some(dir.clone()),
             node_limit: Some(free.nodes / 2),
@@ -14594,7 +14660,7 @@ mod tests {
     fn memory_past_the_hard_share_stops_a_spilling_search_with_memlimit() {
         let lp = multi_knapsack();
         let one = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let free = race(
@@ -14608,7 +14674,7 @@ mod tests {
         );
         let dir = spill_dir("hard");
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             spill: true,
             spill_dir: Some(dir.clone()),
             ..Options::default()
@@ -14643,7 +14709,7 @@ mod tests {
     fn a_chain_the_tree_cannot_hold_stops_the_search_with_memlimit() {
         let lp = multi_knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             propagation: true,
             ..Options::default()
         };
@@ -14685,7 +14751,7 @@ mod tests {
     fn full_memory_stops_the_search_with_memlimit_and_a_sound_bound() {
         let lp = multi_knapsack();
         let one = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let free = race(
@@ -14700,7 +14766,7 @@ mod tests {
         let optimum = free.objective;
         for racers in [1, 4] {
             let opts = Options {
-                racers,
+                workers: Some(racers),
                 // The stop without spilling: a spilling search goes on at the limit.
                 spill: false,
                 ..Options::default()
@@ -14829,7 +14895,7 @@ mod tests {
         let lp = knapsack();
         // One racer: a race's node count varies run to run.
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let by_type = search_with(&lp, &opts, MostFractional);
@@ -14863,7 +14929,7 @@ mod tests {
     fn the_options_rule_is_the_rule_the_search_runs() {
         let lp = knapsack();
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             ..Options::default()
         };
         let default = crate::mip::solve(&lp, &opts);
@@ -14896,7 +14962,7 @@ mod tests {
     fn a_brancher_that_cannot_fork_runs_one_racer() {
         let lp = knapsack();
         let opts = Options {
-            racers: 4,
+            workers: Some(4),
             ..Options::default()
         };
         let sol = search_with(&lp, &opts, Unforkable);
@@ -14984,7 +15050,7 @@ mod tests {
         // One racer, so the lent rule's own count is the search's; the root's own fixing and
         // cuts off, so the tree branches.
         let opts = Options {
-            racers: 1,
+            workers: Some(1),
             fix_propagate: false,
             propagation: false,
             presolve: false,
@@ -15067,7 +15133,7 @@ mod tests {
                 // nodes; the root's cuts and fixing off, so the root does not close the knapsack.
                 let lp = multi_knapsack();
                 let opts = Options {
-                    racers: 4,
+                    workers: Some(4),
                     root_cuts: false,
                     fix_propagate: false,
                     // A helper must branch for the rule to fail: in the pool one racer is a standing

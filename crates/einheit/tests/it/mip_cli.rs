@@ -96,7 +96,7 @@ fn the_search_options_work_without_a_subcommand() {
         "1000",
         arg(&path),
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--set",
         "mip.branching.use=most-fractional",
         "--stats",
@@ -118,7 +118,7 @@ fn a_mip_solve_prints_the_preview_notice_on_stderr() {
 }
 
 /// Nothing a MIP solve prints names `einheit-mip`, a binary the release no longer contains: not the
-/// notes, the progress table, its summary or the HUD. Each display is asked for by name, since with
+/// notes, the progress table, its summary or the full-screen display's summary. Each display is asked for by name, since with
 /// stderr on a pipe `auto` prints none, and each must name the command it ran under instead.
 #[test]
 fn no_output_names_the_deleted_einheit_mip_binary() {
@@ -132,20 +132,10 @@ fn no_output_names_the_deleted_einheit_mip_binary() {
             vec![arg(&path), "--output", "familiar"],
             "einheit mip: optimal",
         ),
-        // Local-MIP off: the HUD names the command in its frames, and with Local-MIP's point the
-        // cutoff probe can prove this model before the root LP ends, so that no frame is drawn.
+        // Off a terminal the full-screen display draws nothing; its summary names the command.
         (
-            vec![
-                "mip",
-                arg(&path),
-                "--output",
-                "fancy",
-                "--color",
-                "never",
-                "--set",
-                "mip.heuristics.local_mip.enabled=false",
-            ],
-            "einheit mip",
+            vec!["mip", arg(&path), "--output", "fancy", "--color", "never"],
+            "einheit mip: optimal",
         ),
     ] {
         let (stdout, stderr) = ok(&einheit(&argv));
@@ -216,30 +206,44 @@ const CONTINUOUS_MPS: &str =
 #[test]
 fn config_and_set_reach_the_mip_search() {
     let path = fixture("settings.mps", INTEGER_MPS);
-    let config = fixture("racers.toml", "[mip]\nracers = 3\n");
+    let config = fixture("racers.toml", "[mip]\nworkers = 3\n");
     let (p, c) = (arg(&path), arg(&config));
     let glued_config = format!("--config={c}");
     for argv in [
         vec!["mip", p, "-c", c, "--stats"],
         vec!["mip", p, &glued_config, "--stats"],
         vec![p, "-c", c, "--stats"],
-        vec![p, "-s", "mip.racers=3", "--stats"],
-        vec!["mip", p, "-smip.racers=3", "--stats"],
-        vec![p, "--set=mip.racers=3", "--stats"],
-        // Settings, and `--racers` with its setting, apply left to right.
-        vec![p, "--racers", "1", "-s", "mip.racers=3", "--stats"],
-        vec![p, "-s", "mip.racers=1", "--racers", "3", "--stats"],
-        vec![p, "--set", "mip.racers=1", "-s", "mip.racers=3", "--stats"],
-        vec![p, "-s", "mip.racers=1", "--set", "mip.racers=3", "--stats"],
+        vec![p, "-s", "mip.workers=3", "--stats"],
+        vec!["mip", p, "-smip.workers=3", "--stats"],
+        vec![p, "--set=mip.workers=3", "--stats"],
+        // Settings, and `--workers` with its setting, apply left to right.
+        vec![p, "--workers", "1", "-s", "mip.workers=3", "--stats"],
+        vec![p, "-s", "mip.workers=1", "--workers", "3", "--stats"],
+        vec![
+            p,
+            "--set",
+            "mip.workers=1",
+            "-s",
+            "mip.workers=3",
+            "--stats",
+        ],
+        vec![
+            p,
+            "-s",
+            "mip.workers=1",
+            "--set",
+            "mip.workers=3",
+            "--stats",
+        ],
     ] {
         let (stdout, _) = ok(&einheit(&argv));
         assert_eq!(value(&stdout, "status"), "optimal", "{argv:?}");
         assert_eq!(threads(&stdout), 3, "{argv:?}");
     }
-    let out = einheit(&[p, "-s", "mip.racers=0"]);
+    let out = einheit(&[p, "-s", "mip.workers=0"]);
     assert!(!out.status.success());
     assert!(
-        text(&out.stderr).contains("`mip.racers`"),
+        text(&out.stderr).contains("`mip.workers`"),
         "{}",
         text(&out.stderr)
     );
@@ -280,7 +284,7 @@ fn one_file_serves_both_engines() {
     let cont = fixture("both-cont.mps", CONTINUOUS_MPS);
     let both = fixture(
         "both.toml",
-        "[lp.simplex.presolve]\nmode = \"off\"\n\n[mip]\nracers = 3\n",
+        "[lp.simplex.presolve]\nmode = \"off\"\n\n[mip]\nworkers = 3\n",
     );
     let (stdout, _) = ok(&einheit(&["mip", arg(&int), "-c", arg(&both), "--stats"]));
     assert_eq!(threads(&stdout), 3);
@@ -293,7 +297,7 @@ fn one_file_serves_both_engines() {
     assert!(stdout.lines().any(|l| l == "mode = \"off\""), "{stdout}");
     let bad = fixture(
         "both-bad.toml",
-        "[lp.simplex.presolve]\nmode = \"nonsense\"\n\n[mip]\nracers = 3\n",
+        "[lp.simplex.presolve]\nmode = \"nonsense\"\n\n[mip]\nworkers = 3\n",
     );
     let out = einheit(&["lp", arg(&cont), "-c", arg(&bad)]);
     assert!(!out.status.success());
@@ -305,7 +309,7 @@ fn one_file_serves_both_engines() {
     // The MIP solve leaves the `[lp]` table, a bad value included, to `einheit lp`.
     ok(&einheit(&["mip", arg(&int), "-c", arg(&bad)]));
     // An `mip.*` `--set` on an LP solve is refused, naming the engine that reads it.
-    let out = einheit(&["lp", arg(&cont), "-s", "mip.racers=3"]);
+    let out = einheit(&["lp", arg(&cont), "-s", "mip.workers=3"]);
     assert!(!out.status.success());
     assert!(
         text(&out.stderr).contains("setting of the MIP search"),
@@ -388,18 +392,18 @@ fn config_prints_the_mip_keys_commented() {
 #[test]
 fn config_prints_the_mip_settings_a_run_gave_live() {
     let mip = |table: &toml::Table, key: &str| table["mip"][key].clone();
-    let (stdout, _) = ok(&einheit(&["config", "--set", "mip.racers=1"]));
+    let (stdout, _) = ok(&einheit(&["config", "--set", "mip.workers=1"]));
     let printed: toml::Table = stdout.parse().expect("the printed file is TOML");
-    assert_eq!(mip(&printed, "racers").as_integer(), Some(1), "{stdout}");
+    assert_eq!(mip(&printed, "workers").as_integer(), Some(1), "{stdout}");
     assert!(stdout.lines().any(|l| l == "[mip]"), "{stdout}");
 
     let file = fixture(
         "mip-settings.toml",
-        "[mip]\nracers = 2\n\n[mip.branching]\nuse = \"pseudocost\"\n",
+        "[mip]\nworkers = 2\n\n[mip.branching]\nuse = \"pseudocost\"\n",
     );
     let (stdout, _) = ok(&einheit(&["config", "--config", arg(&file)]));
     let printed: toml::Table = stdout.parse().expect("the printed file is TOML");
-    assert_eq!(mip(&printed, "racers").as_integer(), Some(2), "{stdout}");
+    assert_eq!(mip(&printed, "workers").as_integer(), Some(2), "{stdout}");
     assert_eq!(
         printed["mip"]["branching"]["use"].as_str(),
         Some("pseudocost"),
@@ -419,19 +423,19 @@ fn config_prints_the_mip_settings_a_run_gave_live() {
     let (stdout, _) = ok(&einheit(&[
         "config",
         "--set",
-        "mip.racers=1",
+        "mip.workers=1",
         "--config",
         arg(&file),
     ]));
     let printed: toml::Table = stdout.parse().expect("the printed file is TOML");
-    assert_eq!(mip(&printed, "racers").as_integer(), Some(2), "{stdout}");
+    assert_eq!(mip(&printed, "workers").as_integer(), Some(2), "{stdout}");
 
     // A value the search refuses is refused here, before anything is printed.
-    let out = einheit(&["config", "--set", "mip.racers=many"]);
+    let out = einheit(&["config", "--set", "mip.workers=many"]);
     assert!(!out.status.success());
     assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
     assert!(
-        text(&out.stderr).contains("racers"),
+        text(&out.stderr).contains("workers"),
         "{}",
         text(&out.stderr)
     );
@@ -474,7 +478,7 @@ fn the_detected_and_the_forced_mip_run_the_same_search() {
         return;
     };
     // One racer: with several, the node count varies run to run.
-    let argv = [arg(&path), "--set", "mip.racers=1", "--stats"];
+    let argv = [arg(&path), "--set", "mip.workers=1", "--stats"];
     let (ours, _) = ok(&einheit(&argv));
     let forced: Vec<&str> = std::iter::once("mip").chain(argv).collect();
     let (theirs, _) = ok(&einheit(&forced));

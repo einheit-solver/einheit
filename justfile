@@ -285,7 +285,7 @@ docs-examples: docs-plugin-examples
     # The limits guide: the example, and the command line with a node limit. One racer, so each
     # search stops at the same node every time.
     cargo run -q -p einheit --example mip_limits > "$tmp/mip-limits.rust.txt"
-    cargo run -q -p einheit -- mip "$knapsack" --racers 1 --node-limit 3 \
+    cargo run -q -p einheit -- mip "$knapsack" --workers 1 --node-limit 3 \
         --set cli.preview_notice=false --stats \
         | grep -E '^(status|objective|stats\.(dual_bound|gap|nodes))=' > "$tmp/mip-limits.cli.txt"
     # The stop-a-solve guide's controller.
@@ -363,7 +363,7 @@ docs-plugin-examples mode="check":
     c_box="plugins.path=$ex/c-box/c-box.$so"
     cpp_box="plugins.path=$ex/cpp-box/cpp-box.$so"
     c_mip="plugins.path=$ex/c-mip/c-mip.$so"
-    mip=(--racers 1 --set cli.preview_notice=false)
+    mip=(--workers 1 --set cli.preview_notice=false)
     # The lines of `--stats` a page discusses; the rest are the solver's diagnostics.
     lp_stats='^(Model status|Objective value|stats\.(composition|iters)=)'
     cut_stats='^(status|objective|plugins\.|stats\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
@@ -396,9 +396,9 @@ docs-plugin-examples mode="check":
     no_cuts="--set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false --set mip.cuts.gmi.enabled=false"
     run heuristic.rust "$einheit" mip "$knapsack" "${mip[@]}" --set "$rust" "${no_heur[@]}" --set mip.heuristics.$x.round-down.enabled=true
     run heuristic.c "$einheit" mip "$knapsack" "${mip[@]}" --set "$c_mip" "${no_heur[@]}" --set mip.heuristics.c-mip.round-down.enabled=true
-    run separator.none sh -c "'$einheit' mip '$knapsack' --racers 1 --set cli.preview_notice=false --stats $no_cuts | grep -E '$cut_stats'"
-    run separator.rust sh -c "'$einheit' mip '$knapsack' --racers 1 --set cli.preview_notice=false --stats --set '$rust' $no_cuts --set mip.cuts.$x.cover.enabled=true | grep -E '$cut_stats'"
-    run separator.c sh -c "'$einheit' mip '$knapsack' --racers 1 --set cli.preview_notice=false --stats --set '$c_mip' $no_cuts --set mip.cuts.c-mip.cover.enabled=true | grep -E '$cut_stats'"
+    run separator.none sh -c "'$einheit' mip '$knapsack' --workers 1 --set cli.preview_notice=false --stats $no_cuts | grep -E '$cut_stats'"
+    run separator.rust sh -c "'$einheit' mip '$knapsack' --workers 1 --set cli.preview_notice=false --stats --set '$rust' $no_cuts --set mip.cuts.$x.cover.enabled=true | grep -E '$cut_stats'"
+    run separator.c sh -c "'$einheit' mip '$knapsack' --workers 1 --set cli.preview_notice=false --stats --set '$c_mip' $no_cuts --set mip.cuts.c-mip.cover.enabled=true | grep -E '$cut_stats'"
     run lazy.none "$einheit" mip "$tsp6" "${mip[@]}"
     run lazy.rust "$einheit" mip "$tsp6" "${mip[@]}" --set "$tsp" --set mip.lazy.tsp.subtours.enabled=true
     run lazy.c "$einheit" mip "$tsp6" "${mip[@]}" --set "$c_mip" --set mip.lazy.c-mip.subtours.enabled=true

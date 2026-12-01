@@ -4,7 +4,7 @@
 //! schema version it was written for:
 //!
 //! ```toml
-//! config_version = 1
+//! config_version = 2
 //!
 //! [lp.simplex.presolve]
 //! mode = "off"
@@ -22,6 +22,10 @@
 //! the meaning it was written with. A version-0 combination that version 1 cannot say is refused,
 //! naming its keys.
 //!
+//! Version 2 splits the MIP search's threads into workers, racers and heuristic workers: a
+//! version-1 `mip.racers` is every thread, which version 2 calls `mip.workers`
+//! (`mip::settings_v1`). The LP settings are the same in both.
+//!
 //! From version 1 on, every rename or reshape of a key raises [`CURRENT`] and ships a translation
 //! from the version before.
 
@@ -31,7 +35,7 @@ use std::collections::BTreeMap;
 pub(crate) const KEY: &str = "config_version";
 
 /// The newest schema version this build reads.
-pub(crate) const CURRENT: u32 = 1;
+pub(crate) const CURRENT: u32 = 2;
 
 /// Take the version key off a settings file's top-level table and check it. A missing key is the
 /// current version; a value that is not a whole number from 0 to [`CURRENT`] is refused, naming

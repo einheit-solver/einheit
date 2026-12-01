@@ -47,7 +47,7 @@ fn solve(lp: &Model, lns_rotate: bool) -> mip::Solution {
     mip::solve(
         lp,
         &mip::Options {
-            racers: 3,
+            workers: Some(3),
             heuristic_queue: true,
             lns_rotate,
             node_limit: Some(200_000),

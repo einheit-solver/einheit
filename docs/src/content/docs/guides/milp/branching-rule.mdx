@@ -35,7 +35,7 @@ bounded the same way, whatever the brancher picks. A bad rule makes the search s
 
 You need the `einheit` command and a Rust toolchain. Set up the plugin crate as in
 [Add a lazy constraint](/guides/milp/lazy-constraints/#step-2-create-the-plugin-crate). The runs
-below use one racer, so the search takes the same path every time.
+below use one worker, so the search takes the same path every time.
 
 ## Step 1: Write the brancher
 
@@ -96,14 +96,14 @@ Select the brancher with `mip.branching.use`, and turn on its `log` setting to s
 
 <Tabs syncKey="plugin-language">
 <TabItem label="Rust">
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --workers 1 --set cli.preview_notice=false \\
     --set plugins.path=target/release/libeinheit_example_plugin.so \\
     --set mip.branching.use=einheit-example-plugin.max-cost \\
     --set mip.branching.einheit-example-plugin.max-cost.log=true
 ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --workers 1 --set cli.preview_notice=false \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
     --set mip.branching.use=c-mip.max-cost \\
     --set mip.branching.c-mip.max-cost.log=true

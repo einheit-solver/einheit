@@ -26,7 +26,7 @@ const INF: f64 = f64::INFINITY;
 fn opts(presolve: bool, racers: usize) -> mip::Options {
     mip::Options {
         presolve,
-        racers,
+        workers: Some(racers),
         // Fix-and-propagate off: it finds these small models' optima at the root, and the tests
         // count what the search and the level-2 import do.
         fix_propagate: false,

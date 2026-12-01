@@ -17,7 +17,7 @@ fn one_racer() -> mip::Options {
     // One racer: a search that is deterministic run to run, so node counts can be compared. The
     // dual-simplex root likewise: a raced root can take either method's basis.
     mip::Options {
-        racers: 1,
+        workers: Some(1),
         root_lp: mip::RootLp::Dual,
         ..mip::Options::default()
     }
@@ -171,7 +171,7 @@ fn reduced_cost_fixing_on_a_switch_reaches_the_optimum() {
 fn several_racers_reach_the_same_optimum() {
     for (model, want) in [(two_implications(), 6.0), (cardinality(), 9.0)] {
         let opts = mip::Options {
-            racers: 4,
+            workers: Some(4),
             ..mip::Options::default()
         };
         let sol = mip::solve_model(&model, &opts);

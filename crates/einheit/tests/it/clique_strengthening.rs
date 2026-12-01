@@ -190,7 +190,7 @@ fn the_search_with_clique_strengthening_proves_the_enumerated_optimum() {
             let got = mip::solve(
                 &lp,
                 &mip::Options {
-                    racers,
+                    workers: Some(racers),
                     presolve,
                     clique_strengthening: true,
                     // Far above any model here: a rewrite that removes the optimum makes the
@@ -238,7 +238,7 @@ fn the_search_with_the_rewrite_kept_only_where_it_moves_the_root_proves_the_enum
             let got = mip::solve(
                 &lp,
                 &mip::Options {
-                    racers,
+                    workers: Some(racers),
                     // Presolve off, so the rewrite sees the rows as drawn and fires often.
                     presolve: false,
                     clique_strengthening: true,

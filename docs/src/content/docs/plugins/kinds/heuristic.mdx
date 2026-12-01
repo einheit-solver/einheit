@@ -116,7 +116,7 @@ There is no C++ example: `einheit/plugin.hpp` covers the four LP kinds only.
 <Tabs syncKey="plugin-language">
 <TabItem label="Rust">
 <Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/heuristic.rs" />
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --workers 1 --set cli.preview_notice=false \\
     --set plugins.path=target/debug/libeinheit_example_plugin.so \\
     --set mip.heuristics.fix_propagate.enabled=false --set mip.heuristics.pump_dp4.enabled=false \\
     --set mip.heuristics.einheit-example-plugin.round-down.enabled=true
@@ -124,7 +124,7 @@ ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
 <Code code={c} lang="c" title="crates/einheit-plugin-sdk/examples/c-mip/heuristic.c" />
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --workers 1 --set cli.preview_notice=false \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
     --set mip.heuristics.fix_propagate.enabled=false --set mip.heuristics.pump_dp4.enabled=false \\
     --set mip.heuristics.c-mip.round-down.enabled=true

@@ -76,5 +76,5 @@ The pages show the library names Linux uses. On macOS the suffix is `.dylib` in 
 The commands run from the directory that holds the model; put the full path to each library in
 `plugins.path`.
 
-The MILP examples run with `--racers 1`. With one racer the search takes the same path on every
+The MILP examples run with `--workers 1`. With one racer the search takes the same path on every
 run, so it prints the same lines as the page.

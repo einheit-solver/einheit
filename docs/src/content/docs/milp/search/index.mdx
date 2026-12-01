@@ -26,16 +26,12 @@ root; the others wait for nodes.
 - **The end.** The search is proven when every racer is idle and no node is waiting. The first limit
   any racer reaches stops all of them.
 
-With more than one racer, the order nodes are solved in depends on timing, so the node count, the
-solve time and, when a model has several optimal points, which one is returned vary from run to run.
-The status and the optimal objective value do not. With one racer the search runs on the calling
-thread and is deterministic: the same model and options give the same node count and the same point
-on every run.
+The node count, the solve time and, when a model has several optimal points, which one is returned vary from run to run, with one worker as with many: the heuristics' budgets read wall time, and with several racers the order nodes are solved in depends on timing. The status and the optimal objective value do not vary. With one worker (`--workers 1`) the search runs on the calling thread.
 
 The branching rule must support copying itself for each racer; a [plugin](/plugins/kinds/brancher/) rule that
 cannot runs with one racer and a warning. With the
-[heuristics queue](/milp/heuristics/#the-heuristics-queue) on its own thread (`mip.heuristics.queue.time=thread`),
-one racer's thread runs the queue.
+[heuristics queue](/milp/heuristics/#the-heuristics-queue) on threads of its own, the heuristic
+workers run the queue.
 
 ## Node selection
 
@@ -63,23 +59,52 @@ large, more racers solve it faster, and on a model solved at the root they add n
 
 ## Options
 
-### `racers` <B k="carry">one per physical core</B> · `--racers N|auto`
+### Threads
 
-The number of racers. `auto` is one per physical core in the process's CPU affinity mask, so
-`taskset` and cgroup cpusets are respected and two hardware threads of one core count once. Where the
-core layout cannot be read, the count of logical CPUs is used. `1` is a deterministic search on the
-calling thread. `stats.racers` reports how many ran.
+The search's threads are its **workers**. Each worker is a **racer**, which searches the tree, or a
+**heuristic worker**, which runs the heuristics queue. Some racers can be **jumpers**, which leave
+the tree for the heuristics queue while it is full and come back. Four options set the split, each
+also a setting:
+
+| Option | Setting | Takes | Default |
+| --- | --- | --- | --- |
+| `--workers` | `mip.workers` | a count, or `auto` | `auto` |
+| `--racers` | `mip.racers` | a count, a fraction of the workers, or `auto` | `auto` |
+| `--heuristic-workers` | `mip.heuristic_workers` | a count, a fraction of the workers, or `auto` | `auto` |
+| `--jumpers` | `mip.jumpers` | a count, a fraction of the racers, or `auto` | `auto`, none |
+
+The racers and the heuristic workers always sum to the workers:
+
+- With every option on `auto`, there is one worker per physical core in the process's CPU affinity
+  mask, so `taskset` and cgroup cpusets are respected and two hardware threads of one core count
+  once. Where the core layout cannot be read, the count of logical CPUs is used. One worker is a
+  heuristic worker and the rest are racers.
+- `--racers N` alone runs `N` racers and one heuristic worker: `N + 1` workers.
+- With one of `--racers` and `--heuristic-workers` given, the other takes the workers it leaves.
+- A fraction is a share of the workers, rounded to the nearest thread. Two fractions must sum
+  to 1.
+- One racer always stays on the tree, so the jumpers are at most the racers less one.
+- `--workers 1` searches on the calling thread, which runs the heuristics itself.
+
+A combination that does not add up is refused before the search starts, with the values named:
+
+```console
+$ einheit mip model.mps --workers 8 --racers 6 --heuristic-workers 3
+einheit: --workers, --racers, --heuristic-workers and --jumpers do not add up: 6 racers and 3 heuristic workers do not sum to the 8 workers
+```
+
+`stats.racers` reports how many threads searched or worked the queue.
 
 ## Examples
 
 <Tabs>
   <TabItem label="CLI">
     ```console
-    # A deterministic search.
-    $ einheit mip model.mps --racers 1
+    # One thread: the search runs on the calling thread.
+    $ einheit mip model.mps --workers 1
 
-    # Four racers.
-    $ einheit mip model.mps --racers 4 --stats
+    # Eight workers: six racers and two heuristic workers.
+    $ einheit mip model.mps --workers 8 --heuristic-workers 2 --stats
     ```
   </TabItem>
   <TabItem label="Rust">
@@ -89,7 +114,8 @@ calling thread. `stats.racers` reports how many ran.
 
     let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
     let mut opts = Options::default();
-    opts.mip.racers = 4;
+    opts.mip.workers = Some(8);
+    opts.mip.heuristic_workers = einheit::mip::Share::Count(2);
     let sol = einheit::solve_with(&lp, &opts);
     ```
   </TabItem>
@@ -98,7 +124,7 @@ calling thread. `stats.racers` reports how many ran.
     import einheit
 
     lp = einheit.parse_mps(open("model.mps").read())
-    sol = einheit.solve(lp, racers=1)
+    sol = einheit.solve(lp, workers=8, heuristic_workers=2)
     ```
   </TabItem>
 </Tabs>

@@ -422,7 +422,7 @@ fn run(
     mip::solve(
         lp,
         &mip::Options {
-            racers,
+            workers: Some(racers),
             propagation,
             root_cuts,
             node_handle,

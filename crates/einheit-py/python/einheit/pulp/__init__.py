@@ -33,7 +33,7 @@ explicit ``OBJSENSE`` is what makes maximize models correct.
 integrality markers and solved by branch and bound, which is a preview: the first such solve in
 a process issues :class:`einheit.PreviewWarning`. ``EinheitSolver(mip=False)`` solves the
 continuous relaxation instead. The solver's ``timeLimit``, ``gapRel``, ``maxNodes`` and
-``threads`` options set the search's time limit, relative gap, node limit and racers. A limit
+``threads`` options set the search's time limit, relative gap, node limit and workers. A limit
 stop with an incumbent is reported as PuLP reports one, optimal status with an integer-feasible
 solution.
 
@@ -150,7 +150,7 @@ class EinheitSolver(LpSolver):
                 time_limit=self.timeLimit,
                 mip_gap=self.optionsDict.get("gapRel"),
                 node_limit=self.optionsDict.get("maxNodes"),
-                racers=self.optionsDict.get("threads"),
+                workers=self.optionsDict.get("threads"),
             )
         else:
             sol = einheit.solve(model, relax=model.has_integer_vars)

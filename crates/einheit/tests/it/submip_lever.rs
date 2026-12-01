@@ -80,7 +80,7 @@ fn poor() -> Heuristic {
 
 fn opts(sub_mip: bool, node_limit: Option<u64>) -> mip::Options {
     mip::Options {
-        racers: 1,
+        workers: Some(1),
         node_limit,
         sub_mip,
         // No heuristics queue on the lone racer: its jobs run a sub-MIP whatever `sub_mip` says,
@@ -168,7 +168,7 @@ fn the_sub_mip_never_changes_the_optimum() {
         let off = mip::solve(
             &lp,
             &mip::Options {
-                racers,
+                workers: Some(racers),
                 ..opts(false, None)
             }
             .with_brancher(mip::BranchingRule::most_fractional()),
@@ -176,7 +176,7 @@ fn the_sub_mip_never_changes_the_optimum() {
         let on = mip::solve(
             &lp,
             &mip::Options {
-                racers,
+                workers: Some(racers),
                 ..opts(true, None)
             }
             .with_brancher(mip::BranchingRule::most_fractional()),

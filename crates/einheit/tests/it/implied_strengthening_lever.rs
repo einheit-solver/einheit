@@ -125,7 +125,7 @@ fn facilities() -> Model {
 
 fn opts(racers: usize, implied: ImpliedStrengthening) -> mip::Options {
     mip::Options {
-        racers,
+        workers: Some(racers),
         // The rounds run in a restarted search or when probing before the search is asked for;
         // the test asks for it, so the rounds run on the first search, deterministically.
         probing: true,
@@ -278,7 +278,7 @@ fn a_racing_probe_that_lifts_rows_is_previewed_and_the_optimum_holds() {
         let on = mip::solve(
             &lp,
             &mip::Options {
-                racers: 3,
+                workers: Some(3),
                 implied_strengthening: ImpliedStrengthening::Lift,
                 ..mip::Options::default()
             },

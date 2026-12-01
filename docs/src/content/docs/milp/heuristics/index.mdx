@@ -86,7 +86,7 @@ between nodes instead. A budget bounds that work's share of the racer's time
 Where the queue's work gets its time:
 
 - **`thread`** <B k="carry">default</B>: with the [pool](#heuristic_pool-true--mipheuristicsqueuepoolenabledtruefalse)
-  off, a worker on a thread of its own, taken from the racers. The search runs one racer fewer.
+  off, a [heuristic worker](/milp/search/#threads) on a thread of its own, one of the workers.
 - **`idle`**: every racer searches, and a racer waiting for a node runs a queued point instead. The
   root's point is run by the first racer that waits.
 
@@ -94,8 +94,10 @@ Where the queue's work gets its time:
 
 ### `heuristic_pool` <B k="carry">true</B> · `mip.heuristics.queue.pool.enabled=true|false`
 
-On by default. A worker pool in place of a dedicated worker, with a queue capacity above 1. Every thread searches
-the tree, and none is set aside. The pool's size follows the queue's trend: it grows by one racer
+On by default. A worker pool in place of a dedicated worker, with a queue capacity above 1. The
+[heuristic workers](/milp/search/#threads) (`--heuristic-workers`, one by default) work the queue,
+and the [jumpers](/milp/search/#threads) (`--jumpers`, none by default) move between the tree and
+the queue. The pool's size follows the queue's trend: it grows by one racer
 per check while the queue grows on average over `pool_window` seconds, and shrinks by one while the
 queue is empty and a member waited a whole check for a job, never below `pool_floor`. A racer joining
 parks its open nodes for the others and works the queue; one leaving takes a parked tree or a batch

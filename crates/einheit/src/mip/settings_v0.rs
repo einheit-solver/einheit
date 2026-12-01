@@ -434,7 +434,8 @@ mod tests {
     fn same_as(v0: &str, v1: &str) {
         let old = load(&format!("config_version = 0\n{v0}"))
             .unwrap_or_else(|why| panic!("version 0 `{v0}`: {why}"));
-        let new = load(v1).unwrap_or_else(|why| panic!("version 1 `{v1}`: {why}"));
+        let new = load(&format!("config_version = 1\n{v1}"))
+            .unwrap_or_else(|why| panic!("version 1 `{v1}`: {why}"));
         assert_eq!(old, new, "version 0 `{v0}` against `{v1}`");
     }
 
@@ -457,6 +458,10 @@ mod tests {
                 Some(flag) => flag
                     .default
                     .map_or_else(|| "1".to_owned(), |f| literal(&f(&defaults))),
+                // A key version 2 moved on (`mip::settings_v1`) is a thread count.
+                None if crate::mip::settings_v1::MOVED.iter().any(|(k, _)| k == new) => {
+                    "1".to_owned()
+                }
                 // `cli.preview_notice` is a setting of the tree, not of the option table.
                 None => "false".to_owned(),
             };

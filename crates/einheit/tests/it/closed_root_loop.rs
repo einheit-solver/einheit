@@ -44,7 +44,7 @@ fn five_clique() -> Model {
 fn opts(closed_root_loop: bool, shipped_cuts: bool) -> mip::Options {
     mip::Options {
         // One racer, no presolve and no probing: the root is the model as given.
-        racers: 1,
+        workers: Some(1),
         presolve: false,
         probing_race: false,
         // Symmetry handling off: the five columns of the clique are interchangeable, and its
@@ -128,7 +128,7 @@ fn conflicts(seed: u64, n: usize, density: u64) -> Model {
 /// The closed-root loop under `trigger`, with rounds of at most three cuts.
 fn capped_opts(racers: usize, trigger: mip::ClosedRootTrigger) -> mip::Options {
     let mut o = mip::Options {
-        racers,
+        workers: Some(racers),
         closed_root_trigger: trigger,
         // Three cuts a round: on models this small a round of clique and zero-half cuts fills
         // that, so the capped trigger's first closed round has a cap to reach.
@@ -154,7 +154,7 @@ fn the_capped_trigger_keeps_the_optimum_and_lets_the_closed_loop_in() {
         let base = mip::solve(
             &lp,
             &mip::Options {
-                racers: 1,
+                workers: Some(1),
                 closed_root_loop: false,
                 ..mip::Options::default()
             },

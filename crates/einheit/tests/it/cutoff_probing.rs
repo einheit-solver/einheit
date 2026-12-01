@@ -49,7 +49,7 @@ fn aggregated() -> Model {
 
 fn opts(racers: usize, probing_cutoff: bool) -> mip::Options {
     mip::Options {
-        racers,
+        workers: Some(racers),
         probing_cutoff,
         ..mip::Options::default()
     }

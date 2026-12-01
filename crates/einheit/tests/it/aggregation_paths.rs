@@ -54,7 +54,7 @@ fn lot_sizing(demand: &[f64], unit: &[f64], setup: f64, cap: f64) -> Model {
 
 fn opts(long: bool, racers: usize) -> mip::Options {
     mip::Options {
-        racers,
+        workers: Some(racers),
         aggregation_max_steps: if long {
             12
         } else {

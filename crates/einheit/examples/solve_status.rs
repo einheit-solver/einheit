@@ -39,7 +39,7 @@ fn main() {
 
     // One racer, so the search takes one path and the output is the same on every run.
     let mut opts = Options::default();
-    opts.mip.racers = 1;
+    opts.mip.workers = Some(1);
 
     // A cap of one simplex iteration on the knapsack's relaxation stops the LP before its optimum.
     let mut capped = opts.clone();

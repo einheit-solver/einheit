@@ -288,6 +288,9 @@ impl Tree {
         if version == 0 {
             super::settings_v0::upgrade(&mut table)?;
         }
+        if version <= 1 {
+            super::settings_v1::upgrade(&mut table)?;
+        }
         self.read_table(table)
     }
 
@@ -305,6 +308,10 @@ impl Tree {
         }
         if version == 0 {
             super::settings_v0::upgrade(&mut table)
+                .map_err(|why| format!("the project file `{}`: {why}", project.path.display()))?;
+        }
+        if version <= 1 {
+            super::settings_v1::upgrade(&mut table)
                 .map_err(|why| format!("the project file `{}`: {why}", project.path.display()))?;
         }
         self.read_table(table)
@@ -434,11 +441,7 @@ pub(crate) const RENAMED: &[(&str, &str, &str)] = &[
         "mip.heuristics.queue.pool.jumpers.low",
         "",
     ),
-    (
-        "mip.heuristic_queue.jumpers",
-        "mip.heuristics.queue.pool.jumpers.count",
-        "",
-    ),
+    ("mip.heuristic_queue.jumpers", "mip.jumpers", ""),
     (
         "mip.heuristic_queue.min_value",
         "mip.heuristics.queue.post.min_value",
@@ -485,20 +488,26 @@ pub(crate) const RENAMED: &[(&str, &str, &str)] = &[
         "",
     ),
     ("mip.heuristic_queue.time", "mip.heuristics.queue.time", ""),
-    (
-        "mip.heuristic_queue.workers",
-        "mip.heuristics.queue.pool.workers",
-        "",
-    ),
+    ("mip.heuristic_queue.workers", "mip.heuristic_workers", ""),
     (
         "mip.heuristic_queue.yield",
         "mip.heuristics.queue.post.yield",
         "",
     ),
     (
+        "mip.heuristics.queue.pool.jumpers.count",
+        "mip.jumpers",
+        "a count or a fraction of the racers",
+    ),
+    (
         "mip.heuristics.queue.pool.poll",
         "mip.heuristics.queue.pool.poll_secs",
         "",
+    ),
+    (
+        "mip.heuristics.queue.pool.workers",
+        "mip.heuristic_workers",
+        "a count or a fraction of the workers",
     ),
     (
         "mip.heuristics.use",
@@ -1386,7 +1395,7 @@ fn quote(text: &str) -> String {
 
 /// [`render`], with every setting `tree` holds printed as a live line under a live table header
 /// rather than commented with its default, so the output loads back to the run's settings:
-/// `einheit config --config base.toml --set mip.racers=1 > run.toml`. A component's settings
+/// `einheit config --config base.toml --set mip.workers=1 > run.toml`. A component's settings
 /// follow in a table of their own, `[mip.branching.pseudocost]`.
 pub(crate) fn render_with(registry: &Registry, tree: &Tree) -> String {
     use std::fmt::Write as _;
@@ -1703,13 +1712,13 @@ mod tests {
     fn option_values_are_recorded_in_order_and_the_lp_table_is_left_alone() {
         let mut file = Tree::default();
         file.read_toml(
-            "[lp.simplex.presolve]\nmode = \"off\"\n[mip]\nracers = 2\n\
+            "[lp.simplex.presolve]\nmode = \"off\"\n[mip]\nworkers = 2\n\
              [mip.cuts.root]\nenabled = false\nrounds = 7\n",
         )
         .unwrap();
         let mut set = Tree::default();
         for s in [
-            "mip.racers=2",
+            "mip.workers=2",
             "mip.cuts.root.enabled=false",
             "mip.cuts.root.rounds=7",
         ] {
@@ -1718,7 +1727,7 @@ mod tests {
         assert_eq!(
             set.values,
             [
-                ("mip.racers", "2".to_owned()),
+                ("mip.workers", "2".to_owned()),
                 ("mip.cuts.root.enabled", "false".to_owned()),
                 ("mip.cuts.root.rounds", "7".to_owned()),
             ]

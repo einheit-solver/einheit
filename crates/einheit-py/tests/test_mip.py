@@ -104,7 +104,7 @@ def test_an_integer_model_is_solved_by_branch_and_bound() -> None:
     lp = einheit.parse_mps(INTEGER_MPS)
     assert lp.has_integer_vars
 
-    sol = einheit.solve(lp, racers=1)
+    sol = einheit.solve(lp, workers=1)
 
     assert sol.status == "optimal"
     assert sol.is_optimal
@@ -127,7 +127,7 @@ def test_the_builder_declares_integer_columns() -> None:
     lp = b.build()
     assert lp.has_integer_vars
 
-    assert einheit.solve(lp, racers=1).objective == pytest.approx(-3.0)
+    assert einheit.solve(lp, workers=1).objective == pytest.approx(-3.0)
     assert einheit.solve(lp, relax=True).objective == pytest.approx(-4.5)
     # The builder starts over after build: no integer column carries into the next model.
     _ = b.add_var("Z", 1.0, 0.0, 1.0)
@@ -157,7 +157,7 @@ def test_an_lp_solve_has_no_mip_fields() -> None:
 def test_the_search_matches_enumeration() -> None:
     lp = einheit.parse_mps(_knapsack_mps())
 
-    sol = einheit.solve(lp, racers=1)
+    sol = einheit.solve(lp, workers=1)
 
     assert sol.status == "optimal"
     assert -sol.objective == pytest.approx(_knapsack_optimum())
@@ -168,7 +168,7 @@ def test_the_search_matches_enumeration() -> None:
 def test_a_node_limit_stops_with_the_best_incumbent() -> None:
     lp = einheit.parse_mps(_knapsack_mps())
 
-    sol = einheit.solve(lp, node_limit=1, racers=1, heuristics=[], separators=[])
+    sol = einheit.solve(lp, node_limit=1, workers=1, heuristics=[], separators=[])
 
     assert sol.status == "node_limit"
     assert sol.stop_reason == "node_limit"
@@ -206,7 +206,10 @@ def test_lp_arguments_are_refused_on_a_mip(kwargs: dict[str, object]) -> None:
     [
         {"node_limit": 5},
         {"mip_gap": 0.1},
+        {"workers": 2},
         {"racers": 2},
+        {"heuristic_workers": 1},
+        {"jumpers": 1},
         {"brancher": "pseudocost"},
         {"heuristics": ["pump"]},
         {"separators": ["gmi"]},
@@ -225,7 +228,11 @@ def test_mip_arguments_are_refused_on_an_lp_solve(kwargs: dict[str, object]) -> 
     ("kwargs", "match"),
     [
         ({"mip_gap": 1.0}, "mip_gap"),
+        ({"workers": 0}, "workers"),
         ({"racers": 0}, "racers"),
+        ({"racers": 1.5}, "racers"),
+        ({"jumpers": "many"}, "jumpers"),
+        ({"workers": 8, "racers": 6, "heuristic_workers": 3}, "do not sum to the 8 workers"),
         ({"time_limit": 0.0}, "time_limit"),
         ({"brancher": "nope"}, "mip.branching.use"),
         ({"separators": ["nope"]}, "mip.cuts"),
@@ -249,7 +256,7 @@ def test_einheits_own_components_are_selected_by_name(brancher: str) -> None:
 
     sol = einheit.solve(
         lp,
-        racers=1,
+        workers=1,
         brancher=brancher,
         heuristics=["fix_propagate", "pump"],
         separators=["gmi", "cmir"],
@@ -265,8 +272,8 @@ def test_the_same_search_is_the_same_at_one_racer() -> None:
     # One racer is deterministic, so two solves agree on the node count: the setting reaches
     # the search and nothing in the binding varies it.
     lp = einheit.parse_mps(_knapsack_mps())
-    a = einheit.solve(lp, racers=1)
-    b = einheit.solve(lp, racers=1)
+    a = einheit.solve(lp, workers=1)
+    b = einheit.solve(lp, workers=1)
     assert (a.nodes, a.iterations) == (b.nodes, b.iterations)
 
 
@@ -280,11 +287,11 @@ def test_the_preview_warning_is_issued_once_per_process(monkeypatch: pytest.Monk
     assert not [w for w in relaxed if issubclass(w.category, einheit.PreviewWarning)]
 
     with pytest.warns(einheit.PreviewWarning, match="MILP is a preview"):
-        _ = einheit.solve(lp, racers=1)
+        _ = einheit.solve(lp, workers=1)
 
     with warnings.catch_warnings(record=True) as again:
         warnings.simplefilter("always")
-        _ = einheit.solve(lp, racers=1)
+        _ = einheit.solve(lp, workers=1)
     assert not [w for w in again if issubclass(w.category, einheit.PreviewWarning)]
 
 
@@ -297,7 +304,7 @@ def test_the_preview_warning_is_a_filterable_user_warning(
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         warnings.filterwarnings("ignore", category=einheit.PreviewWarning)
-        sol = einheit.solve(einheit.parse_mps(INTEGER_MPS), racers=1)
+        sol = einheit.solve(einheit.parse_mps(INTEGER_MPS), workers=1)
     assert sol.is_optimal
 
 
@@ -389,11 +396,11 @@ def test_a_plugins_lazy_check_is_selected_by_name(tsp_installed: Path) -> None:
     tour = _shortest_tour()
 
     # Without the check, the degree rows admit the two subtours, far below the tour's cost.
-    matching = einheit.solve(lp, racers=1)
+    matching = einheit.solve(lp, workers=1)
     assert matching.is_optimal
     assert matching.objective < tour - 100
 
-    sol = einheit.solve(lp, racers=1, lazy=["tsp.subtours"])
+    sol = einheit.solve(lp, workers=1, lazy=["tsp.subtours"])
 
     assert sol.status == "optimal"
     assert sol.objective == pytest.approx(tour)

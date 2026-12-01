@@ -115,7 +115,7 @@ fn run(lp: &Model, racers: usize, node_handle: bool, root_cuts: bool) -> mip::So
     mip::solve(
         lp,
         &mip::Options {
-            racers,
+            workers: Some(racers),
             node_handle,
             root_cuts,
             // Far above any model here (the largest proves in under 1,000 nodes): a handle that
@@ -273,7 +273,7 @@ fn local_mips_points_after_the_halt_never_beat_the_proven_optimum() {
     let lp = &models()[3];
     let opts = |racers| {
         mip::Options {
-            racers,
+            workers: Some(racers),
             node_handle: true,
             root_cuts: true,
             local_mip: true,

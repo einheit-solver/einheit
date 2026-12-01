@@ -71,7 +71,7 @@ fn chained(rng: &mut Lcg, n: usize) -> Model {
 fn solve(lp: &Model, pairs: bool) -> mip::Solution {
     let mut opts = mip::Options {
         // One racer, probing before the search: the probe runs to its end on every model.
-        racers: 1,
+        workers: Some(1),
         probing: true,
         probing_race: false,
         node_limit: Some(200_000),

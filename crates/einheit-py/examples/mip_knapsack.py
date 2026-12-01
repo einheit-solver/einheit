@@ -29,7 +29,7 @@ def main() -> None:
     assert lp.has_integer_vars
 
     # One racer, so the node count printed below is the same on every run.
-    sol = einheit.solve(lp, racers=1)
+    sol = einheit.solve(lp, workers=1)
     assert sol.status == "optimal"
     assert abs(sol.objective - 29.0) < 1e-6
 

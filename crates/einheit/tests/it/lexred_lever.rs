@@ -80,7 +80,7 @@ fn machines(jobs: usize, machines: usize) -> Model {
 
 fn opts(racers: usize, lexred: Option<LexOrder>) -> mip::Options {
     mip::Options {
-        racers,
+        workers: Some(racers),
         symmetry: true,
         // The orbitope fixing would take the interchangeable blocks; the reduction under test
         // gets every generator.
@@ -177,7 +177,7 @@ fn the_static_order_reduces_at_the_root() {
     let sol = mip::solve(
         &lp,
         &mip::Options {
-            racers: 1,
+            workers: Some(1),
             node_limit: Some(1),
             ..opts(1, Some(LexOrder::Static))
         }

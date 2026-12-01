@@ -61,7 +61,7 @@ fn run(lp: &Model, racers: usize, cutoffs: bool) -> mip::Solution {
     mip::solve(
         lp,
         &mip::Options {
-            racers,
+            workers: Some(racers),
             node_limit: Some(50_000),
             root_lp: mip::RootLp::Dual,
             ..mip::Options::default()

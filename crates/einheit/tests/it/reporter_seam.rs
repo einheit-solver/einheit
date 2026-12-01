@@ -8,7 +8,7 @@
 
 use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::mip::reporter::{Reporter, SearchEvent};
+use einheit::mip::reporter::{HeuristicsQueue, Reporter, SearchEvent};
 use einheit::model::ModelBuilder;
 
 /// The default options with Local-MIP off. These tests count the hooks a search fires and compare
@@ -88,7 +88,7 @@ fn hooks_fire_and_answer_is_unchanged() {
     // reports and the tree varies run to run).
     let lp = knapsack();
     let one = mip::Options {
-        racers: 1,
+        workers: Some(1),
         // The dual-simplex root: the tree is compared exactly, and a raced root can take either
         // method's basis.
         root_lp: mip::RootLp::Dual,
@@ -150,7 +150,7 @@ fn familiar_and_fancy_do_not_change_the_answer() {
     );
     fam.on_done(&f);
 
-    let mut fx = einheit::mip::Fancy::new();
+    let mut fx = einheit::mip::Fancy::headless();
     let x = mip::solve_reported(
         &lp,
         &defaults().with_brancher(mip::BranchingRule::most_fractional()),
@@ -184,7 +184,7 @@ fn the_reporter_is_told_the_racers_that_search() {
         // On the racers' idle time every racer searches.
         (
             mip::Options {
-                racers: 3,
+                workers: Some(3),
                 heuristic_queue: true,
                 heuristic_queue_time: mip::HeurTime::Idle,
                 ..defaults()
@@ -195,7 +195,7 @@ fn the_reporter_is_told_the_racers_that_search() {
         // the pool, where every thread is a racer.
         (
             mip::Options {
-                racers: 3,
+                workers: Some(3),
                 heuristic_queue: true,
                 heuristic_queue_time: mip::HeurTime::Thread,
                 heuristic_queue_capacity: 1,
@@ -210,5 +210,156 @@ fn the_reporter_is_told_the_racers_that_search() {
         assert_eq!(sol.racers, searching);
         assert_eq!(sol.racers + usize::from(sol.heur_worker), 3);
         assert_eq!(told.0, vec![searching]);
+    }
+}
+
+/// Records what found each incumbent and every queue snapshot beside the progress ticks.
+#[derive(Default)]
+struct Sources {
+    found: Vec<Option<&'static str>>,
+    queues: Vec<HeuristicsQueue>,
+    progresses: usize,
+}
+
+impl Reporter for Sources {
+    const ACTIVE: bool = true;
+
+    fn on_incumbent_by(&mut self, e: &SearchEvent, by: Option<&'static str>) {
+        assert!(
+            e.incumbent.is_some(),
+            "an incumbent event carries its value"
+        );
+        self.found.push(by);
+    }
+
+    fn on_queue(&mut self, q: HeuristicsQueue) {
+        self.queues.push(q);
+    }
+
+    fn on_progress(&mut self, _e: &SearchEvent) {
+        self.progresses += 1;
+    }
+
+    fn progress_due(&mut self, _elapsed: f64) -> bool {
+        true
+    }
+}
+
+#[test]
+fn each_incumbent_names_what_found_it_and_each_tick_carries_the_queue() {
+    let lp = knapsack();
+    for (queue, capacity) in [(false, 1), (true, 4)] {
+        let opts = mip::Options {
+            workers: Some(2),
+            heuristic_queue: queue,
+            heuristic_queue_capacity: capacity,
+            ..defaults()
+        };
+        let mut told = Sources::default();
+        let sol = mip::solve_reported(&lp, &opts, &mut told);
+        assert_eq!(sol.status, mip::Status::Optimal);
+        assert!(!told.found.is_empty(), "no incumbent reported");
+        for by in &told.found {
+            let by = by.expect("an installed incumbent names its source");
+            assert!(
+                [
+                    "leaf",
+                    "dive",
+                    "fix-propagate",
+                    "pump",
+                    "rounding",
+                    "sub-mip",
+                    "closed-rens",
+                    "proximity",
+                    "crossover",
+                    "mutation",
+                    "feasibility-jump",
+                    "local-mip",
+                    "tempering",
+                    "offered",
+                    "carried",
+                ]
+                .contains(&by),
+                "unknown source {by}"
+            );
+        }
+        // One snapshot before every progress tick, and it describes the queue the search runs.
+        assert_eq!(told.queues.len(), told.progresses);
+        for q in &told.queues {
+            assert_eq!(q.on, queue);
+            assert_eq!(q.capacity, capacity);
+            assert!(q.queued <= q.capacity);
+            assert!(q.jobs_paid <= q.jobs_run);
+        }
+    }
+}
+
+/// A market-split model with a solution of zero slack: `rows` rows over `cols` binaries, each
+/// row's right-hand side the sum of its coefficients over a fixed subset, and an objective that
+/// sums the rows' slacks. Its optimum, 0, is the objective's floor, so whichever thread finds it
+/// halts the search at once, a helper as often as the lead.
+fn market_split(rows: usize, cols: usize, seed: u64) -> Model {
+    let mut state = seed;
+    let mut draw = |n: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % n
+    };
+    let mut b = ModelBuilder::new();
+    let x: Vec<_> = (0..cols)
+        .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
+        .collect();
+    let chosen: Vec<bool> = (0..cols).map(|_| draw(2) == 1).collect();
+    for i in 0..rows {
+        let coef: Vec<f64> = (0..cols).map(|_| (draw(99) + 1) as f64).collect();
+        let rhs: f64 = (0..cols).filter(|&j| chosen[j]).map(|j| coef[j]).sum();
+        let over = b.add_var(format!("over{i}"), 1.0, 0.0, f64::INFINITY);
+        let under = b.add_var(format!("under{i}"), 1.0, 0.0, f64::INFINITY);
+        let mut row: Vec<_> = x.iter().zip(&coef).map(|(&v, &c)| (v, c)).collect();
+        row.push((over, -1.0));
+        row.push((under, 1.0));
+        b.add_constraint(format!("r{i}"), &row, rhs, rhs);
+    }
+    let mut lp = b.build().unwrap();
+    lp.col_type
+        .iter_mut()
+        .take(cols)
+        .for_each(|t| *t = VarType::Binary);
+    lp
+}
+
+/// The objective of the last incumbent the search reported.
+#[derive(Default)]
+struct LastIncumbent(Option<f64>);
+
+impl Reporter for LastIncumbent {
+    const ACTIVE: bool = true;
+
+    fn on_incumbent_by(&mut self, e: &SearchEvent, _by: Option<&'static str>) {
+        self.0 = e.incumbent;
+    }
+}
+
+#[test]
+fn the_incumbent_that_ends_the_search_is_reported() {
+    // Several racers, so the zero-slack point is found by a helper in most runs; only the lead
+    // reports, and the point halts the search before the lead's loop sees it.
+    for seed in 1..=12 {
+        let lp = market_split(3, 24, seed);
+        let opts = mip::Options {
+            workers: Some(8),
+            ..defaults()
+        };
+        let mut told = LastIncumbent::default();
+        let sol = mip::solve_reported(&lp, &opts, &mut told);
+        assert_eq!(sol.status, mip::Status::Optimal, "seed {seed}");
+        // Zero within the solve's tolerances: the slacks are continuous.
+        assert!(sol.objective.abs() < 1e-9, "seed {seed}: {}", sol.objective);
+        assert_eq!(
+            told.0,
+            Some(sol.objective),
+            "seed {seed}: the reporter last heard of another incumbent"
+        );
     }
 }

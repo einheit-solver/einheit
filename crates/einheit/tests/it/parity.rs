@@ -44,7 +44,7 @@ fn solve(lp: &Model, parity: bool) -> einheit::mip::Solution {
     // One racer: the two arms compare statuses and optima, not paths.
     let opts = mip::Options {
         parity,
-        racers: 1,
+        workers: Some(1),
         ..mip::Options::default()
     };
     mip::solve(

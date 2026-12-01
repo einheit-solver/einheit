@@ -37,7 +37,7 @@ cover inequalities for knapsack rows.
 
 You need the `einheit` command and a Rust toolchain. Set up the plugin crate as in
 [Add a lazy constraint](/guides/milp/lazy-constraints/#step-2-create-the-plugin-crate). The runs
-below use one racer, so the search takes the same path every time.
+below use one worker, so the search takes the same path every time.
 
 ## Step 1: Find the inequality
 
@@ -102,7 +102,7 @@ Build the plugin with `cargo build --release`.
 With einheit's own separators switched off, no separator runs, and the root bound stays at the LP
 bound, 30.14:
 
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false --stats \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --workers 1 --set cli.preview_notice=false --stats \\
     --set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false --set mip.cuts.gmi.enabled=false \\
     | grep -E '^(status|objective|plugins\\.|stats\\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
 ${noneOut}`} />
@@ -112,7 +112,7 @@ default separators off so that yours runs alone:
 
 <Tabs syncKey="plugin-language">
 <TabItem label="Rust">
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false --stats \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --workers 1 --set cli.preview_notice=false --stats \\
     --set plugins.path=target/release/libeinheit_example_plugin.so \\
     --set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false --set mip.cuts.gmi.enabled=false \\
     --set mip.cuts.einheit-example-plugin.cover.enabled=true \\
@@ -120,7 +120,7 @@ default separators off so that yours runs alone:
 ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false --stats \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --workers 1 --set cli.preview_notice=false --stats \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
     --set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false --set mip.cuts.gmi.enabled=false \\
     --set mip.cuts.c-mip.cover.enabled=true \\

@@ -58,7 +58,7 @@ fn opts(root_lp: mip::RootLp) -> mip::Options {
     mip::Options {
         // One racer and no presolve: the root LP solves this model as given, the same way every
         // run.
-        racers: 1,
+        workers: Some(1),
         presolve: false,
         root_lp,
         ..mip::Options::default()
@@ -108,7 +108,7 @@ fn the_raced_root_reaches_the_dual_roots_optimum() {
         let race = mip::solve(
             &lp,
             &mip::Options {
-                racers,
+                workers: Some(racers),
                 // No head start: the interior-point method races from the start and can win.
                 root_ipm_head_start_secs: 0.0,
                 ..opts(mip::RootLp::Race)

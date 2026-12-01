@@ -48,7 +48,7 @@ fn solve(lp: &Model, mutation: bool) -> mip::Solution {
     mip::solve(
         lp,
         &mip::Options {
-            racers: 2,
+            workers: Some(2),
             heuristic_queue: true,
             // No feasibility jump: its point is no centre for a neighbourhood
             // (`Racer::rins_centre`), and on these knapsacks it finds the first incumbents.
@@ -91,7 +91,7 @@ fn solve_widening(lp: &Model) -> mip::Solution {
     mip::solve(
         lp,
         &mip::Options {
-            racers: 2,
+            workers: Some(2),
             heuristic_queue: true,
             feasibility_jump: false,
             mutation: true,
@@ -140,7 +140,7 @@ fn the_root_mutation_runs_and_keeps_the_optimum() {
             lp,
             &mip::Options {
                 // One racer: the runs are counted run to run.
-                racers: 1,
+                workers: Some(1),
                 heuristic_queue: true,
                 // As in `solve`: feasibility jump's point is no centre for a neighbourhood.
                 feasibility_jump: false,

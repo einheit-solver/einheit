@@ -26,7 +26,7 @@ from optimal the point can be.
   machine and on the run.
 - Use a **gap** when a point within a known distance of the optimum is good enough. A gap of 0.01
   stops at a point at most 1% from the optimum.
-- Use a **node limit** for runs that must be repeatable. With one racer, the search stops at the
+- Use a **node limit** for runs that must be repeatable. With one worker, the search stops at the
   same point every time.
 
 You can set several limits at once. The search stops at the first one it reaches.
@@ -36,7 +36,7 @@ You can set several limits at once. The search stops at the first one it reaches
 This run solves the knapsack from [Plug in your own branching rule](/guides/milp/branching-rule/)
 with a limit of 3 nodes. `--stats` adds the dual bound and the gap:
 
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --node-limit 3 --set cli.preview_notice=false --stats \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --workers 1 --node-limit 3 --set cli.preview_notice=false --stats \\
     | grep -E '^(status|objective|stats\\.(dual_bound|gap|nodes))='
 ${cliOut}`} />
 

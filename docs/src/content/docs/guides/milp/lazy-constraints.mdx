@@ -52,7 +52,7 @@ You need:
   features include the MILP solver,
 - a Rust toolchain, to build the plugin.
 
-The examples use one racer (`--racers 1`), so the search takes the same path on every run.
+The examples use one worker (`--workers 1`), so the search takes the same path on every run.
 
 ## Step 1: Solve the model without the check
 
@@ -64,7 +64,7 @@ edge and one row per city, which says that two of the city's edges are chosen:
 These rows allow **subtours**: several separate cycles instead of one tour. Solved as it is, the
 model's optimum is two triangles, each one cheap and neither connected to the other:
 
-<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set cli.preview_notice=false
+<Code lang="console" code={`$ einheit mip tsp6.lp --workers 1 --set cli.preview_notice=false
 ${noneOut}`} />
 
 The objective, 24, is the cost of the two triangles. A tour has to cross between the groups twice,
@@ -171,13 +171,13 @@ Load the library with `plugins.path`, and turn the check on with its own switch:
 
 <Tabs syncKey="plugin-language">
 <TabItem label="Rust">
-<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set cli.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip tsp6.lp --workers 1 --set cli.preview_notice=false \\
     --set plugins.path=target/release/libeinheit_tsp_plugin.so \\
     --set mip.lazy.tsp.subtours.enabled=true
 ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
-<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set cli.preview_notice=false \\
+<Code lang="console" code={`$ einheit mip tsp6.lp --workers 1 --set cli.preview_notice=false \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
     --set mip.lazy.c-mip.subtours.enabled=true
 ${cOut}`} />

@@ -107,7 +107,7 @@ fn components(n: usize, edges: &[(usize, usize)], x: &[f64]) -> Vec<Vec<usize>> 
 fn external_loop(lp: &Model, n: usize, edges: &[(usize, usize)]) -> (f64, u32) {
     let mut model = lp.clone();
     let opts = mip::Options {
-        racers: 1,
+        workers: Some(1),
         ..mip::Options::default()
     };
     for round in 1.. {
@@ -155,7 +155,7 @@ fn subtour_check() -> Lazy {
 
 fn opts(racers: usize) -> mip::Options {
     mip::Options {
-        racers,
+        workers: Some(racers),
         lazy: vec![subtour_check()],
         ..mip::Options::default()
     }
@@ -235,7 +235,7 @@ fn a_heuristics_subtour_is_never_installed() {
     let sol = mip::solve(
         &lp,
         &mip::Options {
-            racers: 1,
+            workers: Some(1),
             // Off so the subtour is the first point offered.
             fix_propagate: false,
             // The pump off too: on by default, it would supply a root point.
@@ -274,7 +274,7 @@ fn a_failing_lazy_check_leaves_no_proof() {
     let sol = mip::solve(
         &lp,
         &mip::Options {
-            racers: 1,
+            workers: Some(1),
             lazy: vec![plugin::lazy(&registry, "broken").unwrap()],
             ..mip::Options::default()
         }
@@ -328,7 +328,7 @@ fn a_loaded_lazy_plugin_solves_the_tour_from_the_command_line() {
             "--set",
             "mip.lazy.tsp.subtours.enabled=true",
             "--set",
-            "mip.racers=2",
+            "mip.workers=2",
             "--stats",
         ])
         .output()

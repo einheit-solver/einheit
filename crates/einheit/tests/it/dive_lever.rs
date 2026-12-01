@@ -152,7 +152,7 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
             // One racer: with several the search ended once at its node limit before the dive's
             // incumbent was banked, under the parallel suite's load, and what this test pins
             // does not need a race.
-            racers: 1,
+            workers: Some(1),
             ..mip::Options::default()
         }
         .with_brancher(mip::BranchingRule::most_fractional()),

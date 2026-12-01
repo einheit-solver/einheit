@@ -92,7 +92,7 @@ fn the_search_with_the_cutoff_fixings_proves_the_enumerated_optimum() {
             let got = mip::solve(
                 &lp,
                 &mip::Options {
-                    racers,
+                    workers: Some(racers),
                     probing_cutoff_fixings: true,
                     ..mip::Options::default()
                 },

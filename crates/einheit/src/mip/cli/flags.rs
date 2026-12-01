@@ -228,8 +228,9 @@ pub(crate) struct Parsed {
 }
 
 /// The command-line options that also hold a `mip.*` setting: run-level choices a user makes per
-/// solve, like a limit, that a settings file may also fix. `--racers` is the one.
-pub const OPTIONS_WITH_A_SETTING: [&str; 1] = ["--racers"];
+/// solve, like a limit, that a settings file may also fix: how the search's threads are split.
+pub const OPTIONS_WITH_A_SETTING: [&str; 4] =
+    ["--workers", "--racers", "--heuristic-workers", "--jumpers"];
 
 impl Flag {
     /// Whether the entry is a command-line option rather than only a solver setting.
@@ -2324,41 +2325,6 @@ pub static FLAGS: &[Flag] = &[
     Flag {
         name: "",
         value: Value::Text {
-            metavar: "N",
-            needs: "a number",
-        },
-        group: Group::Heuristics,
-        help: "The heuristics pool's workers, racers that work the queue for good: a count, or \
-               below 1 a share of the racers.",
-        default: Some(|o| o.heuristic_pool_workers.to_string()),
-        key: Some("mip.heuristics.queue.pool.workers"),
-        fields: &[field!(heuristic_pool_workers)],
-        apply: |p, v| {
-            p.opts.heuristic_pool_workers =
-                stop_rule("`mip.heuristics.queue.pool.workers`", v, false)?;
-            Ok(())
-        },
-    },
-    Flag {
-        name: "",
-        value: Value::Text {
-            metavar: "N",
-            needs: "a count",
-        },
-        group: Group::Heuristics,
-        help: "The heuristics pool's jumpers: racers beside the workers that leave the tree for \
-               the queue while it holds its high band and come back at its low band.",
-        default: Some(|o| o.heuristic_pool_jumpers.to_string()),
-        key: Some("mip.heuristics.queue.pool.jumpers.count"),
-        fields: &[field!(heuristic_pool_jumpers)],
-        apply: |p, v| {
-            p.opts.heuristic_pool_jumpers = count("`mip.heuristics.queue.pool.jumpers.count`", v)?;
-            Ok(())
-        },
-    },
-    Flag {
-        name: "",
-        value: Value::Text {
             metavar: "F",
             needs: "a number",
         },
@@ -2876,44 +2842,105 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
-        name: "--racers",
+        name: "--workers",
         value: Value::Text {
             metavar: "N|auto",
             needs: "a value (N or auto)",
         },
         group: Group::Parallelism,
-        help: "The number of racers, each on its own thread. `auto` is one per physical core the \
-               process may run on. `1` is a deterministic search.",
+        help: "The workers: every thread the search runs on, the racers and the heuristic \
+               workers together. `auto` is the racers and one heuristic worker when --racers is \
+               a count, and otherwise one per physical core the process may run on.",
         default: Some(|o| {
-            if o.racers == crate::mip::physical_cores() {
-                "auto".to_owned()
-            } else {
-                o.racers.to_string()
-            }
+            o.workers
+                .map_or_else(|| "auto".to_owned(), |n| n.to_string())
         }),
-        key: Some("mip.racers"),
+        key: Some("mip.workers"),
         fields: &[Field {
-            path: "racers",
+            path: "workers",
             value: |o| {
-                if o.racers == crate::mip::physical_cores() {
-                    "physical_cores()".to_owned()
-                } else {
-                    format!("{:?}", o.racers)
-                }
+                o.workers
+                    .map_or_else(|| "auto".to_owned(), |n| n.to_string())
             },
         }],
         apply: |p, v| {
-            p.opts.racers = if v == "auto" {
-                crate::mip::physical_cores()
+            p.opts.workers = if v == "auto" {
+                None
             } else {
-                let n: usize = v.parse().map_err(|_| {
-                    format!("bad --racers / `mip.racers` {v:?} (expected N or auto)")
-                })?;
-                if n == 0 {
-                    return Err("--racers / `mip.racers` must be at least 1".into());
+                match v.parse::<usize>() {
+                    Ok(n) if n > 0 => Some(n),
+                    _ => {
+                        return Err(format!(
+                            "bad --workers / `mip.workers` {v:?} (expected a count of at least 1, or auto)"
+                        ));
+                    }
                 }
-                n
             };
+            Ok(())
+        },
+    },
+    Flag {
+        name: "--racers",
+        value: Value::Text {
+            metavar: "N|F|auto",
+            needs: "a value (N, a fraction F, or auto)",
+        },
+        group: Group::Parallelism,
+        help: "The racers: workers that search the tree, each on its own thread. A count, a \
+               fraction of the workers (0.75), or `auto`, the workers the heuristic workers leave.",
+        default: Some(|o| o.racers.to_string()),
+        key: Some("mip.racers"),
+        fields: &[Field {
+            path: "racers",
+            value: |o| o.racers.to_string(),
+        }],
+        apply: |p, v| {
+            p.opts.racers = crate::mip::Share::parse(v)
+                .map_err(|why| format!("bad --racers / `mip.racers`: {why}"))?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "--heuristic-workers",
+        value: Value::Text {
+            metavar: "N|F|auto",
+            needs: "a value (N, a fraction F, or auto)",
+        },
+        group: Group::Parallelism,
+        help: "The heuristic workers: workers that run the heuristics queue for good. A count, a \
+               fraction of the workers, or `auto`, the workers the racers leave when --racers is \
+               given and otherwise one.",
+        default: Some(|o| o.heuristic_workers.to_string()),
+        key: Some("mip.heuristic_workers"),
+        fields: &[Field {
+            path: "heuristic_workers",
+            value: |o| o.heuristic_workers.to_string(),
+        }],
+        apply: |p, v| {
+            p.opts.heuristic_workers = crate::mip::Share::parse(v).map_err(|why| {
+                format!("bad --heuristic-workers / `mip.heuristic_workers`: {why}")
+            })?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "--jumpers",
+        value: Value::Text {
+            metavar: "N|F|auto",
+            needs: "a value (N, a fraction F, or auto)",
+        },
+        group: Group::Parallelism,
+        help: "The jumpers: racers that leave the tree for the heuristics queue while it is full \
+               and come back. A count, a fraction of the racers, or `auto`, none.",
+        default: Some(|o| o.jumpers.to_string()),
+        key: Some("mip.jumpers"),
+        fields: &[Field {
+            path: "jumpers",
+            value: |o| o.jumpers.to_string(),
+        }],
+        apply: |p, v| {
+            p.opts.jumpers = crate::mip::Share::parse(v)
+                .map_err(|why| format!("bad --jumpers / `mip.jumpers`: {why}"))?;
             Ok(())
         },
     },
@@ -3454,9 +3481,9 @@ pub static FLAGS: &[Flag] = &[
         name: "--output",
         value: Value::Choice(&["auto", "silent", "familiar", "fancy"]),
         group: Group::InputOutput,
-        help: "A progress log on stderr: `familiar` is a table, `fancy` a live display with a plot \
-               of the incumbent and the dual bound. `auto` is `fancy` when stderr is a terminal and \
-               `silent` otherwise.",
+        help: "A progress log on stderr: `familiar` is a table, `fancy` a full-screen display with \
+               plots of the incumbent and the dual bound. `auto` is `fancy` when stderr is a \
+               terminal and `silent` otherwise.",
         default: Some(|_| {
             match Output::default() {
                 Output::Auto => "auto",
@@ -3558,7 +3585,7 @@ mod tests {
     /// `einheit mip` match the command, `--time-limit` and `--mip-gap` in it.
     const USAGE: &str = "usage: einheit mip <instance.mps|instance.lp> \
 [--mps-format free|fixed|auto] [--time-limit SECS] [--node-limit N] [--memory-limit MIB] \
-[--mip-gap FRAC] [--racers N|auto] [--stats] [--solution] [--solution-file PATH] \
+[--mip-gap FRAC] [--workers N|auto] [--racers N|F|auto] [--heuristic-workers N|F|auto] [--jumpers N|F|auto] [--stats] [--solution] [--solution-file PATH] \
 [--solution-format auto|sol|json] [--output auto|silent|familiar|fancy] [--set KEY=VALUE] \
 [--config FILE.toml] [--plugin PATH]";
 
@@ -3620,10 +3647,13 @@ mod tests {
     }
 
     /// The options that are about the run rather than the search: the input, the limits, the
-    /// racer count, what is printed, and the settings inputs themselves. They are the only
-    /// command-line options, and only `--racers` also holds a `mip.*` setting.
-    const RUN_LEVEL: [&str; 14] = [
+    /// split of the threads, what is printed, and the settings inputs themselves. They are the
+    /// only command-line options, and only the thread options also hold a `mip.*` setting.
+    const RUN_LEVEL: [&str; 17] = [
+        "--workers",
         "--racers",
+        "--heuristic-workers",
+        "--jumpers",
         "--mps-format",
         "--time-limit",
         "--node-limit",
@@ -3737,11 +3767,19 @@ mod tests {
             err.contains("`mip.probing.mode`") && err.contains("race"),
             "{err}"
         );
-        let err = by_key("mip.racers")
+        let err = by_key("mip.workers")
             .unwrap()
             .set("0", &mut parsed)
             .unwrap_err();
-        assert!(err.contains("`mip.racers`"), "{err}");
+        assert!(err.contains("`mip.workers`"), "{err}");
+        let err = by_key("mip.racers")
+            .unwrap()
+            .set("1.5", &mut parsed)
+            .unwrap_err();
+        assert!(
+            err.contains("`mip.racers`") && err.contains("fraction"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -3832,12 +3870,24 @@ mod tests {
             }
             parsed.opts.racers
         };
-        assert_eq!(racers(&["-s", "mip.racers=3", "-s", "mip.racers=2"]), 2);
-        assert_eq!(racers(&["-smip.racers=2", "--set", "mip.racers=3"]), 3);
-        assert_eq!(racers(&["--set=mip.racers=5"]), 5);
+        assert_eq!(
+            racers(&["-s", "mip.racers=3", "-s", "mip.racers=2"]),
+            crate::mip::Share::Count(2)
+        );
+        assert_eq!(
+            racers(&["-smip.racers=2", "--set", "mip.racers=3"]),
+            crate::mip::Share::Count(3)
+        );
+        assert_eq!(racers(&["--set=mip.racers=5"]), crate::mip::Share::Count(5));
         // `--racers` is an option and a setting: the later of the two wins.
-        assert_eq!(racers(&["--racers", "3", "-s", "mip.racers=2"]), 2);
-        assert_eq!(racers(&["-smip.racers=2", "--racers", "3"]), 3);
+        assert_eq!(
+            racers(&["--racers", "3", "-s", "mip.racers=2"]),
+            crate::mip::Share::Count(2)
+        );
+        assert_eq!(
+            racers(&["-smip.racers=2", "--racers", "3"]),
+            crate::mip::Share::Count(3)
+        );
     }
 
     #[test]

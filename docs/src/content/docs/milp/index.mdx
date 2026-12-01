@@ -109,10 +109,7 @@ A solve runs several **racers**, by default one per physical core the process ma
 search one tree. They share the best integer point found so far, and a racer that runs out of nodes
 takes open nodes from another. Every racer prunes against the best point any racer has found.
 
-With more than one racer, the order nodes are solved in varies from run to run, so the node count,
-the solve time and, when a model has several optimal points, which one is returned can vary. The
-status and the optimal objective value do not vary. One racer (`--racers 1`) gives a deterministic
-search.
+The node count, the solve time and, when a model has several optimal points, which one is returned vary from run to run, with one worker as with many: the heuristics' budgets read wall time, and with several racers the order nodes are solved in depends on timing. The status and the optimal objective value do not vary.
 
 ## What a solve reports
 
@@ -142,8 +139,8 @@ the best point it has and the remaining gap; the status names the limit and clai
   ([MPS format](/formats/mps/#indicators)), not from the LP format.
 - **No initial solution from a file.** A known point can be offered from a
   [plugin](/plugins/mip/), not read from a solution file.
-- **A deterministic search uses one racer.** With several racers, two runs can take different
-  paths.
+- **No search is deterministic.** Two runs of one model can take different paths and return
+  different optimal points, also with one worker.
 - **Defaults are provisional.** Several limits and budgets are not yet fitted, and a default may
   change between releases.
 

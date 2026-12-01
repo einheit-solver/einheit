@@ -333,7 +333,7 @@ fn gap_limit_stops_early_with_honest_status_and_within_gap_incumbent() {
     // likewise: its probes prove the first incumbent optimal. Coefficient strengthening off
     // likewise: the rewritten row's root LP is the optimum.
     let one = mip::Options {
-        racers: 1,
+        workers: Some(1),
         propagation: false,
         root_cuts: false,
         reduced_cost_fixing: false,
@@ -399,7 +399,7 @@ fn a_gap_limit_with_propagation_reports_gaplimit_or_the_proven_optimum() {
     // the gap stop fires. Either way the status must be honest — `GapLimit` with a residual
     // inside the limit, or `Optimal` at exactly the exact solve's optimum and a closed gap.
     let one = mip::Options {
-        racers: 1,
+        workers: Some(1),
         propagation: true,
         ..mip::Options::default()
     };
@@ -607,7 +607,7 @@ fn a_substitution_that_moves_a_constant_into_a_row_widens_no_tolerance() {
     let sol = mip::solve(
         &lp,
         &mip::Options {
-            racers: 1, // one racer: the search's points, and so the repair, are the same each run
+            workers: Some(1), // one racer: the search's points, and so the repair, are the same each run
             // No probing rounds and probing's own side budget: both reshape the model the search
             // runs on, and the test needs the search to meet the point the original rejects.
             implied_strengthening: mip::ImpliedStrengthening::Off,
@@ -633,7 +633,7 @@ fn a_spent_time_limit_ends_the_search_without_a_panic() {
         for racers in [1, 2] {
             let opts = mip::Options {
                 time_limit: Some(-1.0),
-                racers,
+                workers: Some(racers),
                 ..mip::Options::default()
             };
             let sol = mip::solve(&lp, &opts);

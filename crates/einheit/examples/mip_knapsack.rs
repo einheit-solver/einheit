@@ -39,7 +39,7 @@ fn main() {
 
     let mut opts = Options::default();
     // One racer, so the node count printed below is the same on every run.
-    opts.mip.racers = 1;
+    opts.mip.workers = Some(1);
     // The model has integer columns, so this is branch and bound with the components the
     // `einheit` command runs by default.
     let sol = einheit::solve_with(&lp, &opts);

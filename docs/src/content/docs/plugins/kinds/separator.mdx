@@ -98,7 +98,7 @@ Each run solves the knapsack on the [brancher](/plugins/kinds/brancher/#example)
 `cover` as the only separator, and keeps the lines of `--stats` about the root. With no
 separator, the root bound stays at the LP bound:
 
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false --stats \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --workers 1 --set cli.preview_notice=false --stats \\
     --set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false --set mip.cuts.gmi.enabled=false \\
     | grep -E '^(status|objective|plugins\\.|stats\\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
 ${noneOut}`} />
@@ -108,7 +108,7 @@ There is no C++ example: `einheit/plugin.hpp` covers the four LP kinds only.
 <Tabs syncKey="plugin-language">
 <TabItem label="Rust">
 <Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/separator.rs" />
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false --stats \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --workers 1 --set cli.preview_notice=false --stats \\
     --set plugins.path=target/debug/libeinheit_example_plugin.so \\
     --set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false --set mip.cuts.gmi.enabled=false \\
     --set mip.cuts.einheit-example-plugin.cover.enabled=true \\
@@ -117,7 +117,7 @@ ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
 <Code code={c} lang="c" title="crates/einheit-plugin-sdk/examples/c-mip/separator.c" />
-<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set cli.preview_notice=false --stats \\
+<Code lang="console" code={`$ einheit mip knapsack.lp --workers 1 --set cli.preview_notice=false --stats \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
     --set mip.cuts.cmir.enabled=false --set mip.cuts.aggregation.enabled=false --set mip.cuts.gmi.enabled=false \\
     --set mip.cuts.c-mip.cover.enabled=true \\

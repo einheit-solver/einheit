@@ -406,12 +406,19 @@
 //!   cleans up after the dual, in every LP the search solves. `harris` (default) takes the
 //!   largest pivot among the rows that block within the feasibility tolerance of the first;
 //!   `standard` takes the exact minimum ratio.
-//! - `--racers N|auto`, a command-line option that is also the setting `mip.racers`: race `N` searchers on `N` threads over one tree (default `auto`); `auto`
-//!   is one racer per physical core the process may run on (its CPU affinity, SMT siblings
-//!   counted once), and `1` is the deterministic single racer. Racers share the incumbent, and
-//!   a racer that runs out of nodes takes one another racer donates. With `N > 1` the search
-//!   path and which optimal point is printed vary between runs; the status and the optimal
-//!   value do not. `stats.racers` / `stats.donations` report what ran.
+//! - `--workers N|auto`, `--racers N|F|auto`, `--heuristic-workers N|F|auto` and
+//!   `--jumpers N|F|auto`, command-line options that are also the settings `mip.workers`,
+//!   `mip.racers`, `mip.heuristic_workers` and `mip.jumpers` ([`crate::mip::Options::crew`]):
+//!   the workers are every thread of the search, each a racer (searching the tree) or a
+//!   heuristic worker (running the heuristics queue), and the jumpers are racers that visit the
+//!   queue while it is full. A fraction is a share of the workers (of the racers, for the
+//!   jumpers). With all on `auto` there is one worker per physical core the process may run on
+//!   (its CPU affinity, SMT siblings counted once), one of them a heuristic worker; `--racers N`
+//!   alone runs `N` racers and one heuristic worker. A split that does not add up is refused
+//!   before the model is read. `--workers 1` is the deterministic single racer. Racers share the
+//!   incumbent, and a racer that runs out of nodes takes one another racer donates. With more
+//!   than one worker the search path and which optimal point is printed vary between runs; the
+//!   status and the optimal value do not. `stats.racers` / `stats.donations` report what ran.
 //! - `--output auto|silent|familiar|fancy`: the human solve log, on **stderr** (stdout stays
 //!   reserved for this machine contract in every mode). `auto`, the default, is `fancy` when
 //!   stderr is a terminal (and not `TERM=dumb`) and `silent` otherwise, so a pipe or a log file
@@ -601,9 +608,11 @@
 //   after the dual, in every LP the search solves. Default `harris`; `standard` is the exact
 //   minimum ratio, the default before.
 
+#[cfg(feature = "tui")]
+use crate::mip::Fancy;
 use crate::mip::cuts::AggregationRules;
 use crate::mip::driver::{search_reported, search_with};
-use crate::mip::{Familiar, Fancy, Options, Reporter};
+use crate::mip::{Familiar, Options, Reporter};
 use flags::{Output, Parsed};
 use std::process::ExitCode;
 
@@ -770,6 +779,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
     loaded?;
     let resolved = crate::mip::settings::resolve(&mut registry, &tree, &mut opts)?;
     opts.interrupt = entry.interrupt;
+    // The thread options must add up before the model is read.
+    opts.crew().map_err(|why| {
+        format!("--workers, --racers, --heuristic-workers and --jumpers do not add up: {why}")
+    })?;
 
     // Reuse auto-detection's parse when it read this same instance; otherwise load it here through
     // the shared by-extension router.
@@ -799,14 +812,30 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         match output {
             // `auto` was resolved to `fancy` or `silent` before the dispatch.
             Output::Auto | Output::Silent => search_with(lp, opts, brancher),
-            Output::Familiar => {
+            #[cfg(feature = "tui")]
+            Output::Fancy => {
+                let name = std::path::Path::new(path)
+                    .file_name()
+                    .map_or(path.into(), |n| n.to_string_lossy());
+                let mut rep = Fancy::new().with_colour(colour).with_title(&name);
+                if let Some(flag) = opts.interrupt {
+                    rep = rep.with_interrupt(flag);
+                }
+                let sol = search_reported(lp, opts, brancher, &mut rep);
+                rep.on_done(&sol);
+                sol
+            }
+            // A build without the full-screen display shows the progress log instead.
+            #[cfg(not(feature = "tui"))]
+            Output::Fancy => {
+                let _ = colour;
                 let mut rep = Familiar::new(lp, path);
                 let sol = search_reported(lp, opts, brancher, &mut rep);
                 rep.on_done(&sol);
                 sol
             }
-            Output::Fancy => {
-                let mut rep = Fancy::new().with_colour(colour);
+            Output::Familiar => {
+                let mut rep = Familiar::new(lp, path);
                 let sol = search_reported(lp, opts, brancher, &mut rep);
                 rep.on_done(&sol);
                 sol

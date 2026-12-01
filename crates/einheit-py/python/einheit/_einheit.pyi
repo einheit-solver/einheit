@@ -339,7 +339,10 @@ def solve(
     relax: bool = False,
     node_limit: int | None = None,
     mip_gap: float | None = None,
-    racers: int | None = None,
+    workers: int | None = None,
+    racers: int | float | str | None = None,
+    heuristic_workers: int | float | str | None = None,
+    jumpers: int | float | str | None = None,
     brancher: str | None = None,
     heuristics: list[str] | None = None,
     separators: list[str] | None = None,
@@ -391,8 +394,15 @@ def solve(
         node_limit: MIP: stop after this many branch-and-bound nodes (``"node_limit"``).
         mip_gap: MIP: stop once the relative gap is at most this, in ``[0, 1)``
             (``"gap_limit"``).
-        racers: MIP: searchers racing over one tree; one per physical core by default. With
-            one, the search is the same run to run.
+        workers: MIP: every thread the search runs on; one per physical core by default.
+            With one, the search is the same run to run.
+        racers: MIP: workers that search the tree: a count, a fraction of the workers, or
+            ``"auto"``, what the heuristic workers leave.
+        heuristic_workers: MIP: workers that run the heuristics queue: a count, a fraction of
+            the workers, or ``"auto"``, what the racers leave when given and otherwise one.
+        jumpers: MIP: racers that visit the heuristics queue while it is full: a count, a
+            fraction of the racers, or ``"auto"``, none. Thread options that do not add up
+            raise ``ValueError``.
         brancher: MIP: the branching rule by name, einheit's own (``"reliability"``, the
             default, ``"pseudocost"``, ``"most-fractional"``) or a plugin's.
         heuristics: MIP: the primal heuristics by name (``"fix_propagate"``, ``"pump"``,

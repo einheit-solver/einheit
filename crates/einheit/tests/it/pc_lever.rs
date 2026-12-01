@@ -74,7 +74,7 @@ fn deterministic_run_to_run() {
     // holds for one racer; several racers are nondeterministic by design.
     let lp = deeper();
     let one = mip::Options {
-        racers: 1,
+        workers: Some(1),
         // The dual-simplex root: the tree is compared exactly, and a raced root can take either
         // method's basis.
         root_lp: mip::RootLp::Dual,

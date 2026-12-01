@@ -269,7 +269,7 @@ fn run(lp: &Model, racers: usize, rcf: bool, propagation: bool) -> mip::Solution
     mip::solve(
         lp,
         &mip::Options {
-            racers,
+            workers: Some(racers),
             reduced_cost_fixing: rcf,
             propagation,
             // Far above any model here: a fixing that loses a bound makes the search run away,

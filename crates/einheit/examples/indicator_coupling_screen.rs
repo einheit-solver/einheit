@@ -286,7 +286,7 @@ fn main() {
     };
     let options =
         |propagation: bool, indicator_coupling: bool, indicator_cuts: bool| mip::Options {
-            racers: 1,
+            workers: Some(1),
             time_limit: Some(time_limit),
             node_limit: Some(node_limit),
             propagation,

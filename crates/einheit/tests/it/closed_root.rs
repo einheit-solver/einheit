@@ -39,7 +39,7 @@ fn knapsack() -> Model {
 fn opts(closed_root: bool, heuristics: bool) -> mip::Options {
     mip::Options {
         // One racer and no presolve: the root is the model as given, the same way every run.
-        racers: 1,
+        workers: Some(1),
         presolve: false,
         // The phase runs only without an incumbent: these arms decide whether the root
         // heuristics leave one.

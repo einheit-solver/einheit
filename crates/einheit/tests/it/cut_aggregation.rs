@@ -335,7 +335,7 @@ fn the_search_with_aggregated_cuts_proves_the_enumerated_optimum() {
             let got = mip::solve(
                 &lp,
                 &mip::Options {
-                    racers,
+                    workers: Some(racers),
                     root_cuts: true,
                     aggregation_cuts: true,
                     aggregation_rules: rules,
@@ -449,7 +449,7 @@ fn the_search_on_networks_under_the_signed_rules_proves_the_enumerated_optimum()
             let got = mip::solve(
                 &lp,
                 &mip::Options {
-                    racers,
+                    workers: Some(racers),
                     root_cuts: true,
                     aggregation_cuts: true,
                     aggregation_rules: AggregationRules::Signed,

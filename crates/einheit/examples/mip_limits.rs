@@ -16,7 +16,7 @@ fn main() {
     // One racer, so the search takes one path and the output is the same on every run. A time
     // limit is set the same way, as `time_limit = Some(seconds)`; its stopping point depends on
     // the machine, so this example does not print one.
-    base.mip.racers = 1;
+    base.mip.workers = Some(1);
 
     let mut node_limit = base.clone();
     node_limit.mip.node_limit = Some(3);

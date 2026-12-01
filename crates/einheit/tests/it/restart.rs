@@ -201,7 +201,7 @@ fn run(lp: &Model, racers: usize, presolve: bool, restart: bool) -> mip::Solutio
     mip::solve(
         lp,
         &mip::Options {
-            racers,
+            workers: Some(racers),
             presolve,
             restart,
             // Any root fixing restarts, and so does any fixing of the probe that races the root:
@@ -282,7 +282,7 @@ fn the_search_proves_the_enumerated_optimum_under_every_restart_rule() {
                 let got = mip::solve(
                     lp,
                     &mip::Options {
-                        racers,
+                        workers: Some(racers),
                         restart: true,
                         // Any root fixing restarts.
                         restart_min_fixed_share: 1e-9,
@@ -334,7 +334,7 @@ fn run_base(lp: &Model) -> mip::Solution {
     mip::solve(
         lp,
         &mip::Options {
-            racers: 1,
+            workers: Some(1),
             node_limit: Some(50_000),
             ..mip::Options::default()
         }
@@ -357,7 +357,7 @@ fn a_chain_of_restarts_ends_on_a_small_one() {
                 &lp,
                 &mip::Options {
                     // One racer: the comparison does not depend on a race's timing.
-                    racers: 1,
+                    workers: Some(1),
                     restart: true,
                     restart_min_fixed_share: 1e-9,
                     restart_min_reduction: min_reduction,
@@ -408,7 +408,7 @@ fn a_restarted_search_is_handed_its_incumbent_as_a_point() {
                 &lp,
                 &mip::Options {
                     // One racer: no race's timing, and the sub-MIP runs at the root itself.
-                    racers: 1,
+                    workers: Some(1),
                     sub_mip: true,
                     restart: true,
                     restart_min_fixed_share: 1e-9,
@@ -461,7 +461,7 @@ fn the_search_with_probing_racing_the_root_proves_the_enumerated_optimum() {
             let got = mip::solve(
                 &lp,
                 &mip::Options {
-                    racers,
+                    workers: Some(racers),
                     presolve,
                     probing_race: true,
                     // Any probe that fixes a column restarts: the restart path runs wherever
@@ -505,7 +505,7 @@ fn the_worker_pool_proves_the_enumerated_optimum() {
         let got = mip::solve(
             &lp,
             &mip::Options {
-                racers: 4,
+                workers: Some(4),
                 heuristic_queue: true,
                 heuristic_queue_capacity: 8,
                 heuristic_pool: true,
@@ -513,7 +513,7 @@ fn the_worker_pool_proves_the_enumerated_optimum() {
                 // this small.
                 heuristic_pool_poll_secs: 0.0,
                 // Two jumpers (off by default) so the jumping path is exercised too.
-                heuristic_pool_jumpers: 2,
+                jumpers: einheit::mip::Share::Count(2),
                 heuristic_pool_jump_high: 0.0,
                 node_limit: Some(50_000),
                 ..mip::Options::default()
@@ -560,7 +560,7 @@ fn one_racer_running_the_workers_heuristics_proves_the_enumerated_optimum() {
             let got = mip::solve(
                 &lp,
                 &mip::Options {
-                    racers: 1,
+                    workers: Some(1),
                     presolve,
                     restart,
                     heuristic_queue: true,
@@ -595,7 +595,7 @@ fn one_racer_running_the_workers_heuristics_proves_the_enumerated_optimum() {
     let off = mip::solve(
         &lp,
         &mip::Options {
-            racers: 1,
+            workers: Some(1),
             heuristic_queue: true,
             heuristic_queue_one_racer: false,
             ..mip::Options::default()
@@ -629,7 +629,7 @@ fn the_queue_proves_the_enumerated_optimum(time: HeurTime) {
             let got = mip::solve(
                 &lp,
                 &mip::Options {
-                    racers,
+                    workers: Some(racers),
                     presolve,
                     restart,
                     heuristic_queue: true,
@@ -736,7 +736,7 @@ fn a_restart_from_the_optimum_answers_with_the_optimum() {
                 // One racer, the original model's space for the proposal, and the root's point
                 // left fractional: no presolve, no root cuts, no fix-and-propagate, so the
                 // proposal is the incumbent and the root bound stays above it.
-                racers: 1,
+                workers: Some(1),
                 presolve: false,
                 root_cuts: false,
                 fix_propagate: false,
@@ -849,7 +849,7 @@ fn the_racing_probe_restarts_at_its_own_share() {
                 &lp,
                 &mip::Options {
                     // A racer probes beside the root.
-                    racers: 3,
+                    workers: Some(3),
                     // The model as given: presolve's own probing would fix `z` first.
                     presolve: false,
                     // A conflict the root's clique table lacks restarts the search whatever the
@@ -904,7 +904,7 @@ fn the_search_with_local_mip_proves_the_enumerated_optimum() {
             let got = mip::solve(
                 &lp,
                 &mip::Options {
-                    racers,
+                    workers: Some(racers),
                     heuristic_queue: true,
                     heuristic_queue_time: HeurTime::Thread,
                     local_mip: true,
@@ -968,7 +968,7 @@ fn local_mip_runs_while_the_worker_idles() {
     let got = mip::solve(
         &lp,
         &mip::Options {
-            racers: 2,
+            workers: Some(2),
             heuristic_queue: true,
             heuristic_queue_time: HeurTime::Thread,
             local_mip: true,
@@ -1009,7 +1009,7 @@ fn the_value_floor_keeps_unlikely_node_jobs_out_of_the_queue() {
             mip::solve(
                 &lp,
                 &mip::Options {
-                    racers: 2,
+                    workers: Some(2),
                     heuristic_queue: true,
                     heuristic_queue_capacity: 64,
                     heuristic_queue_post_min_value: floor,
@@ -1056,7 +1056,7 @@ fn probing_again_after_a_restart_proves_the_enumerated_optimum() {
             let got = mip::solve(
                 &lp,
                 &mip::Options {
-                    racers: 3,
+                    workers: Some(3),
                     presolve,
                     probing_race: true,
                     restart_probe_again: true,
@@ -1142,7 +1142,7 @@ fn a_restarted_search_probes_again_and_restarts_on_what_it_finds() {
         mip::solve(
             &lp,
             &mip::Options {
-                racers: 3,
+                workers: Some(3),
                 // The restart's presolve would fix `y` by its own rules; the probe is what is
                 // being tested.
                 presolve: false,
@@ -1209,7 +1209,7 @@ fn a_restart_whose_fixing_repeats_until_stable_proves_the_enumerated_optimum() {
             let got = mip::solve(
                 lp,
                 &mip::Options {
-                    racers,
+                    workers: Some(racers),
                     restart: true,
                     // Any root fixing restarts.
                     restart_min_fixed_share: 1e-9,
@@ -1255,7 +1255,7 @@ fn the_restart_rules_keep_the_enumerated_optimum() {
         mip::solve(
             lp,
             &mip::Options {
-                racers,
+                workers: Some(racers),
                 restart_min_fixed_share: 1e-9,
                 restart_point_missing: false,
                 restart_same_incumbent: false,
@@ -1344,7 +1344,7 @@ fn the_log_reports_every_restart_at_the_root_and_from_the_tree() {
         let sol = mip::solve_reported(
             &lp,
             &mip::Options {
-                racers: 1,
+                workers: Some(1),
                 restart: true,
                 restart_min_fixed_share: 1e-9,
                 node_limit: Some(50_000),
@@ -1369,7 +1369,7 @@ fn the_log_reports_every_restart_at_the_root_and_from_the_tree() {
             &mip::Options {
                 // A racer probes beside the root, and its fixing restarts the search from the
                 // tree's checkpoint, as in arm 4.
-                racers: 3,
+                workers: Some(3),
                 presolve: false,
                 clique_cuts: false,
                 closed_root: false,
@@ -1397,7 +1397,7 @@ fn the_log_reports_every_restart_at_the_root_and_from_the_tree() {
         let sol = mip::solve_reported(
             &lp,
             &mip::Options {
-                racers: 1,
+                workers: Some(1),
                 presolve: false,
                 root_cuts: false,
                 fix_propagate: false,

@@ -70,7 +70,7 @@ fn the_library_default_walks_the_commands_tree() {
             "mip",
             path.to_str().unwrap(),
             "--set",
-            "mip.racers=1",
+            "mip.workers=1",
             "--set",
             "mip.lp.root.use=dual",
             // The trees are compared node by node: a lone racer's heuristics budget admits node
@@ -93,7 +93,7 @@ fn the_library_default_walks_the_commands_tree() {
         &mip::Options {
             // One racer and the dual-simplex root, as the command runs here, so the two trees can
             // be compared node by node.
-            racers: 1,
+            workers: Some(1),
             root_lp: mip::RootLp::Dual,
             heuristic_budget_share_one_racer: 0.0,
             ..mip::Options::default()

@@ -83,7 +83,7 @@ fn roster() -> Vec<(String, Model)> {
 /// LPs end infeasible or at the cutoff often.
 fn opts(racers: usize, conflict_analysis: bool) -> mip::Options {
     mip::Options {
-        racers,
+        workers: Some(racers),
         conflict_analysis,
         root_cuts: false,
         mip_gap: 0.0,

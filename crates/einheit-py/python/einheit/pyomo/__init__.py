@@ -28,7 +28,7 @@ raw Pyomo name).
 bound, which is a preview: the first such solve in a process issues
 :class:`einheit.PreviewWarning`. ``solve(m, relax=True)`` solves the continuous relaxation
 instead, and ``time_limit``, ``rel_gap``, ``node_limit`` and ``threads`` set the search's time
-limit, relative gap, node limit and racers. A limit stop with an incumbent loads it, with a
+limit, relative gap, node limit and workers. A limit stop with an incumbent loads it, with a
 ``feasible`` solution status, and the search's bound is ``objective_bound``.
 
 **Scope / gaps:** no SOS variables, no quadratic terms, and duals are not yet surfaced by the
@@ -187,7 +187,7 @@ class EinheitSolver(SolverBase):
                 time_limit=_option(kwargs, "time_limit", float),
                 mip_gap=_option(kwargs, "rel_gap", float),
                 node_limit=_option(kwargs, "node_limit", int),
-                racers=_option(kwargs, "threads", int),
+                workers=_option(kwargs, "threads", int),
             )
         else:
             sol = einheit.solve(lp, relax=lp.has_integer_vars)

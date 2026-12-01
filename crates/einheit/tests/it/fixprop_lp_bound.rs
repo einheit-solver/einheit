@@ -43,7 +43,7 @@ fn the_walks_final_lp_stops_at_the_root_lps_own_iterations() {
         // One racer, no presolve and no cut loop: the walk reads the root LP of this model as
         // given. Most-fractional branching: strong branching's child LPs would install an
         // incumbent before the walk, which then does not run.
-        racers: 1,
+        workers: Some(1),
         presolve: false,
         root_cuts: false,
         fix_propagate: true,

@@ -397,7 +397,7 @@ root cut loop finishes first. A second Ctrl-C ends the process at once and write
 | `stats.dual_bound` | The proven bound on the optimal objective, in the model's sense. |
 | `stats.gap` | The relative gap: the distance between the objective and the dual bound, divided by the larger of 1 and the objective's magnitude. `0` at `optimal`. |
 | `stats.lp_iters` | Simplex iterations over every LP of the search. |
-| `stats.racers` | Racers that ran. |
+| `stats.racers` | Threads that searched the tree or worked the heuristics pool: the workers, less the dedicated heuristics worker. |
 | `stats.donations` | Open nodes one racer handed to another. |
 | `stats.root_lp_bound` | The root LP objective before cuts. |
 | `stats.root_cut_bound` | The root LP objective after the root cut loop. |
@@ -420,8 +420,18 @@ may change in the preview.
 | `auto` (default) | `fancy` when stderr is a terminal, and `silent` when stderr is a pipe or a file or `TERM=dumb`. |
 | `silent` | Nothing except the preview notice and errors. |
 | `familiar` | A banner with the model's size, then a table with the columns `phase` (`root` or `tree`), `nodes`, `frontier`, `incumbent`, `dual bound`, `gap`, `nps`, `time` and `tree/heur/idle`. A row is printed every 0.5 seconds, and a row marked `*` at each new incumbent. Between the rows, a line marks each step of a root (the root LP, the cut loop, the closed-root loop, a restart) and the moment the tree starts. A summary line follows at the end. |
-| `fancy` | A display redrawn every 0.1 seconds, meant for a terminal: whether the search is in the root or in the tree, time and nodes per second; nodes, open nodes and LP iterations; the incumbent and the dual bound; a gap bar; and two plots of the incumbent and the dual bound, one of the whole solve and one of its last quarter. The same lines as `familiar` mark each step of a root and the start of the tree above the display. A summary line follows at the end. |
+| `fancy` | A full-screen display on the terminal's alternate screen, redrawn every 0.1 seconds: whether the search is in the root or in the tree, the racers, and the time; the incumbent and the dual bound; nodes, nodes per second, open nodes and LP iterations; what the threads do; how many points wait in the heuristics queue, how many it has run and how many of those found an incumbent; a gap bar; two plots of the incumbent and the dual bound; and a log of each step of a root, the start of the tree, each new incumbent with the heuristic or search step that found it, and the messages the search prints. When the search ends the display closes, and the log and a summary line are printed. |
 
-The `fancy` display draws both values as step curves in two plots, each with its own linear vertical axis. The top plot, 4 rows tall, covers the solve from 0 seconds to the current time and is fitted to every value shown, so its time axis grows as the solve runs. The bottom plot, 8 rows tall, zooms on the last quarter of the solve and is fitted to the values in that window, with a margin of a tenth of their range above and below. The line between the plots gives the zoom factor and the time window. In the top plot, `┃` in the axis column marks the rows the zoom covers and `═` marks its time window. On both time axes, `┴` marks where the tree started. The labels give the top and the bottom of each vertical axis, and the bottom plot also labels the current incumbent and dual bound in their colours. The display needs a terminal with ANSI escape codes and at least 23 lines. It is in colour unless `--color never`, `EINHEIT_COLOR=never` or `NO_COLOR` turns colour off (see [Help](/cli/#help)); without colour it is the same display, still redrawn in place.
+The `fancy` display draws both values as step curves in two plots, each with its own linear vertical axis. The first plot covers the solve from 0 seconds to the current time and is fitted to every value shown, so its time axis grows as the solve runs. The second plot zooms on the last quarter of the solve and is fitted to the values in that window, with a margin of a tenth of their range above and below. Its title gives the time window and the zoom factor. A vertical line marks where the tree started. On a terminal at least 140 columns wide the plots sit side by side; otherwise the first is above the second.
+
+The display needs a terminal of at least 60 columns and 20 lines. It is in colour unless `--color never`, `EINHEIT_COLOR=never` or `NO_COLOR` turns colour off (see [Help](/cli/#help)). While it is open, these keys work:
+
+| Key | What it does |
+| --- | --- |
+| `q`, `Esc` or `Ctrl-C` | Stop the search. It reports its best solution, as it does at a limit. |
+| `Ctrl-C` a second time | Quit at once, with exit status 130. |
+| `Ctrl-L` | Redraw the whole screen. |
+
+When stderr is not a terminal, `fancy` draws nothing and prints only the log and the summary line at the end.
 
 To keep a terminal session free of the display, pass `--output silent`.
