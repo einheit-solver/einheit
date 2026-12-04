@@ -1,0 +1,59 @@
+---
+title: Gate assignment
+description: Give each flight a gate or the remote stand, so no two aircraft share a gate at once, every aircraft fits, and passengers spend the fewest minutes reaching the terminal. A preview.
+sidebar:
+  order: 11
+  badge:
+    text: preview
+    variant: caution
+---
+
+import { Code } from '@astrojs/starlight/components';
+import pulpSource from '../../../../../../crates/einheit-py/examples/gate_assignment_pulp.py?raw';
+import output from './_output/gate-assignment.txt?raw';
+
+:::caution[Preview]
+This page solves its model with the [MILP solver](/milp/), which is a preview. Its interfaces, settings, defaults and output may change in any release.
+:::
+
+## 1. The problem
+
+Eight flights are on the ground at an airport between 06:00 and 08:20. Each one needs a place to park, and its passengers need to reach the terminal from there.
+
+| Place | Fits a wide-body | Minutes to the terminal |
+| --- | --- | --- |
+| Gate A1 | no | 2 |
+| Gate A2 | no | 5 |
+| Gate B1 | yes | 3 |
+| Remote stand | yes | 12, by bus |
+
+A gate holds one aircraft at a time, with 10 minutes between one leaving and the next arriving. The remote stand has room for every aircraft. The flights' times, aircraft and passengers are in the code. Where should each flight park, so that its passengers spend the fewest minutes getting to the terminal in total?
+
+## 2. The formulation
+
+One binary variable per flight and place that fits it: $z_{fg} = 1$ if flight $f$ parks at $g$. Write $n_f$ for the flight's passengers and $m_g$ for the minutes from $g$ to the terminal.
+
+$$
+\begin{aligned}
+\min_{z} \quad & \sum_{f,\,g} n_f\, m_g\, z_{fg} \\[2pt]
+\text{subject to} \quad & \textstyle\sum_{g} z_{fg} = 1 && \forall\, f \quad \text{(every flight parks once)} \\[2pt]
+& z_{fg} + z_{kg} \le 1 && \forall\, \text{gate } g,\ \text{flights } f, k \text{ on the ground at once} \\[2pt]
+& z_{fg} \in \{0, 1\}
+\end{aligned}
+$$
+
+Two flights are on the ground at once when their times, each extended by the 10-minute buffer, overlap. A wide-body has no variable for a gate it does not fit, so it cannot be put there. The remote stand has no conflict rows.
+
+## 3. The code
+
+<Code code={pulpSource} lang="python" title="crates/einheit-py/examples/gate_assignment_pulp.py" />
+
+## What it returns
+
+<Code code={output} lang="plaintext" frame="terminal" />
+
+Two flights go to the remote stand. Flight 104 is a wide-body, and B1, the only gate it fits, holds flight 102 until 07:10. Flight 105 arrives at 06:50, while A1 is still in its buffer after flight 101 and A2 holds flight 103. Each of the other flights parks at a gate.
+
+## Next
+
+[Model with einheit.form](/guides/modeling/einheit-form/) writes a model once, without its data, and binds the data to it for each solve.

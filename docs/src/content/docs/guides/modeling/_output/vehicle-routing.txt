@@ -1,0 +1,5 @@
+van 1: bakery -> Ash -> Birch -> Cedar -> Elm -> bakery
+       18.9 km, 19 crates
+van 2: bakery -> Fir -> Hazel -> Lime -> Oak -> bakery
+       20.1 km, 21 crates
+total: 39.0 km

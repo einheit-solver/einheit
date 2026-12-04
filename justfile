@@ -267,7 +267,14 @@ docs-examples: docs-plugin-examples
         diff -u "$out/${m//_/-}.txt" "$tmp/$m.pyomo.txt"
     done
 
-    echo "modeling examples: 14 runs, output matches the published transcripts"
+    # The use cases' models, in PuLP only: each one's printed plan is the same on every optimal
+    # plan, so the bytes do not depend on the search's path.
+    for m in vehicle_routing virtual_power_plant gate_assignment; do
+        uv run --no-sync python "examples/${m}_pulp.py" > "$tmp/$m.pulp.txt"
+        diff -u "$out/${m//_/-}.txt" "$tmp/$m.pulp.txt"
+    done
+
+    echo "modeling examples: 17 runs, output matches the published transcripts"
 
     # The MILP pages: the command line on the knapsack model (the preview notice included, so
     # stderr is captured too), and the Rust example. The knapsack's optimum is unique, so the

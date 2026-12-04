@@ -1,0 +1,65 @@
+---
+title: A virtual power plant
+description: Plan what a battery and a heat pump do in each hour of an evening, so a small fleet delivers the power it sold at the lowest cost. A preview.
+sidebar:
+  order: 10
+  badge:
+    text: preview
+    variant: caution
+---
+
+import { Code } from '@astrojs/starlight/components';
+import pulpSource from '../../../../../../crates/einheit-py/examples/virtual_power_plant_pulp.py?raw';
+import output from './_output/virtual-power-plant.txt?raw';
+
+:::caution[Preview]
+This page solves its model with the [MILP solver](/milp/), which is a preview. Its interfaces, settings, defaults and output may change in any release.
+:::
+
+## 1. The problem
+
+A virtual power plant sells the combined output of small devices in homes. This one is three devices: a solar roof, a home battery and a heat pump. For each hour of an evening it has sold an amount of power, and it must deliver exactly that amount. When the devices cannot, it buys the difference on the market.
+
+| Hour | 16:00 | 17:00 | 18:00 | 19:00 | 20:00 | 21:00 | 22:00 | 23:00 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Sold (kW) | 3 | 5 | 8 | 8 | 6 | 4 | 2 | 0 |
+| Solar (kW) | 7 | 5 | 3 | 1 | 0 | 0 | 0 | 0 |
+| Price to buy (€/kWh) | 0.20 | 0.24 | 0.32 | 0.38 | 0.34 | 0.28 | 0.22 | 0.18 |
+
+- The battery holds 10 kWh and has 5 kWh at 16:00. It charges or discharges at up to 4 kW, never both in one hour. It stores 0.9 of each kWh it charges, and each kWh it discharges costs 0.02 € in wear.
+- The heat pump draws between 1.5 and 3 kW while it is on, and nothing while it is off. Its house needs 9 kWh of electricity for heat over the evening.
+- Solar power the fleet cannot use is curtailed.
+
+What should the battery and the heat pump do in each hour, so the fleet delivers what it sold at the lowest cost?
+
+## 2. The formulation
+
+For each hour $t$, the continuous variables are the battery's charge $c_t$ and discharge $e_t$, what it holds $s_t$, the heat pump's draw $h_t$, the power bought $b_t$, and the solar curtailed $u_t$. Two binary variables model the on/off choices: $m_t$ is 1 if the battery charges in hour $t$, and $o_t$ is 1 if the heat pump is on.
+
+$$
+\begin{aligned}
+\min \quad & \sum_t \left(p_t\, b_t + 0.02\, e_t\right) \\[2pt]
+\text{subject to} \quad & \text{solar}_t - u_t + e_t - c_t - h_t + b_t = \text{sold}_t && \forall\, t \quad \text{(deliver)} \\[2pt]
+& s_t = s_{t-1} + 0.9\, c_t - e_t, \quad 0 \le s_t \le 10 && \forall\, t \quad \text{(battery)} \\[2pt]
+& c_t \le 4\, m_t, \quad e_t \le 4\,(1 - m_t) && \forall\, t \quad \text{(charge or discharge)} \\[2pt]
+& 1.5\, o_t \le h_t \le 3\, o_t && \forall\, t \quad \text{(heat pump on or off)} \\[2pt]
+& \textstyle\sum_t h_t \ge 9 && \text{(a warm house)} \\[2pt]
+& 0 \le u_t \le \text{solar}_t && \forall\, t \quad \text{(curtail at most the solar)}
+\end{aligned}
+$$
+
+The binary variables are what make this a mixed-integer program. Without $o_t$, the heat pump could draw 0.4 kW, which it cannot. Without $m_t$, the battery could charge and discharge in the same hour and lose 10% of the energy on purpose.
+
+## 3. The code
+
+<Code code={pulpSource} lang="python" title="crates/einheit-py/examples/virtual_power_plant_pulp.py" />
+
+## What it returns
+
+<Code code={output} lang="plaintext" frame="terminal" />
+
+A negative number is power the device takes from the fleet. The battery fills up from the solar roof and from cheap power at 16:00 and 17:00, and empties into the expensive hours from 18:00 to 20:00. The heat pump runs at full power in the three cheapest hours: 16:00, 22:00 and 23:00.
+
+## Next
+
+[Gate assignment](/guides/modeling/gate-assignment/) gives each flight a gate so no two aircraft share one.

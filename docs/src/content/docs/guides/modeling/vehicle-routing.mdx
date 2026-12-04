@@ -1,0 +1,60 @@
+---
+title: Vehicle routing
+description: Plan which van serves which customer and in which order, so every customer is served once, no van is overloaded and the fleet drives the fewest kilometres. A preview.
+sidebar:
+  order: 9
+  badge:
+    text: preview
+    variant: caution
+---
+
+import { Code } from '@astrojs/starlight/components';
+import pulpSource from '../../../../../../crates/einheit-py/examples/vehicle_routing_pulp.py?raw';
+import output from './_output/vehicle-routing.txt?raw';
+
+:::caution[Preview]
+This page solves its model with the [MILP solver](/milp/), which is a preview. Its interfaces, settings, defaults and output may change in any release.
+:::
+
+## 1. The problem
+
+A bakery delivers to eight shops every morning with two vans. Each shop has ordered a number of crates, and a van holds 22. Every van starts at the bakery and returns there. Which van serves which shop, and in which order, so that the vans drive the fewest kilometres?
+
+| Shop | Ash | Birch | Cedar | Elm | Fir | Hazel | Lime | Oak |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Crates | 5 | 4 | 7 | 3 | 6 | 5 | 4 | 6 |
+
+The shops order 40 crates between them, so one van cannot carry them all. The distances are straight lines between the positions in the code, in km to one decimal.
+
+## 2. The formulation
+
+There are two kinds of variable:
+
+- $x_{ij} \in \{0, 1\}$, which is 1 if a van drives straight from place $i$ to place $j$. The places are the bakery, $0$, and the shops $S$.
+- $\ell_s$, the crates a van has delivered when it leaves shop $s$, between the shop's own order $d_s$ and the van's capacity $Q$.
+
+$$
+\begin{aligned}
+\min_{x,\,\ell} \quad & \sum_{i \ne j} c_{ij}\, x_{ij} \\[2pt]
+\text{subject to} \quad & \textstyle\sum_{i} x_{is} = 1, \quad \sum_{j} x_{sj} = 1 && \forall\, s \in S \quad \text{(enter and leave each shop once)} \\[2pt]
+& \textstyle\sum_{s} x_{0s} \le 2, \quad \sum_{s} x_{0s} = \sum_{s} x_{s0} && \text{(two vans, and each returns)} \\[2pt]
+& \ell_j \ge \ell_i + d_j - Q\,(1 - x_{ij}) && \forall\, i \ne j \in S \quad \text{(load)} \\[2pt]
+& d_s \le \ell_s \le Q && \forall\, s \in S
+\end{aligned}
+$$
+
+The load rows do two jobs. When a van drives from $i$ to $j$, the row says it has delivered $j$'s crates on top of $i$'s, so a van that would carry more than $Q$ has no feasible loads. When it does not, the $Q$ term switches the row off. Because the loads grow along every route, no route can close a loop that skips the bakery: going round such a loop, each load would have to exceed itself.
+
+## 3. The code
+
+<Code code={pulpSource} lang="python" title="crates/einheit-py/examples/vehicle_routing_pulp.py" />
+
+## What it returns
+
+<Code code={output} lang="plaintext" frame="terminal" />
+
+One van serves the four shops to the north and east, the other the four to the south and west. A route driven in reverse is as long, so the model has two optimal directions for each route. The example prints each route starting from the end whose name comes first, so the output is the same whichever direction the solver returned.
+
+## Next
+
+[A virtual power plant](/guides/modeling/virtual-power-plant/) plans what a battery and a heat pump do in each hour of an evening.

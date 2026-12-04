@@ -1,0 +1,10 @@
+flight  aircraft  on the ground   passengers    gate
+101     narrow    06:00-06:45            150      A1
+102     wide      06:10-07:10            280      B1
+103     narrow    06:25-07:05            120      A2
+104     wide      06:35-07:30            310  remote
+105     narrow    06:50-07:25            160  remote
+106     narrow    07:05-07:50            145      A1
+107     wide      07:20-08:20            260      B1
+108     narrow    07:30-08:10            170      A2
+passenger-minutes to the terminal: 9300

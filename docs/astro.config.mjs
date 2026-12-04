@@ -83,6 +83,21 @@ const topics = [
                     badge: { text: 'preview', variant: 'caution' },
                   },
                   {
+                    label: 'Vehicle routing',
+                    slug: 'guides/modeling/vehicle-routing',
+                    badge: { text: 'preview', variant: 'caution' },
+                  },
+                  {
+                    label: 'A virtual power plant',
+                    slug: 'guides/modeling/virtual-power-plant',
+                    badge: { text: 'preview', variant: 'caution' },
+                  },
+                  {
+                    label: 'Gate assignment',
+                    slug: 'guides/modeling/gate-assignment',
+                    badge: { text: 'preview', variant: 'caution' },
+                  },
+                  {
                     label: 'Model with einheit.form',
                     slug: 'guides/modeling/einheit-form',
                     badge: { text: 'preview', variant: 'caution' },
