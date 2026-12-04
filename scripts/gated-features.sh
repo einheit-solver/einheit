@@ -78,15 +78,19 @@ FEATURES=(
 # library user); `default` is the list that turns it on; `mip` adds the MILP engine
 # (`einheit::mip` and the CLI's branch and bound, on by default); `form` adds the einheit_form
 # modeling layer (`einheit::form` and `einheit form`, on by default); `good_lp` adds the good_lp
-# backend (`einheit::good_lp`); `tracing` adds the built-in `einheit.tracing` observer. Named one by one: a new feature still has to be classified here or in FEATURES, or
+# backend (`einheit::good_lp`); `tracing` adds the built-in `einheit.tracing` observer; `exact`
+# adds the rational-arithmetic re-checks (`einheit::lp::exact`, needed by `mip`); `tui` adds the
+# full-screen display (`einheit::mip::Fancy`, on by default). Named one by one: a new feature still has to be classified here or in FEATURES, or
 # phase 0 fails.
 NOT_GATES=(
   cli
   default
+  exact
   form
   good_lp
   mip
   tracing
+  tui
 )
 
 # `feature=marker` — a string the feature's output contains, present in the binary ONLY when the

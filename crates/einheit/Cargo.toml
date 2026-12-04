@@ -80,6 +80,14 @@ name = "propagate_round"
 required-features = ["mip"]
 
 [[example]]
+name = "local_mip_trail"
+required-features = ["mip"]
+
+[[example]]
+name = "solve_status"
+required-features = ["mip"]
+
+[[example]]
 name = "fra_eq_read"
 required-features = ["mip"]
 

@@ -1,6 +1,8 @@
 //! The neighbourhood rotation's lever gate ([`mip::Options::lns_rotate`]): the search with it
 //! keeps the optimum of the search without it.
 
+#![cfg(feature = "mip")]
+
 use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::model::ModelBuilder;

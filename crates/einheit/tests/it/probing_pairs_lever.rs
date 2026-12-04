@@ -2,6 +2,8 @@
 //! the search with them keeps the optimum of the search without them, and on models whose
 //! implications chain the pairs change what probing finds.
 
+#![cfg(feature = "mip")]
+
 use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::model::ModelBuilder;

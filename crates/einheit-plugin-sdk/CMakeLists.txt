@@ -5,7 +5,7 @@
 #   cmake --workflow --preset dev              # build and test the examples in this tree
 #   cmake --install build/dev --prefix <dir>   # install the package
 #
-# A plugin project then writes find_package(einheit_plugin 0.4 CONFIG REQUIRED).
+# A plugin project then writes find_package(einheit_plugin 0.6 CONFIG REQUIRED).
 cmake_minimum_required(VERSION 3.25...3.31)
 
 # The package version is the ABI version, read from the header that defines it.

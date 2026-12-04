@@ -38,6 +38,8 @@
 //!   or an integer column over a continuous one: nothing is fixed.
 //! * **Pure LPs.** A model with no integer column presolves byte-identically with the mode on.
 
+#![cfg(feature = "mip")]
+
 use einheit::lp::presolve::{
     DefaultPresolve, ImpliedLayer, PresolveResult, PresolveStatus, Presolver, round_integer_bounds,
 };

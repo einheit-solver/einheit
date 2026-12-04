@@ -30,7 +30,7 @@ only that minor version.
 cmake_minimum_required(VERSION 3.25...3.31)
 project(my_plugin LANGUAGES CXX)
 
-find_package(einheit_plugin 0.5 CONFIG REQUIRED)
+find_package(einheit_plugin 0.6 CONFIG REQUIRED)
 
 einheit_add_plugin(my-plugin CXX SOURCES my_plugin.cpp)
 ```

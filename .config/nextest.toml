@@ -25,6 +25,14 @@
 [profile.default]
 slow-timeout = { period = "20s", terminate-after = 3 }
 
+# A test whose mechanism is a race between threads of one solve runs alone, on every core. The
+# racing probe's restart needs the probe to report while the root is still running; with other
+# tests' solves on the same cores, the root can finish first on every model, and the test's check
+# that the mechanism fired sees no restart.
+[[profile.default.overrides]]
+filter = 'test(=restart::the_racing_probe_restarts_at_its_own_share)'
+threads-required = "num-cpus"
+
 [profile.nightly]
 # The nightly lane exists for minute-long full solves, so the default profile's 3-minute kill does
 # not apply here: SLOW after 5 min, killed after an hour — a guard against a genuine hang, never a
