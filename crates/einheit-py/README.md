@@ -127,4 +127,4 @@ between releases.
 
 ## License
 
-MIT License. Copyright (c) 2026 Dennis Cost.
+MIT License. Copyright (c) 2026 Dennis Cost and Max Würschmidt.
