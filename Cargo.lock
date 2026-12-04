@@ -129,7 +129,7 @@ checksum = "64fa3c856b712db6612c019f14756e64e4bcea13337a6b33b696333a9eaa2d06"
 
 [[package]]
 name = "cargo-einheit"
-version = "0.8.0"
+version = "0.8.0-rc.17"
 dependencies = [
  "einheit-plugin-sdk",
  "libloading",
@@ -415,7 +415,7 @@ dependencies = [
 
 [[package]]
 name = "einheit"
-version = "0.8.0"
+version = "0.8.0-rc.17"
 dependencies = [
  "anstream",
  "clap",
@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "einheit-example-plugin"
-version = "0.8.0"
+version = "0.8.0-rc.17"
 dependencies = [
  "einheit",
  "einheit-plugin-sdk",
@@ -446,7 +446,7 @@ dependencies = [
 
 [[package]]
 name = "einheit-plugin-sdk"
-version = "0.8.0"
+version = "0.8.0-rc.17"
 dependencies = [
  "cbindgen",
  "inventory",
@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "einheit-py"
-version = "0.8.0"
+version = "0.8.0-rc.17"
 dependencies = [
  "einheit",
  "pyo3",
