@@ -1,3 +1,3 @@
-Running einheit-lp 0.8.0-rc.15
+Running einheit-lp 0.8.0-rc.16
 Model status: Iteration limit (stopped by a controller)
 Simplex iterations: 2
