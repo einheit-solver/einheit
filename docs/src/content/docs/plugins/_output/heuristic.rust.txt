@@ -1,4 +1,4 @@
 round-down: offering a point with objective 25
 status=optimal
 objective=29
-plugins.contributed=einheit-example-plugin.round-down@0.8.0-rc.14
+plugins.contributed=einheit-example-plugin.round-down@0.8.0-rc.15
